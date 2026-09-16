@@ -1,0 +1,1 @@
+/home/luffy/g1_slam_nav/ros2_ws/src/FAST_LIO_ROS2/launch/mapping.launch.py

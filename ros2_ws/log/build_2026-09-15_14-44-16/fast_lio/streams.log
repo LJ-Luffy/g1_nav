@@ -1,0 +1,139 @@
+[0.009s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/fast_lio': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/fast_lio -- -j16 -l16
+[0.055s] [  2%] Built target fast_lio__cpp
+[0.055s] [  8%] Built target fast_lio__rs
+[0.055s] [ 13%] Built target fast_lio__rosidl_generator_c
+[0.061s] [ 13%] Built target ament_cmake_python_symlink_fast_lio
+[0.071s] [ 22%] Built target fast_lio__rosidl_typesupport_cpp
+[0.073s] [ 30%] Built target fast_lio__rosidl_typesupport_introspection_cpp
+[0.075s] [ 38%] Built target fast_lio__rosidl_typesupport_fastrtps_cpp
+[0.079s] [ 47%] Built target fast_lio__rosidl_typesupport_introspection_c
+[0.082s] [ 55%] Built target fast_lio__rosidl_typesupport_c
+[0.084s] [ 63%] Built target fast_lio__rosidl_typesupport_fastrtps_c
+[0.103s] [ 63%] Built target fast_lio
+[0.106s] Consolidate compiler generated dependencies of target fastlio_mapping
+[0.122s] [ 66%] Built target fast_lio__py
+[0.130s] [ 77%] Built target fastlio_mapping
+[0.142s] [ 83%] Built target fast_lio__rosidl_generator_py
+[0.164s] [ 88%] Built target fast_lio__rosidl_typesupport_introspection_c__pyext
+[0.165s] [ 94%] Built target fast_lio__rosidl_typesupport_fastrtps_c__pyext
+[0.166s] [100%] Built target fast_lio__rosidl_typesupport_c__pyext
+[0.221s] running egg_info
+[0.222s] writing fast_lio.egg-info/PKG-INFO
+[0.222s] writing dependency_links to fast_lio.egg-info/dependency_links.txt
+[0.222s] writing top-level names to fast_lio.egg-info/top_level.txt
+[0.224s] reading manifest file 'fast_lio.egg-info/SOURCES.txt'
+[0.225s] writing manifest file 'fast_lio.egg-info/SOURCES.txt'
+[0.253s] [100%] Built target ament_cmake_python_build_fast_lio_egg
+[0.261s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/fast_lio' returned '0': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/fast_lio -- -j16 -l16
+[0.262s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/fast_lio': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/fast_lio
+[0.269s] -- Install configuration: "Release"
+[0.270s] -- Execute custom install script
+[0.270s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/ament_index/resource_index/rosidl_interfaces/fast_lio
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__functions.h
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__struct.h
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__type_support.h
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/pose6_d.h
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/rosidl_generator_c__visibility_control.h
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/library_path.sh
+[0.271s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/library_path.dsv
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__rosidl_typesupport_fastrtps_c.h
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/rosidl_typesupport_fastrtps_c__visibility_control.h
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__builder.hpp
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__struct.hpp
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__traits.hpp
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__type_support.hpp
+[0.272s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/pose6_d.hpp
+[0.273s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/rosidl_generator_cpp__visibility_control.hpp
+[0.273s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__rosidl_typesupport_fastrtps_cpp.hpp
+[0.273s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/rosidl_typesupport_fastrtps_cpp__visibility_control.h
+[0.273s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__rosidl_typesupport_introspection_c.h
+[0.274s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/rosidl_typesupport_introspection_c__visibility_control.h
+[0.274s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/include/fast_lio/fast_lio/msg/detail/pose6_d__rosidl_typesupport_introspection_cpp.hpp
+[0.274s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/pythonpath.sh
+[0.274s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/pythonpath.dsv
+[0.274s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio-0.0.0-py3.10.egg-info/PKG-INFO
+[0.275s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio-0.0.0-py3.10.egg-info/SOURCES.txt
+[0.275s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio-0.0.0-py3.10.egg-info/dependency_links.txt
+[0.275s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio-0.0.0-py3.10.egg-info/top_level.txt
+[0.275s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/__init__.py
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/_fast_lio_s.ep.rosidl_typesupport_c.c
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/_fast_lio_s.ep.rosidl_typesupport_fastrtps_c.c
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/_fast_lio_s.ep.rosidl_typesupport_introspection_c.c
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_c.cpython-310-x86_64-linux-gnu.so
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_fastrtps_c.cpython-310-x86_64-linux-gnu.so
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_introspection_c.cpython-310-x86_64-linux-gnu.so
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/libfast_lio__rosidl_generator_py.so
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/msg/__init__.py
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/msg/_pose6_d.py
+[0.276s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/msg/_pose6_d_s.c
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_fastrtps_c.cpython-310-x86_64-linux-gnu.so
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_introspection_c.cpython-310-x86_64-linux-gnu.so
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/fast_lio_s__rosidl_typesupport_c.cpython-310-x86_64-linux-gnu.so
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/ament_index/resource_index/rust_packages/fast_lio
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rust/Cargo.toml
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rust/build.rs
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rust/src/lib.rs
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rust/src/msg.rs
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rust/src/msg/rmw.rs
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/msg/Pose6D.idl
+[0.277s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/msg/Pose6D.msg
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/fast_lio/fastlio_mapping
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/config/avia.yaml
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/config/horizon.yaml
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/config/mid360.yaml
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/config/ouster64.yaml
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/config/velodyne.yaml
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/launch/gdb_debug_example.launch
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/launch/mapping.launch.py
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/rviz/fastlio.rviz
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/ament_index/resource_index/package_run_dependencies/fast_lio
+[0.278s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/ament_index/resource_index/parent_prefix_path/fast_lio
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/ament_prefix_path.sh
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/ament_prefix_path.dsv
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/path.sh
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/environment/path.dsv
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/local_setup.bash
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/local_setup.sh
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/local_setup.zsh
+[0.279s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/local_setup.dsv
+[0.279s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/package.dsv
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/ament_index/resource_index/packages/fast_lio
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/rosidl_cmake-extras.cmake
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/ament_cmake_export_include_directories-extras.cmake
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/ament_cmake_export_libraries-extras.cmake
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/ament_cmake_export_targets-extras.cmake
+[0.286s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/rosidl_cmake_export_typesupport_targets-extras.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/ament_cmake_export_dependencies-extras.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/rosidl_cmake_export_typesupport_libraries-extras.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/rosidl_cmake_aggregate_target-extras.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lioConfig.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lioConfig-version.cmake
+[0.287s] -- Up-to-date symlink: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/package.xml
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_generator_c.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_fastrtps_c.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_fastrtps_cpp.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_introspection_c.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_c.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_introspection_cpp.so
+[0.287s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_typesupport_cpp.so
+[0.315s] Listing '/home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio'...
+[0.315s] Listing '/home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/local/lib/python3.10/dist-packages/fast_lio/msg'...
+[0.318s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/lib/libfast_lio__rosidl_generator_py.so
+[0.318s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_generator_cExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_generator_cExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_typesupport_fastrtps_cExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_typesupport_fastrtps_cExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_generator_cppExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_typesupport_fastrtps_cppExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_typesupport_fastrtps_cppExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_introspection_cExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_introspection_cExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_cExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_cExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_introspection_cppExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_introspection_cppExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_cppExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/fast_lio__rosidl_typesupport_cppExport-release.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_generator_pyExport.cmake
+[0.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/fast_lio/share/fast_lio/cmake/export_fast_lio__rosidl_generator_pyExport-release.cmake
+[0.321s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/fast_lio' returned '0': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/fast_lio

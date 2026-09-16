@@ -1,0 +1,2 @@
+Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/domain_bridge': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake /home/luffy/g1_slam_nav/ros2_ws/src/domain_bridge -DCMAKE_INSTALL_PREFIX=/home/luffy/g1_slam_nav/ros2_ws/install/domain_bridge
+Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/domain_bridge' returned '1': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake /home/luffy/g1_slam_nav/ros2_ws/src/domain_bridge -DCMAKE_INSTALL_PREFIX=/home/luffy/g1_slam_nav/ros2_ws/install/domain_bridge
