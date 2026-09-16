@@ -1,0 +1,36 @@
+# 确认网络、安装方向和尺寸后再改为 true。
+hardware_verified: true
+network_interface: enp0s31f6
+host_ip: 192.168.123.222
+lidar_ip: 192.168.123.120
+cyclonedds_prefix: ~/cyclonedds/install
+ros_domain_id: 42
+map_name: room_01
+
+# 内置 IMU 的原始坐标轴 → 机器人前(x)、左(y)、上(z)。
+# 单位：度；R = Rz(yaw) Ry(pitch) Rx(roll)。以下不是 G1 的实测值。
+mount_rpy_deg: [180.0, 2.93, 0.0]
+# IMU 原点相对机器人地面中心的位置，单位：米。0.85 仅是示例高度。
+imu_position_in_base: [0.0, 0.0, 0.85]
+
+# MID-360 内部 LiDAR → IMU 外参，来自当前 FAST_LIO_ROS2 的 mid360.yaml。
+# 这两项不是雷达相对机器人机身的安装外参。
+lidar_in_imu_translation: [-0.011, -0.02329, 0.04412]
+lidar_in_imu_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+# 平面轮廓应包住迈步时双脚的占用范围；以下尺寸明天需要核实。
+footprint: [[0.10, 0.225], [0.10, -0.225], [-0.10, -0.225], [-0.10, 0.225]]
+inflation_radius: 0.70
+obstacle_min_height: 0.12
+obstacle_max_height: 1.70
+scan_min_range: 0.50
+scan_max_range: 12.0
+
+# 初次调试的速度限制，单位 m/s、rad/s。
+max_forward_speed: 0.5
+max_yaw_speed: 0.50
+linear_acceleration: 0.5
+angular_acceleration: 0.5
+command_timeout: 1.00
+sensor_timeout: 1.00
+localization_timeout: 5.00

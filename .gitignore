@@ -1,0 +1,11 @@
+# ROS 2 / colcon generated output
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+
+# Runtime-generated mapping databases
+maps/**/*.db
