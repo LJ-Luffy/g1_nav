@@ -1,0 +1,20 @@
+# 实时汇总发布话题，消息类型为 std_msgs/msg/String，内容为 JSON。
+publish_topic: /navigation_metrics
+
+# 指标输出目录；相对路径以项目根目录为基准。
+output_directory: metrics
+
+# 实时汇总话题的发布周期，单位：秒。
+summary_publish_period: 2.0
+
+# false：成功率=成功/(成功+失败)，人工取消单独统计；true：取消也计入失败分母。
+include_canceled_as_failure: false
+
+# 相邻里程计样本的最大合理位移，单位：米；超过时视为跳变，不累加到实际里程。
+odom_jump_threshold: 1.0
+
+# 定位话题最大未更新时间，单位：秒；超时记录一次连续定位异常。
+localization_timeout: 5.0
+
+# RTAB-Map 定位协方差对角线 [x, y, yaw] 的有效上限。
+localization_variance_limits: [0.5, 0.5, 1.0]

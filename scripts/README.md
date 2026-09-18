@@ -17,7 +17,8 @@ start.sh
       `-- navigation -> ../launch/navigation.launch.py
                           |-- launch_common.py 的前端和 RTAB-Map 定位
                           |-- Nav2 节点
-                          `-- g1_cmd_bridge.py
+                          |-- g1_cmd_bridge.py
+                          `-- navigation_metrics.py
 
 generate_config.py -> common.py -> ../config/ 下的各个生成配置
 
@@ -37,6 +38,7 @@ install_sdk.sh        -> hardware.yaml 中的 Cyclone DDS 路径
 | `launch_common.py` | 两个 launch 文件共用的启动逻辑：配置就绪检查、传感器前端、RTAB-Map、RViz | 启动时会连接雷达，本文件本身不发送运动指令 |
 | `odom_adapter.py` | 将 FAST-LIO `/Odometry` 及传感器坐标转换为 `/odom`、`base_link`、`base_footprint` 和 TF | 否 |
 | `g1_cmd_bridge.py` | 检查指令/里程计/扫描/定位新鲜度，限幅后把 `/cmd_vel` 转为 G1 `SetVelocity` | 只有 `dry_run=false`（即 `enable_motion=true`）时会连接并发送 |
+| `navigation_metrics.py` | 按 goal UUID 去重统计单/多目标导航结果、耗时、里程、路径、恢复和定位异常 | 否 |
 | `check_offline.py` | 检查格式、生成状态、ROS 包、动态库、SDK 导入和 launch 解析 | 否 |
 | `check_direct_lidar.sh` | 短暂启动本机 Livox 驱动，查询数据目的地址并等待一帧点云和 IMU | 会连接雷达，不连接 G1 行走接口 |
 | `query_mid360_destination.py` | 通过 MID-360 UDP 控制协议只读查询点云/IMU 实际接收地址 | 会发送只读查询，不改雷达配置 |
@@ -61,6 +63,7 @@ install_sdk.sh        -> hardware.yaml 中的 Cyclone DDS 路径
 | 点云转二维 `/scan` | `launch_common.py` 的 `frontend()` | 角度分辨率、扫描周期和 TF 容差在这里；高度/距离从 `hardware.yaml` 读取 |
 | FAST-LIO 里程计到机器人坐标的换算 | `odom_adapter.py` | 包括 TF、速度低通滤波和协方差下限 |
 | G1 最终速度限幅、数据有效性、FSM 和发送频率 | `g1_cmd_bridge.py` | 速度上限和超时值本身仍在 `hardware.yaml` |
+| 导航指标算法、CSV 字段或汇总公式 | `navigation_metrics.py` | 日常阈值和输出位置在 `../config/navigation_metrics.yaml` |
 | 离线检查项目 | `check_offline.py` | 此脚本不应增加会连接雷达或 G1 的操作 |
 | 直连雷达检查的等待时间/启动参数 | `check_direct_lidar.sh` | 仅影响诊断流程 |
 | MID-360 目的地址查询的 IP/端口/重试 | `query_mid360_destination.py` 的命令行参数和默认值 | 独立运行可传 `--host-ip`、`--lidar-ip`、`--cmd-port` |
@@ -87,6 +90,13 @@ bash scripts/start.sh mapping rviz:=true
 # 导航模拟输出，不连接 G1 速度接口
 bash scripts/start.sh navigation rviz:=true
 
+# 查看导航指标实时 JSON（在另一个终端中执行）
+source scripts/env.sh
+ros2 topic echo /navigation_metrics
+
 # 显式开启真实行走
 bash scripts/start.sh navigation rviz:=true enable_motion:=true
+
+# 本次导航不启动指标节点
+bash scripts/start.sh navigation enable_metrics:=false
 ```

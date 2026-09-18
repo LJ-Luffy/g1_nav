@@ -116,6 +116,39 @@ bash scripts/start.sh navigation rviz:=true enable_motion:=true
 
 这个命令**可能使 G1 在收到 Nav2 目标后行走**。程序会检查 G1 行走服务状态，并把线速度和转速限制在 `hardware.yaml` 设置的上限内。当前这一环节未验证；首次使用时应有人操作遥控器并能随时停止机器人。正常结束时按 `Ctrl+C`，速度适配器会尝试发送零速度。
 
+## 8. 查看导航成功率和运行指标
+
+导航启动时默认同时启动 `scripts/navigation_metrics.py`，模拟输出和真实行走模式都会统计。每次单目标或多目标导航进入最终状态后，节点会按 goal UUID 去重记录：
+
+- `succeeded`、`aborted`、`canceled` 数量及成功率；
+- 导航耗时、实际行驶里程、平均速度；
+- 首次/最新全局路径长度、重规划次数和路径效率；
+- 最后剩余距离、恢复次数和连续定位异常次数。
+
+默认不把人工取消计入失败，即「成功率 = 成功数 / (成功数 + 失败数)」；可在 `config/navigation_metrics.yaml` 中调整。路径效率定义为「首次规划路径长度 / 实际行驶里程」。
+
+实时查看 JSON 汇总：
+
+```bash
+source ~/g1_slam_nav/scripts/env.sh
+ros2 topic echo /navigation_metrics
+```
+
+历史结果保存为：
+
+```text
+metrics/navigation_runs.csv       # 每个导航目标一行
+metrics/navigation_summary.json   # 累计汇总
+```
+
+导航终端也会在每个目标结束时打印结果、耗时、里程和累计成功率。如果某次不需要统计，使用：
+
+```bash
+bash scripts/start.sh navigation rviz:=true enable_metrics:=false
+```
+
+要为新的实验保留独立结果时，优先修改 `navigation_metrics.yaml` 的 `output_directory`。不要在导航已自动启动指标节点时再手动启动第二个实例；程序会使用文件锁防止两个进程同时写入。
+
 ## 常见停止点
 
 | 提示或现象 | 先检查什么 |

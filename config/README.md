@@ -21,7 +21,7 @@ livox_ros_driver2/config/MID360s_config.json # Livox 上游模板
                   `-- generated_state.json
 ```
 
-`navigate.xml`、`navigate_through_poses.xml` 和两个 RViz 文件不由生成脚本覆盖，可直接维护。
+`navigation_metrics.yaml`、`navigate.xml`、`navigate_through_poses.xml` 和两个 RViz 文件不由生成脚本覆盖，可直接维护。
 
 ## 各文件的作用
 
@@ -34,6 +34,7 @@ livox_ros_driver2/config/MID360s_config.json # Livox 上游模板
 | `rtabmap_localization.yaml` | 生成文件 | RTAB-Map 读取现有数据库的定位模式 | 否 |
 | `nav2.yaml` | 生成文件 | 全局规划、局部控制、代价地图、地图服务和速度平滑 | 否，可用于查看最终生效值 |
 | `generated_state.json` | 生成状态 | 记录项目绝对路径和 `hardware.yaml` 摘要，用于防止启动过期配置 | 否 |
+| `navigation_metrics.yaml` | 手工维护 | 导航成功率、里程、路径和定位健康统计的输出及判定参数 | 是 |
 | `navigate.xml` | 手工维护 | Nav2 单目标导航行为树，当前为周期性规划后跟踪路径 | 是 |
 | `navigate_through_poses.xml` | 手工维护 | Nav2 多目标点导航行为树 | 是 |
 | `mapping.rviz` | 手工维护 | 建图时的 RViz 显示布局 | 是 |
@@ -53,6 +54,7 @@ livox_ros_driver2/config/MID360s_config.json # Livox 上游模板
 | 障碍高度、扫描远近范围 | `hardware.yaml` | 影响 FAST-LIO、`/scan`、RTAB-Map 和 Nav2 |
 | 最大前进/旋转速度、加速度 | `hardware.yaml` | 写入 DWB、速度平滑器，速度上限还会在 G1 速度桥中再限幅 |
 | 指令、里程计、扫描、定位超时 | `hardware.yaml` | 供 `g1_cmd_bridge.py` 的运动安全看门狗使用 |
+| 成功率分母、指标输出目录、里程跳变阈值、定位健康阈值 | `navigation_metrics.yaml` | 供 `navigation_metrics.py` 使用，修改后重启导航即可 |
 | FAST-LIO 滤波、体素、噪声、迭代等算法参数 | `../scripts/generate_config.py` 中 FAST-LIO 部分 | 默认值来自 `../ros2_ws/src/FAST_LIO_ROS2/config/mid360.yaml` |
 | Livox UDP 端口、扫描模式、点数据类型 | `../scripts/generate_config.py` 中 Livox 部分 | 默认值来自 `../ros2_ws/src/livox_ros_driver2/config/MID360s_config.json` |
 | RTAB-Map ICP、回环、栅格、更新阈值 | `../scripts/generate_config.py` 中 `shared`/`mapping`/`localization` 部分 | 不要只改两个生成 YAML |
@@ -73,6 +75,6 @@ cd /home/luffy/g1_slam_nav
 bash scripts/start.sh check
 ```
 
-只修改行为树 XML 或 RViz 布局时不需要重新生成。
+只修改导航指标配置、行为树 XML 或 RViz 布局时不需要重新生成，重启对应节点即可。
 
 > 注意：`generated_state.json` 只跟踪 `hardware.yaml` 的摘要。如果改了 `generate_config.py` 中的算法参数，即使检查没有报「源配置已修改」，也必须主动重新运行生成脚本。

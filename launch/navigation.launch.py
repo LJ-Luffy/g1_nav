@@ -22,6 +22,10 @@ def setup(context):
     if option not in ('true', 'false'):
         raise ValueError('enable_motion 只能是 true 或 false')
     enabled = option == 'true'
+    metrics_option = LaunchConfiguration('enable_metrics').perform(context).lower()
+    if metrics_option not in ('true', 'false'):
+        raise ValueError('enable_metrics 只能是 true 或 false')
+    metrics_enabled = metrics_option == 'true'
     if enabled and not (Path(config['cyclonedds_prefix']).expanduser() / 'lib' / 'libddsc.so').exists():
         raise RuntimeError('找不到配置指定的原生 Cyclone DDS 库')
     params = str(ROOT / 'config' / 'nav2.yaml')
@@ -43,8 +47,11 @@ def setup(context):
              output='screen'),
         python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
             ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')],
-            sdk_environment(config) if enabled else {}),
-        rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz')))]
+            sdk_environment(config) if enabled else {})]
+    if metrics_enabled:
+        nav_nodes.append(python_process(
+            ROOT, 'navigation_metrics.py', ROOT / 'config' / 'navigation_metrics.yaml'))
+    nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz'))))
     return frontend(ROOT, config) + [backend(ROOT, True)] + nav_nodes
 
 
@@ -53,4 +60,6 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
         DeclareLaunchArgument('enable_motion', default_value='false',
                              description='Connect to G1 velocity API; default false creates no G1 connection'),
+        DeclareLaunchArgument('enable_metrics', default_value='true',
+                             description='Collect navigation results and write CSV/JSON metrics'),
         OpaqueFunction(function=setup)])

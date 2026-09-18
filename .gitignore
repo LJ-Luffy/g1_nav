@@ -1,2 +1,8 @@
 # Runtime-generated mapping databases
 maps/**/*.db
+
+# Runtime-generated navigation metrics
+metrics/*.csv
+metrics/*.json
+metrics/*.tmp
+metrics/*.lock
