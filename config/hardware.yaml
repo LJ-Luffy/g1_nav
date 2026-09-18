@@ -1,36 +1,76 @@
-# 确认网络、安装方向和尺寸后再改为 true。
+# 安全确认开关：false 会阻止建图和导航启动；true 表示已人工核对网络、安装外参和机器人尺寸
 hardware_verified: true
+
+# Linux 有线网卡名称：网卡必须存在且已配置下面的 host_ip
 network_interface: enp0s31f6
+
+# 本机在上述网卡上的 IPv4 地址：写入 Livox 配置，作为点云和 IMU UDP 数据的接收地址
 host_ip: 192.168.123.222
+
+# G1 原装 Livox MID-360 的 IPv4 地址：Livox 驱动使用它定位要连接的雷达
 lidar_ip: 192.168.123.120
+
+# Cyclone DDS 的安装根目录
 cyclonedds_prefix: ~/cyclonedds/install
+
+# ROS 2 Domain ID，取值范围 0~232
 ros_domain_id: 42
+
+# 地图集名称：建图数据库、二维地图和点云保存到 maps/<map_name>/
 map_name: room_01
 
-# 内置 IMU 的原始坐标轴 → 机器人前(x)、左(y)、上(z)。
-# 单位：度；R = Rz(yaw) Ry(pitch) Rx(roll)。以下不是 G1 的实测值。
+# MID-360 内置 IMU/FAST-LIO body 坐标系到机器人坐标系的固定安装旋转 [roll, pitch, yaw]，单位：度
+# 机器人坐标系约定为 x 向前、y 向左、z 向上；按右手定则取正，R = Rz(yaw) Ry(pitch) Rx(roll)
+# 当前角度只是模型参考值，不是该台 G1 的实机标定结果
 mount_rpy_deg: [180.0, 2.93, 0.0]
-# IMU 原点相对机器人地面中心的位置，单位：米。0.85 仅是示例高度。
+
+# IMU 原点相对 base_footprint 原点（双脚地面中心）的 [x, y, z]，用机器人坐标系表示，单位：米
+# 当前 0.85 m 高度只是示例；运行中将雷达/IMU 与双脚的关系视为固定外参
 imu_position_in_base: [0.0, 0.0, 0.85]
 
-# MID-360 内部 LiDAR → IMU 外参，来自当前 FAST_LIO_ROS2 的 mid360.yaml。
-# 这两项不是雷达相对机器人机身的安装外参。
+# MID-360 内部 LiDAR 原点在 IMU 坐标系中的 [x, y, z]，单位：米
+# 数值来自 FAST_LIO_ROS2 的 MID-360 模板；这是雷达内部外参，不是雷达相对 G1 机身的安装位置
 lidar_in_imu_translation: [-0.011, -0.02329, 0.04412]
+
+# LiDAR 坐标轴到内置 IMU 坐标轴的 3x3 旋转矩阵，按行展平为 9 个数，必须为正交且行列式为 1
+# 当前单位矩阵表示两者坐标轴同向
 lidar_in_imu_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
-# 平面轮廓应包住迈步时双脚的占用范围；以下尺寸明天需要核实。
+# 机器人在 base_footprint 坐标系中的平面占地多边形，每个顶点是 [x, y]，单位：米。
 footprint: [[0.10, 0.225], [0.10, -0.225], [-0.10, -0.225], [-0.10, 0.225]]
+
+# Nav2 局部和全局代价地图的障碍膀胀半径，单位：米；距障碍越近代价越高。
 inflation_radius: 0.70
+
+# 障碍物有效高度下限，即点转换到 base_footprint 后的 z 下限，单位：米。
 obstacle_min_height: 0.12
+
+# 障碍物有效高度上限，即点转换到 base_footprint 后的 z 上限，单位：米。
 obstacle_max_height: 1.70
+
+# 有效扫描距离下限，单位：米；近于此值的点会被忽略。
 scan_min_range: 0.50
+
+# 有效扫描距离上限，单位：米；远于此值的点不进入 /scan，RTAB-Map 建图也使用此范围。
 scan_max_range: 12.0
 
-# 初次调试的速度限制，单位 m/s、rad/s。
+# 最大前向线速度，单位：m/s
 max_forward_speed: 0.5
+
+# 最大偏航角速度绝对值，单位：rad/s
 max_yaw_speed: 0.50
+
+# 前向线加速度和减速度的绝对值，单位：m/s^2
 linear_acceleration: 0.5
+
+# 偏航角加速度和减速度的绝对值，单位：rad/s^2
 angular_acceleration: 0.5
+
+# /cmd_vel 指令允许的最大未更新时间，单位：秒
 command_timeout: 1.00
+
+# /odom 和 /scan 各自允许的最大未更新时间，单位：秒
 sensor_timeout: 1.00
+
+# /rtabmap/localization_pose 允许的最大未更新时间，单位：秒
 localization_timeout: 5.00
