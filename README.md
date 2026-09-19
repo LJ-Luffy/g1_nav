@@ -56,9 +56,11 @@ bash scripts/check_direct_lidar.sh
 
 | 参数 | 本项目中的含义 | 当前状态 |
 | --- | --- | --- |
-| `mount_rpy_deg` | MID-360 内置 IMU 坐标轴相对机器人前、左、上的旋转，单位为度 | 当前值为 `[180.0, 2.93, 0.0]` |
-| `imu_position_in_base` | 内置 IMU 相对双脚地面中心的前后、左右偏移和高度，单位米 | 当前值为 `[0.0, 0.0, 0.85]` |
-| `footprint` | 机器人迈步时双脚在地面上的占用多边形，单位米 | 当前矩形已用于实机验证 |
+| `mount_rpy_deg` | MID-360 内置 IMU 坐标轴相对机器人前、左、上的旋转，单位为度 | Unitree 官方 G1 rev_1_0 URDF 值 `[180.0, 2.929, 0.0]` |
+| `imu_position_in_base` | 内置 IMU 相对双脚地面中心的前后、左右偏移和高度，单位米 | 由官方 G1 默认站姿和 MID-360 内部外参推导为 `[0.009560, -0.023260, 1.308934]` |
+| `footprint` | 机器人站立时在地面的投影多边形，单位米 | 按官方宽×厚 `0.45×0.20 m` 建模 |
+
+`mount_rpy_deg`、`imu_position_in_base` 和 `footprint` 当前使用 [Unitree 官方 G1 模型](https://github.com/unitreerobotics/unitree_ros/tree/master/robots/g1_description)与[官方站立尺寸](https://www.unitree.com/cn/g1/)。其中 IMU 位置是默认站姿下的名义值；G1 行走时躯干高度和姿态会变化，因此更换这一数值后必须重新实机核对。
 
 `lidar_in_imu_translation` 与 `lidar_in_imu_rotation` 是雷达**内部**点云到内置 IMU 的外参。现用的平移和旋转与[Livox Mid-360S 用户手册](https://www.livoxtech.com/mid-360s/downloads)给出的 IMU 位置和坐标轴方向相符；它们不用于表达“雷达在 G1 头部怎么安装”。`inflation_radius`、障碍高度和速度上限是导航调试参数，可根据实际导航表现继续调整。
 
