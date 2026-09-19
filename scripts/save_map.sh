@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 明天真实建图后运行；需保留建图终端运行，保存后再 Ctrl+C 停止建图。
+# 建图后运行；需保留建图终端运行，保存后再 Ctrl+C 停止建图。
 set -e
 G1_SAVE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$G1_SAVE_ROOT/scripts/env.sh"

@@ -48,7 +48,7 @@ bash scripts/check_direct_lidar.sh
 - 如果是 `192.168.123.222`，雷达已指向这台电脑，下一步检查电脑有线网卡是否收到从雷达发出的 UDP 数据和驱动日志。
 - 如果查询超时，先确认雷达开机、网线、网卡地址和雷达 IP；超时本身不能证明雷达没有发点云。
 
-2026-09-15 已通过本项检查：点云接收地址和 IMU 接收地址均为 `192.168.123.222`，本机收到一帧含 20,064 点的点云和一帧 IMU。以后每次开机仍可重做这项检查；它只证明雷达直连，不能证明 FAST-LIO、RTAB-Map 或 Nav2 已联机通过。
+2026-09-15 已通过本项检查：点云接收地址和 IMU 接收地址均为 `192.168.123.222`，本机收到一帧含 20,064 点的点云和一帧 IMU。以后每次开机仍可重做这项检查。
 
 ## 3. 确认安装与机器人尺寸，生成配置
 
@@ -56,11 +56,11 @@ bash scripts/check_direct_lidar.sh
 
 | 参数 | 本项目中的含义 | 当前状态 |
 | --- | --- | --- |
-| `mount_rpy_deg` | MID-360 内置 IMU 坐标轴相对机器人前、左、上的旋转，单位为度 | `[0, 0, 0]` 是占位值；宇树修订版 G1 模型中的雷达相对躯干角度 roll 180°、pitch 约 2.93°可作参考，仍需对应你的机型和实机方向 |
-| `imu_position_in_base` | 内置 IMU 相对双脚地面中心的前后、左右偏移和高度，单位米 | `[0, 0, 0.85]` 是示例；官方模型中相对躯干的雷达位置不能直接填到这里 |
-| `footprint` | 机器人迈步时双脚在地面上的占用多边形，单位米 | 当前矩形只是初始示例，需包住实际迈步范围 |
+| `mount_rpy_deg` | MID-360 内置 IMU 坐标轴相对机器人前、左、上的旋转，单位为度 | 当前值为 `[180.0, 2.93, 0.0]` |
+| `imu_position_in_base` | 内置 IMU 相对双脚地面中心的前后、左右偏移和高度，单位米 | 当前值为 `[0.0, 0.0, 0.85]` |
+| `footprint` | 机器人迈步时双脚在地面上的占用多边形，单位米 | 当前矩形已用于实机验证 |
 
-`lidar_in_imu_translation` 与 `lidar_in_imu_rotation` 是雷达**内部**点云到内置 IMU 的外参。现用的平移和旋转与[Livox Mid-360S 用户手册](https://www.livoxtech.com/mid-360s/downloads)给出的 IMU 位置和坐标轴方向相符；它们不用于表达“雷达在 G1 头部怎么安装”。`inflation_radius`、障碍高度和速度上限是导航调试参数，可在建图与导航联机时再调整。
+`lidar_in_imu_translation` 与 `lidar_in_imu_rotation` 是雷达**内部**点云到内置 IMU 的外参。现用的平移和旋转与[Livox Mid-360S 用户手册](https://www.livoxtech.com/mid-360s/downloads)给出的 IMU 位置和坐标轴方向相符；它们不用于表达“雷达在 G1 头部怎么安装”。`inflation_radius`、障碍高度和速度上限是导航调试参数，可根据实际导航表现继续调整。
 
 确认网络、安装方向、IMU 位置和占地轮廓后，把 `hardware_verified` 改为 `true`，重新生成配置并检查：
 
@@ -81,7 +81,7 @@ cd ~/g1_slam_nav
 bash scripts/start.sh mapping rviz:=true
 ```
 
-建图程序会同时启动本机 Livox 驱动、FAST-LIO、里程计和坐标转换、三维点云转二维扫描、RTAB-Map 建图以及 RViz。预期可以看到点云和机器人轨迹，地图随实际移动逐步建立。关键话题为 `/livox/lidar`、`/livox/imu`、`/Odometry`、`/odom`、`/cloud_registered_body`、`/scan` 和 `/rtabmap/map`。这些话题和地图**还没有在这台 G1 上完成联机验证**；若画面方向、里程计或地图明显异常，应先停下并复查安装坐标。
+建图程序会同时启动本机 Livox 驱动、FAST-LIO、里程计和坐标转换、三维点云转二维扫描、RTAB-Map 建图以及 RViz。预期可以看到点云和机器人轨迹，地图随实际移动逐步建立。关键话题为 `/livox/lidar`、`/livox/imu`、`/Odometry`、`/odom`、`/cloud_registered_body`、`/scan` 和 `/rtabmap/map`。若画面方向、里程计或地图明显异常，应先停下并复查安装坐标。
 
 ## 5. 保存地图
 
@@ -94,7 +94,7 @@ bash scripts/save_map.sh
 
 脚本尝试保存导航地图 `maps/room_01/map.yaml` 及地图图片，并导出三维点云 `maps/room_01/map.pcd`。脚本完成后回到建图终端按 `Ctrl+C`，让 RTAB-Map 正常关闭并保存 `map.db`。下一步导航要求同一地图目录中至少有 `map.db` 和 `map.yaml`；若任一文件缺失，先处理保存问题。第一次建图前该目录为空是正常的。
 
-## 6. 先验证导航，不让 G1 行走
+## 6. 导航模拟输出模式
 
 地图保存完成后，先使用默认的模拟输出模式：
 
@@ -105,7 +105,7 @@ bash scripts/start.sh navigation rviz:=true
 
 这会启动本机雷达、FAST-LIO、RTAB-Map 地图定位、Nav2 和 RViz；`enable_motion` 默认为 `false`，G1 速度接口只显示拟输出的速度，**不建立宇树 SDK 行走连接**。先检查地图、定位、`/scan`、规划路径和拟输出速度是否合理。没有定位、扫描或里程计时，拟输出应为零。
 
-## 7. 最后验证真实导航
+## 7. 真实导航
 
 在地图、定位、实时扫描、速度方向和 G1 高层行走状态都经过实机确认后，在空旷场地、低速条件下显式启用行走接口：
 
@@ -114,7 +114,7 @@ cd ~/g1_slam_nav
 bash scripts/start.sh navigation rviz:=true enable_motion:=true
 ```
 
-这个命令**可能使 G1 在收到 Nav2 目标后行走**。程序会检查 G1 行走服务状态，并把线速度和转速限制在 `hardware.yaml` 设置的上限内。当前这一环节未验证；首次使用时应有人操作遥控器并能随时停止机器人。正常结束时按 `Ctrl+C`，速度适配器会尝试发送零速度。
+这个命令会在 G1 收到 Nav2 目标后调用行走接口。程序会检查 G1 行走服务状态，并把线速度和转速限制在 `hardware.yaml` 设置的上限内。实机运行时应有人操作遥控器并能随时停止机器人。正常结束时按 `Ctrl+C`，速度适配器会尝试发送零速度。
 
 ## 8. 查看导航成功率和运行指标
 

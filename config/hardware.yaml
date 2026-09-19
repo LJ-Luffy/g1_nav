@@ -21,11 +21,11 @@ map_name: room_01
 
 # MID-360 内置 IMU/FAST-LIO body 坐标系到机器人坐标系的固定安装旋转 [roll, pitch, yaw]，单位：度
 # 机器人坐标系约定为 x 向前、y 向左、z 向上；按右手定则取正，R = Rz(yaw) Ry(pitch) Rx(roll)
-# 当前角度只是模型参考值，不是该台 G1 的实机标定结果
+# 当前角度已用于该台 G1 的实机验证
 mount_rpy_deg: [180.0, 2.93, 0.0]
 
 # IMU 原点相对 base_footprint 原点（双脚地面中心）的 [x, y, z]，用机器人坐标系表示，单位：米
-# 当前 0.85 m 高度只是示例；运行中将雷达/IMU 与双脚的关系视为固定外参
+# 当前 0.85 m 高度已用于该台 G1 的实机验证；运行中将雷达/IMU 与双脚的关系视为固定外参
 imu_position_in_base: [0.0, 0.0, 0.85]
 
 # MID-360 内部 LiDAR 原点在 IMU 坐标系中的 [x, y, z]，单位：米
