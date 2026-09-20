@@ -1,0 +1,1 @@
+/home/luffy/g1_slam_nav/ros2_ws/build/g1_description/ament_cmake_environment_hooks/local_setup.bash

@@ -1,0 +1,79 @@
+[0.008s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake /home/luffy/g1_slam_nav/ros2_ws/src/g1_description -DAMENT_CMAKE_SYMLINK_INSTALL=1 -DCMAKE_INSTALL_PREFIX=/home/luffy/g1_slam_nav/ros2_ws/install/g1_description
+[0.121s] -- The C compiler identification is GNU 11.4.0
+[0.201s] -- The CXX compiler identification is GNU 11.4.0
+[0.209s] -- Detecting C compiler ABI info
+[0.263s] -- Detecting C compiler ABI info - done
+[0.269s] -- Check for working C compiler: /usr/bin/cc - skipped
+[0.269s] -- Detecting C compile features
+[0.270s] -- Detecting C compile features - done
+[0.272s] -- Detecting CXX compiler ABI info
+[0.336s] -- Detecting CXX compiler ABI info - done
+[0.340s] -- Check for working CXX compiler: /usr/bin/c++ - skipped
+[0.340s] -- Detecting CXX compile features
+[0.341s] -- Detecting CXX compile features - done
+[0.343s] -- Found ament_cmake: 1.3.14 (/opt/ros/humble/share/ament_cmake/cmake)
+[0.442s] -- Found Python3: /usr/bin/python3 (found version "3.10.12") found components: Interpreter 
+[0.487s] -- Override CMake install command with custom implementation using symlinks instead of copying resources
+[0.554s] -- Configuring done
+[0.555s] -- Generating done
+[0.556s] -- Build files have been written to: /home/luffy/g1_slam_nav/ros2_ws/build/g1_description
+[30.030s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description' returned '0': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake /home/luffy/g1_slam_nav/ros2_ws/src/g1_description -DAMENT_CMAKE_SYMLINK_INSTALL=1 -DCMAKE_INSTALL_PREFIX=/home/luffy/g1_slam_nav/ros2_ws/install/g1_description
+[30.031s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/g1_description -- -j16 -l16
+[30.059s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description' returned '0': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/g1_description -- -j16 -l16
+[30.067s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/g1_description
+[30.072s] -- Install configuration: ""
+[30.073s] -- Execute custom install script
+[30.073s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/urdf/g1_29dof_rev_1_0.urdf
+[30.081s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/head_link.STL
+[30.089s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_ankle_pitch_link.STL
+[30.095s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_ankle_roll_link.STL
+[30.101s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_elbow_link.STL
+[30.108s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_hip_pitch_link.STL
+[30.113s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_hip_roll_link.STL
+[30.121s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_hip_yaw_link.STL
+[30.128s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_knee_link.STL
+[30.133s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_rubber_hand.STL
+[30.140s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_shoulder_pitch_link.STL
+[30.145s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_shoulder_roll_link.STL
+[30.153s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_shoulder_yaw_link.STL
+[30.158s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_wrist_pitch_link.STL
+[30.165s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_wrist_roll_link.STL
+[30.172s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/left_wrist_yaw_link.STL
+[30.178s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/logo_link.STL
+[30.186s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/pelvis.STL
+[30.192s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/pelvis_contour_link.STL
+[30.197s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_ankle_pitch_link.STL
+[30.204s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_ankle_roll_link.STL
+[30.210s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_elbow_link.STL
+[30.218s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_hip_pitch_link.STL
+[30.223s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_hip_roll_link.STL
+[30.230s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_hip_yaw_link.STL
+[30.236s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_knee_link.STL
+[30.244s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_rubber_hand.STL
+[30.251s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_shoulder_pitch_link.STL
+[30.259s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_shoulder_roll_link.STL
+[30.265s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_shoulder_yaw_link.STL
+[30.272s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_wrist_pitch_link.STL
+[30.277s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_wrist_roll_link.STL
+[30.285s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/right_wrist_yaw_link.STL
+[30.292s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/torso_link_rev_1_0.STL
+[30.297s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/waist_roll_link_rev_1_0.STL
+[30.305s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/meshes/waist_yaw_link_rev_1_0.STL
+[30.312s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/LICENSE
+[30.319s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/UPSTREAM.md
+[30.325s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/ament_index/resource_index/package_run_dependencies/g1_description
+[30.331s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/ament_index/resource_index/parent_prefix_path/g1_description
+[30.336s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/environment/ament_prefix_path.sh
+[30.342s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/environment/ament_prefix_path.dsv
+[30.349s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/environment/path.sh
+[30.356s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/environment/path.dsv
+[30.362s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/local_setup.bash
+[30.369s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/local_setup.sh
+[30.374s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/local_setup.zsh
+[30.381s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/local_setup.dsv
+[30.388s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/package.dsv
+[30.395s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/ament_index/resource_index/packages/g1_description
+[30.401s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/cmake/g1_descriptionConfig.cmake
+[30.406s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/cmake/g1_descriptionConfig-version.cmake
+[30.412s] -- Symlinking: /home/luffy/g1_slam_nav/ros2_ws/install/g1_description/share/g1_description/package.xml
+[30.421s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_description' returned '0': CMAKE_PREFIX_PATH=/opt/ros/humble /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/g1_description

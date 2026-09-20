@@ -36,7 +36,6 @@ class OdomAdapter(Node):
         stamp = self.get_clock().now().to_msg()
         self.static_tf.sendTransform([
             transform('odom', 'camera_init', self.offset, self.mount, stamp),
-            transform('body', 'base_link', -self.mount.T @ self.offset, self.mount.T, stamp),
             transform('body', 'livox_frame', config['lidar_in_imu_translation'],
                       np.asarray(config['lidar_in_imu_rotation']).reshape(3, 3), stamp)])
         self.create_subscription(Odometry, '/Odometry', self.on_odom, qos_profile_sensor_data)
@@ -87,8 +86,17 @@ class OdomAdapter(Node):
         # ROS 时间戳与原始点云保持一致，供 RTAB-Map 精确同步。
         self.publisher.publish(msg)
         flat_rotation = rotation_from_rpy([0.0, 0.0, math.degrees(yaw)])
-        self.dynamic_tf.sendTransform(transform('odom', 'base_footprint',
-            [position[0], position[1], 0.0], flat_rotation, raw.header.stamp))
+        footprint_position = np.array([position[0], position[1], 0.0])
+        # Preserve the full 6-DoF base pose while making the navigation chain literal:
+        # map -> odom -> base_footprint -> base_link. FAST-LIO's raw sensor branch stays
+        # odom -> camera_init -> body -> livox_frame, so no frame has two parents.
+        footprint_to_base_position = flat_rotation.T @ (position-footprint_position)
+        footprint_to_base_rotation = flat_rotation.T @ rotation
+        self.dynamic_tf.sendTransform([
+            transform('odom', 'base_footprint', footprint_position,
+                      flat_rotation, raw.header.stamp),
+            transform('base_footprint', 'base_link', footprint_to_base_position,
+                      footprint_to_base_rotation, raw.header.stamp)])
 
 
 if __name__ == '__main__':

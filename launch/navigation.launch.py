@@ -9,7 +9,15 @@ from launch_ros.actions import Node
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from launch_common import ready_config, frontend, backend, python_process, sdk_environment, rviz
+from launch_common import (ready_config, frontend, backend, python_process,
+                           robot_visualization, sdk_environment, rviz)
+
+
+def launch_boolean(context, name):
+    value = LaunchConfiguration(name).perform(context).lower()
+    if value not in ('true', 'false'):
+        raise ValueError(f'{name} 只能是 true 或 false')
+    return value == 'true'
 
 
 def setup(context):
@@ -18,14 +26,11 @@ def setup(context):
     for file in ['map.db', 'map.yaml']:
         if not (map_dir / file).is_file():
             raise RuntimeError(f'还没有真实地图：{map_dir / file}。先建图并保存，才能启动定位导航')
-    option = LaunchConfiguration('enable_motion').perform(context).lower()
-    if option not in ('true', 'false'):
-        raise ValueError('enable_motion 只能是 true 或 false')
-    enabled = option == 'true'
-    metrics_option = LaunchConfiguration('enable_metrics').perform(context).lower()
-    if metrics_option not in ('true', 'false'):
-        raise ValueError('enable_metrics 只能是 true 或 false')
-    metrics_enabled = metrics_option == 'true'
+    enabled = launch_boolean(context, 'enable_motion')
+    metrics_enabled = launch_boolean(context, 'enable_metrics')
+    model_enabled = launch_boolean(context, 'enable_robot_model')
+    feedback_enabled = launch_boolean(context, 'enable_joint_feedback')
+    robot_profile = LaunchConfiguration('robot_profile').perform(context)
     if enabled and not (Path(config['cyclonedds_prefix']).expanduser() / 'lib' / 'libddsc.so').exists():
         raise RuntimeError('找不到配置指定的原生 Cyclone DDS 库')
     params = str(ROOT / 'config' / 'nav2.yaml')
@@ -51,6 +56,8 @@ def setup(context):
     if metrics_enabled:
         nav_nodes.append(python_process(
             ROOT, 'navigation_metrics.py', ROOT / 'config' / 'navigation_metrics.yaml'))
+    if model_enabled:
+        nav_nodes.extend(robot_visualization(ROOT, config, robot_profile, feedback_enabled))
     nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz'))))
     return frontend(ROOT, config) + [backend(ROOT, True)] + nav_nodes
 
@@ -62,4 +69,10 @@ def generate_launch_description():
                              description='Connect to G1 velocity API; default false creates no G1 connection'),
         DeclareLaunchArgument('enable_metrics', default_value='true',
                              description='Collect navigation results and write CSV/JSON metrics'),
+        DeclareLaunchArgument('enable_robot_model', default_value='true',
+                             description='Publish the official robot model and show it in RViz'),
+        DeclareLaunchArgument('enable_joint_feedback', default_value='true',
+                             description='Read-only Unitree rt/lowstate; false keeps a static zero pose'),
+        DeclareLaunchArgument('robot_profile', default_value='g1_29dof_rev_1_0',
+                             description='Profile key from config/robot_models.yaml (H2 interface reserved)'),
         OpaqueFunction(function=setup)])

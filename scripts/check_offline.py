@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only software checks. No ROS sensor launch, Unitree DDS init, or motion."""
 import ast
+import hashlib
 import json
 import os
 import subprocess
@@ -12,6 +13,7 @@ import yaml
 from ament_index_python.packages import get_package_prefix
 from common import config_digest, validate_config
 from launch_common import sdk_environment
+from unitree_joint_state_bridge import load_profile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,7 +43,40 @@ def main():
             yaml.safe_load(path.read_text())
         for path in (ROOT / 'config').glob('*.json'):
             json.loads(path.read_text())
+        ET.parse(ROOT / 'ros2_ws' / 'src' / 'g1_description' / 'package.xml')
     check('Python、Bash、YAML、JSON、XML 文件格式', syntax)
+
+    def robot_model():
+        profile = load_profile(ROOT / 'config' / 'robot_models.yaml')
+        package = profile['description_package']
+        source_share = ROOT / 'ros2_ws' / 'src' / package
+        urdf_path = source_share / profile['urdf_relative_path']
+        raw = urdf_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != profile['upstream_urdf_sha256']:
+            raise ValueError('官方 URDF 的 SHA-256 与固定来源不一致')
+        robot = ET.fromstring(raw)
+        movable = [joint.attrib['name'] for joint in robot.findall('joint')
+                   if joint.attrib.get('type') in ('revolute', 'continuous')]
+        configured = [joint['name'] for joint in profile['joints']]
+        if movable != configured:
+            raise ValueError('低状态关节名称/顺序与官方 URDF 不完全一致')
+        child_links = {child.attrib['link'] for joint in robot.findall('joint')
+                       for child in joint.findall('child')}
+        roots = [link.attrib['name'] for link in robot.findall('link')
+                 if link.attrib['name'] not in child_links]
+        if roots != [profile['root_frame']]:
+            raise ValueError(f'官方 URDF 根链接不是 {profile["root_frame"]}：{roots}')
+        for mesh in robot.findall('.//mesh'):
+            filename = mesh.attrib.get('filename', '')
+            if not filename.startswith('meshes/') or not (source_share / filename).is_file():
+                raise FileNotFoundError(f'官方 mesh 缺失或 URI 意外：{filename}')
+        installed_share = Path(get_package_prefix(package)) / 'share' / package
+        if not (installed_share / profile['urdf_relative_path']).is_file():
+            raise FileNotFoundError(f'{package} 尚未 colcon build：{installed_share}')
+        for mesh in robot.findall('.//mesh'):
+            if not (installed_share / mesh.attrib['filename']).is_file():
+                raise FileNotFoundError(f'安装空间缺少 {mesh.attrib["filename"]}')
+    check('官方 G1 URDF、29 关节映射、mesh 和安装空间', robot_model)
 
     def generated():
         for name in ['fastlio.yaml', 'MID360_config.json', 'rtabmap_mapping.yaml',
@@ -65,7 +100,9 @@ def main():
                 'nav2_map_server': 'map_server', 'nav2_controller': 'controller_server',
                 'nav2_planner': 'planner_server', 'nav2_bt_navigator': 'bt_navigator',
                 'nav2_velocity_smoother': 'velocity_smoother', 'nav2_lifecycle_manager': 'lifecycle_manager',
-                'rviz2': 'rviz2'}
+                'rviz2': 'rviz2',
+                'robot_state_publisher': 'robot_state_publisher',
+                'tf2_ros': 'static_transform_publisher'}
     def package_check():
         for package, executable in packages.items():
             prefix = Path(get_package_prefix(package))
@@ -76,7 +113,8 @@ def main():
             missing = [line.strip() for line in result.stdout.splitlines() if 'not found' in line]
             if missing:
                 raise RuntimeError(package+': '+'; '.join(missing))
-        for package in ['rmw_fastrtps_cpp', 'sensor_msgs_py', 'rtabmap_msgs', 'nav2_rviz_plugins']:
+        for package in ['rmw_fastrtps_cpp', 'sensor_msgs_py', 'sensor_msgs', 'std_msgs',
+                        'rtabmap_msgs', 'nav2_rviz_plugins', 'g1_description']:
             get_package_prefix(package)
         import rclpy
         import numpy
@@ -95,6 +133,8 @@ def main():
         result = subprocess.run(['/usr/bin/python3', '-c',
             'import importlib.metadata as m; '
             'from unitree_sdk2py.core.channel import ChannelFactoryInitialize; '
+            'from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_; '
+            'from unitree_sdk2py.utils.crc import CRC; '
             'from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient; '
             'assert m.version("cyclonedds")=="0.10.2"; '
             'assert callable(LocoClient.SetVelocity); print("imports OK")'],
@@ -107,20 +147,23 @@ def main():
         child_env = os.environ.copy()
         child_env['ROS_LOG_DIR'] = str(ROOT / 'ros2_ws' / 'log' / 'offline_check')
         child_env['PYTHONDONTWRITEBYTECODE'] = '1'
-        for mode in ['mapping', 'navigation']:
+        for mode in ['mapping', 'navigation', 'robot_visualization']:
             result = subprocess.run(['/usr/bin/python3', '/opt/ros/humble/bin/ros2', 'launch',
                 str(ROOT / 'launch' / (mode+'.launch.py')), '--show-args'], env=child_env,
                 capture_output=True, text=True, timeout=30)
             if result.returncode:
                 raise RuntimeError(result.stderr.strip() or result.stdout.strip())
-    check('两个启动文件可解析（不启动节点）', launch_args)
+            if mode == 'navigation' and not all(name in result.stdout for name in
+                    ['enable_robot_model', 'enable_joint_feedback', 'robot_profile']):
+                raise RuntimeError('navigation launch 缺少机器人模型参数')
+    check('三个启动文件可解析（不启动节点）', launch_args)
 
     if not hardware['hardware_verified']:
         print('[正常] hardware_verified=false，保留待确认参数。')
     if errors:
         print('\n离线检查尚未完成，请处理上面的缺少或错误。')
         return 1
-    print('\n离线软件准备通过。默认导航模式不连接 G1。')
+    print('\n离线软件准备通过。检查过程没有初始化 Unitree DDS，也没有发送运动指令。')
     return 0
 
 

@@ -7,9 +7,11 @@
 ```text
 ~/g1_slam_nav/
 ├── config/hardware.yaml       # 日常修改的硬件和导航参数
+├── config/robot_models.yaml   # 官方模型、TF 根节点和低状态关节映射
 ├── config/MID360_config.json  # 生成的雷达直连配置
 ├── launch/                     # 建图与导航启动文件
 ├── ros2_ws/src/                # FAST-LIO 和 Livox ROS 2 驱动
+│   └── g1_description/         # 固定版本的宇树官方 G1 URDF 与原始 mesh
 ├── scripts/                    # 检查、生成配置、启动、保存地图
 ├── maps/room_01/               # 真实建图后保存 map.db、map.yaml、map.pcd
 └── unitree_sdk2_python/        # 导航行走时使用的宇树 SDK
@@ -62,6 +64,13 @@ bash scripts/check_direct_lidar.sh
 
 `mount_rpy_deg`、`imu_position_in_base` 和 `footprint` 当前使用 [Unitree 官方 G1 模型](https://github.com/unitreerobotics/unitree_ros/tree/master/robots/g1_description)与[官方站立尺寸](https://www.unitree.com/cn/g1/)。其中 IMU 位置是默认站姿下的名义值；G1 行走时躯干高度和姿态会变化，因此更换这一数值后必须重新实机核对。
 
+当前可视化型号明确为官方 `g1_29dof_rev_1_0`（`mode_machine=5`、29 自由度）。模型来源提交、原始 URDF 哈希和许可证记录在 `ros2_ws/src/g1_description/UPSTREAM.md`。首次加入模型包或清理工作空间后需要构建：
+
+```bash
+cd ~/g1_slam_nav/ros2_ws
+colcon build --symlink-install --packages-select g1_description
+```
+
 `lidar_in_imu_translation` 与 `lidar_in_imu_rotation` 是雷达**内部**点云到内置 IMU 的外参。现用的平移和旋转与[Livox Mid-360S 用户手册](https://www.livoxtech.com/mid-360s/downloads)给出的 IMU 位置和坐标轴方向相符；它们不用于表达“雷达在 G1 头部怎么安装”。`inflation_radius`、障碍高度和速度上限是导航调试参数，可根据实际导航表现继续调整。
 
 确认网络、安装方向、IMU 位置和占地轮廓后，把 `hardware_verified` 改为 `true`，重新生成配置并检查：
@@ -105,7 +114,38 @@ cd ~/g1_slam_nav
 bash scripts/start.sh navigation rviz:=true
 ```
 
-这会启动本机雷达、FAST-LIO、RTAB-Map 地图定位、Nav2 和 RViz；`enable_motion` 默认为 `false`，G1 速度接口只显示拟输出的速度，**不建立宇树 SDK 行走连接**。先检查地图、定位、`/scan`、规划路径和拟输出速度是否合理。没有定位、扫描或里程计时，拟输出应为零。
+这会启动本机雷达、FAST-LIO、RTAB-Map 地图定位、Nav2、官方 G1 模型和 RViz。`enable_motion` 默认为 `false`，因此 G1 速度接口只显示拟输出速度，**不会创建运动客户端或发送运动指令**。为了显示真实步态，默认另有一个只读节点订阅 Unitree `rt/lowstate`；它不会发布 `lowcmd` 或 `arm_sdk`。
+
+模型和状态来源可这样检查：
+
+```bash
+source ~/g1_slam_nav/scripts/env.sh
+ros2 topic echo /robot_state_source
+ros2 topic hz /joint_states
+```
+
+状态为 `REAL` 才表示 RViz 正在显示真实反馈。没有实机数据时显示零位静态模型并报告 `STATIC`；反馈中断后保持最后一次真实姿态并报告 `STALE`。若实机的 `mode_machine` 不是 5，或者脚踝状态为不能直接对应 URDF 的 AB 模式，节点会拒绝伪装成真实关节角并明确报警。
+
+只查看静态模型、不连接低状态 DDS：
+
+```bash
+bash scripts/start.sh navigation rviz:=true enable_joint_feedback:=false
+```
+
+完全关闭机器人模型相关节点：
+
+```bash
+bash scripts/start.sh navigation rviz:=true enable_robot_model:=false
+```
+
+不启动雷达和导航、只做静态模型/TF 检查：
+
+```bash
+source ~/g1_slam_nav/scripts/env.sh
+ros2 launch ~/g1_slam_nav/launch/robot_visualization.launch.py rviz:=true
+```
+
+先检查地图、定位、`/scan`、规划路径和拟输出速度是否合理。没有定位、扫描或里程计时，拟输出应为零。
 
 ## 7. 真实导航
 
@@ -161,3 +201,9 @@ bash scripts/start.sh navigation rviz:=true enable_metrics:=false
 | 导航报没有真实地图 | 检查 `maps/room_01/map.db` 和 `map.yaml` 是否都已保存 |
 | 导航有路径但机器人不走 | 默认 `enable_motion=false`；确认干运行与实机条件后才显式开启真实行走 |
 | 行走服务未就绪或速度一直为零 | 检查 G1 高层行走状态，以及定位、扫描、里程计和命令是否有效 |
+| RViz 有模型但姿态不动 | 查看 `/robot_state_source`；`STATIC/STALE` 不是实时步态，检查网卡、`rt/lowstate`、`mode_machine=5` 和 `mode_pr=0` |
+| RobotModel 报 mesh 无法加载 | 重新构建 `g1_description`，并确认启动前加载了 `ros2_ws/install/setup.bash` |
+
+## H2 预留接口
+
+低状态桥不写死 G1 关节名，而是读取 `config/robot_models.yaml` 的 profile；文件中已保留 H2 接口元数据。未来 H2 必须依据实际 `mode_machine` 加入对应的官方 URDF/mesh、31 关节映射、雷达外参、占地轮廓和速度适配器。完成这些实机参数前，`robot_profile:=h2` 会明确拒绝启动，避免套用 G1 几何或控制参数。

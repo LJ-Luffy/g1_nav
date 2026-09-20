@@ -18,6 +18,8 @@ start.sh
                           |-- launch_common.py 的前端和 RTAB-Map 定位
                           |-- Nav2 节点
                           |-- g1_cmd_bridge.py
+                          |-- unitree_joint_state_bridge.py
+                          |-- robot_state_publisher + 官方模型
                           `-- navigation_metrics.py
 
 generate_config.py -> common.py -> ../config/ 下的各个生成配置
@@ -38,6 +40,7 @@ install_sdk.sh        -> hardware.yaml 中的 Cyclone DDS 路径
 | `launch_common.py` | 两个 launch 文件共用的启动逻辑：配置就绪检查、传感器前端、RTAB-Map、RViz | 启动时会连接雷达，本文件本身不发送运动指令 |
 | `odom_adapter.py` | 将 FAST-LIO `/Odometry` 及传感器坐标转换为 `/odom`、`base_link`、`base_footprint` 和 TF | 否 |
 | `g1_cmd_bridge.py` | 检查指令/里程计/扫描/定位新鲜度，限幅后把 `/cmd_vel` 转为 G1 `SetVelocity` | 只有 `dry_run=false`（即 `enable_motion=true`）时会连接并发送 |
+| `unitree_joint_state_bridge.py` | 只读订阅 `rt/lowstate`，校验 CRC/机型/PR 模式后发布 `/joint_states` 和 `/robot_state_source` | 默认导航时建立只读 DDS；从不创建命令发布者 |
 | `navigation_metrics.py` | 按 goal UUID 去重统计单/多目标导航结果、耗时、里程、路径、恢复和定位异常 | 否 |
 | `check_offline.py` | 检查格式、生成状态、ROS 包、动态库、SDK 导入和 launch 解析 | 否 |
 | `check_direct_lidar.sh` | 短暂启动本机 Livox 驱动，查询数据目的地址并等待一帧点云和 IMU | 会连接雷达，不连接 G1 行走接口 |
@@ -69,6 +72,8 @@ install_sdk.sh        -> hardware.yaml 中的 Cyclone DDS 路径
 | MID-360 目的地址查询的 IP/端口/重试 | `query_mid360_destination.py` 的命令行参数和默认值 | 独立运行可传 `--host-ip`、`--lidar-ip`、`--cmd-port` |
 | 地图保存话题、超时或 PCD 格式 | `save_map.sh` / `save_cloud.py` | 保存目录名仍从 `hardware.yaml` 读取 |
 | SDK 版本或安装方式 | `install_sdk.sh` | Cyclone DDS 安装根目录在 `hardware.yaml` |
+
+机器人可视化由 `config/robot_models.yaml` 数据驱动。当前 profile 是官方 G1 29-DOF rev_1_0；桥接代码可复用到 H2，但 H2 profile 在取得实机型号、官方模型和标定前保持禁用。
 
 > 注意：`query_mid360_destination.py` 的 IP 默认值目前是脚本内独立定义的，不会自动读取 `hardware.yaml`。`check_direct_lidar.sh` 调用它时没有传 IP 参数；如果更换了雷达网段，除了修改 `hardware.yaml` 并重新生成配置，还要同步处理该查询脚本的默认值或调用参数。
 

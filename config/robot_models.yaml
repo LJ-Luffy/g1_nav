@@ -1,0 +1,64 @@
+# 机器人可视化配置。profiles 中的字段由通用低状态桥读取；以后接入 H2 时无需改桥接代码。
+schema_version: 1
+active_profile: g1_29dof_rev_1_0
+
+profiles:
+  g1_29dof_rev_1_0:
+    family: g1
+    description_package: g1_description
+    urdf_relative_path: urdf/g1_29dof_rev_1_0.urdf
+    upstream_urdf_sha256: c0ae739c640c3e2c00d1bdd8810b5d6e59601487bd1a3995859f9543269ee5c8
+    lowstate_topic: rt/lowstate
+    expected_joint_count: 29
+    # 宇树官方说明中 rev_1_0 29-DOF 对应 mode_machine=5。
+    expected_mode_machine: [5]
+    # PR=0 时脚踝槽位直接表示 URDF 的 pitch/roll；AB=1 是并联电机 A/B 角，不能直接冒充关节角。
+    accepted_mode_pr: [0]
+    root_frame: pelvis
+    base_frame: base_link
+    # 官方零位下 pelvis->mid360=[-0.00368, 0.00003, 0.472434]；
+    # 本项目已标定 base_link->mid360=[-0.00368, 0.00003, 1.265434]，故名义骨盆高度为 0.793 m。
+    base_to_root_xyz: [0.0, 0.0, 0.793]
+    base_to_root_rpy_deg: [0.0, 0.0, 0.0]
+    publish_rate_hz: 50.0
+    feedback_timeout: 1.0
+    joints:
+      - {name: left_hip_pitch_joint, index: 0}
+      - {name: left_hip_roll_joint, index: 1}
+      - {name: left_hip_yaw_joint, index: 2}
+      - {name: left_knee_joint, index: 3}
+      - {name: left_ankle_pitch_joint, index: 4}
+      - {name: left_ankle_roll_joint, index: 5}
+      - {name: right_hip_pitch_joint, index: 6}
+      - {name: right_hip_roll_joint, index: 7}
+      - {name: right_hip_yaw_joint, index: 8}
+      - {name: right_knee_joint, index: 9}
+      - {name: right_ankle_pitch_joint, index: 10}
+      - {name: right_ankle_roll_joint, index: 11}
+      - {name: waist_yaw_joint, index: 12}
+      - {name: waist_roll_joint, index: 13}
+      - {name: waist_pitch_joint, index: 14}
+      - {name: left_shoulder_pitch_joint, index: 15}
+      - {name: left_shoulder_roll_joint, index: 16}
+      - {name: left_shoulder_yaw_joint, index: 17}
+      - {name: left_elbow_joint, index: 18}
+      - {name: left_wrist_roll_joint, index: 19}
+      - {name: left_wrist_pitch_joint, index: 20}
+      - {name: left_wrist_yaw_joint, index: 21}
+      - {name: right_shoulder_pitch_joint, index: 22}
+      - {name: right_shoulder_roll_joint, index: 23}
+      - {name: right_shoulder_yaw_joint, index: 24}
+      - {name: right_elbow_joint, index: 25}
+      - {name: right_wrist_roll_joint, index: 26}
+      - {name: right_wrist_pitch_joint, index: 27}
+      - {name: right_wrist_yaw_joint, index: 28}
+
+# H2 仍需按机器的具体 URDF、固件和雷达安装实测后加入 profiles。
+# 通用桥已支持任意关节名称/索引表和期望 mode_machine，无需复制 G1 专用节点。
+reserved_profiles:
+  h2:
+    family: h2
+    expected_joint_count: 31
+    lowstate_topic: rt/lowstate
+    state_type: unitree_hg.msg.dds_.LowState_
+    required_before_enable: [official_urdf_and_meshes, mode_machine, joint_mapping, lidar_extrinsics, footprint]

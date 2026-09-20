@@ -1,13 +1,16 @@
 """Launch helpers. Hardware validation runs only during actual launch, not --show-args."""
 import json
+import hashlib
 import os
 import subprocess
 from pathlib import Path
 
 import yaml
+from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess
 from launch_ros.actions import Node
 from common import config_digest, validate_config
+from unitree_joint_state_bridge import load_profile
 
 
 def ready_config(root):
@@ -38,6 +41,41 @@ def sdk_environment(config):
 def python_process(root, name, config_file, ros_args=None, env=None):
     return ExecuteProcess(cmd=['/usr/bin/python3', str(root / 'scripts' / name),
         '--config', str(config_file)] + (ros_args or []), output='screen', additional_env=env or {})
+
+
+def robot_visualization(root, hardware, profile_name, connect_feedback):
+    """Create the model, root TF and read-only joint feedback nodes."""
+    model_config = root / 'config' / 'robot_models.yaml'
+    profile = load_profile(model_config, profile_name)
+    share = Path(get_package_share_directory(profile['description_package']))
+    urdf_path = share / profile['urdf_relative_path']
+    raw_urdf = urdf_path.read_bytes()
+    if hashlib.sha256(raw_urdf).hexdigest() != profile['upstream_urdf_sha256']:
+        raise RuntimeError(f'官方模型校验失败：{urdf_path}')
+    # Keep the vendored upstream URDF byte-for-byte unchanged. Only make its relative
+    # mesh paths resolvable by resource_retriever in the in-memory robot_description.
+    robot_description = raw_urdf.decode().replace(
+        'filename="meshes/', f'filename="package://{profile["description_package"]}/meshes/')
+    xyz = [str(value) for value in profile['base_to_root_xyz']]
+    rpy = [str(value * 3.141592653589793 / 180.0) for value in profile['base_to_root_rpy_deg']]
+    bridge = ExecuteProcess(cmd=[
+        '/usr/bin/python3', str(root / 'scripts' / 'unitree_joint_state_bridge.py'),
+        '--hardware-config', str(root / 'config' / 'hardware.yaml'),
+        '--model-config', str(model_config), '--profile', profile_name,
+        '--connect-dds', 'true' if connect_feedback else 'false'],
+        output='screen', additional_env=sdk_environment(hardware) if connect_feedback else {})
+    return [
+        Node(package='robot_state_publisher', executable='robot_state_publisher',
+             name='robot_state_publisher', output='screen', parameters=[{
+                 'robot_description': robot_description,
+                 'publish_frequency': float(profile['publish_rate_hz']),
+                 'use_sim_time': False}]),
+        Node(package='tf2_ros', executable='static_transform_publisher',
+             name='base_link_to_robot_root', output='screen', arguments=[
+                 '--x', xyz[0], '--y', xyz[1], '--z', xyz[2],
+                 '--roll', rpy[0], '--pitch', rpy[1], '--yaw', rpy[2],
+                 '--frame-id', profile['base_frame'], '--child-frame-id', profile['root_frame']]),
+        bridge]
 
 
 def frontend(root, config):
