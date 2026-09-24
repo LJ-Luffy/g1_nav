@@ -1,0 +1,7 @@
+# Neutral-position mount reconstructed from trcp/g1_ws g1_comp.urdf.
+# This is a visualization starting point, not a measured calibration. Update
+# it for the actual D455 mount before relying on 3D camera overlays.
+parent_frame: head_link
+child_frame: d455_link
+translation_m: [0.060514, 0.0, 0.533671]
+rotation_rpy_deg: [0.0, 2.29, 0.0]

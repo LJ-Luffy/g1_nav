@@ -3,7 +3,7 @@
     use_sim_time: false
     frame_id: base_link
     map_frame_id: map
-    odom_frame_id: ''
+    odom_frame_id: odom
     subscribe_depth: false
     subscribe_rgb: false
     subscribe_rgbd: false
@@ -25,6 +25,7 @@
     latch: true
     pub_loc_pose_only_when_localizing: true
     Rtabmap/DetectionRate: '1.0'
+    Rtabmap/LoopThr: '0.11'
     Reg/Strategy: '1'
     Reg/Force3DoF: 'false'
     Optimizer/Slam2D: 'false'

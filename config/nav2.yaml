@@ -38,51 +38,80 @@ controller_server:
       xy_goal_tolerance: 0.25
       yaw_goal_tolerance: 0.3
     FollowPath:
-      plugin: dwb_core::DWBLocalPlanner
-      debug_trajectory_details: false
-      min_vel_x: 0.0
-      min_vel_y: 0.0
-      max_vel_x: 0.5
-      max_vel_y: 0.0
-      max_vel_theta: 0.5
-      min_speed_xy: 0.0
-      max_speed_xy: 0.5
-      min_speed_theta: 0.0
-      acc_lim_x: 0.5
-      acc_lim_y: 0.0
-      acc_lim_theta: 0.5
-      decel_lim_x: -0.5
-      decel_lim_y: 0.0
-      decel_lim_theta: -0.5
-      vx_samples: 20
-      vy_samples: 1
-      vtheta_samples: 20
-      sim_time: 2.5
-      linear_granularity: 0.05
-      angular_granularity: 0.025
+      plugin: nav2_mppi_controller::MPPIController
+      time_steps: 30
+      model_dt: 0.1
+      batch_size: 400
+      vx_std: 0.16
+      vy_std: 0.12
+      wz_std: 0.2
+      vx_max: 0.5
+      vx_min: -0.25
+      vy_max: 0.25
+      wz_max: 0.5
+      ax_max: 0.5
+      ax_min: -0.5
+      ay_max: 0.4
+      ay_min: -0.4
+      az_max: 0.5
+      iteration_count: 1
+      prune_distance: 1.5
       transform_tolerance: 0.3
-      xy_goal_tolerance: 0.25
-      trans_stopped_velocity: 0.03
-      short_circuit_trajectory_evaluation: true
-      stateful: true
+      temperature: 0.3
+      gamma: 0.015
+      motion_model: Omni
+      visualize: true
+      TrajectoryVisualizer:
+        trajectory_step: 20
+        time_step: 5
       critics:
-      - RotateToGoal
-      - Oscillation
-      - ObstacleFootprint
-      - GoalAlign
-      - PathAlign
-      - PathDist
-      - GoalDist
-      PathAlign.scale: 32.0
-      PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 24.0
-      GoalAlign.forward_point_distance: 0.1
-      PathDist.scale: 32.0
-      GoalDist.scale: 24.0
-      RotateToGoal.scale: 32.0
-      RotateToGoal.slowing_factor: 5.0
-      RotateToGoal.lookahead_time: -1.0
-      ObstacleFootprint.scale: 1.0
+      - ConstraintCritic
+      - CostCritic
+      - GoalCritic
+      - GoalAngleCritic
+      - PathAlignCritic
+      - PathFollowCritic
+      - TwirlingCritic
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      CostCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.81
+        critical_cost: 300.0
+        consider_footprint: true
+        collision_cost: 1000000.0
+        near_goal_distance: 0.7
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 1.4
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        threshold_to_consider: 0.5
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 10.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.5
+        offset_from_furthest: 12
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        offset_from_furthest: 5
+        threshold_to_consider: 1.4
+      TwirlingCritic:
+        enabled: true
+        twirling_cost_power: 1
+        twirling_cost_weight: 4.0
     odom_topic: /odom
 local_costmap:
   local_costmap:
@@ -93,8 +122,8 @@ local_costmap:
       robot_base_frame: base_footprint
       use_sim_time: false
       rolling_window: true
-      width: 6
-      height: 6
+      width: 8
+      height: 8
       resolution: 0.05
       plugins:
       - obstacle_layer
@@ -103,9 +132,6 @@ local_costmap:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 3.0
         inflation_radius: 0.7
-      static_layer:
-        plugin: nav2_costmap_2d::StaticLayer
-        map_subscribe_transient_local: true
       always_send_full_costmap: true
       footprint: '[[0.1, 0.225], [0.1, -0.225], [-0.1, -0.225], [-0.1, 0.225]]'
       footprint_padding: 0.05
@@ -113,17 +139,20 @@ local_costmap:
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         enabled: true
-        observation_sources: scan
-        scan:
-          topic: /scan
-          data_type: LaserScan
+        observation_sources: livox_points
+        livox_points:
+          topic: /livox/points
+          data_type: PointCloud2
           marking: true
           clearing: true
-          inf_is_valid: false
+          min_obstacle_height: 0.12
+          max_obstacle_height: 1.7
           obstacle_min_range: 0.5
           obstacle_max_range: 8.0
           raytrace_min_range: 0.5
           raytrace_max_range: 10.0
+          observation_persistence: 0.0
+          expected_update_rate: 0.5
 global_costmap:
   global_costmap:
     ros__parameters:
@@ -132,26 +161,11 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: false
-      resolution: 0.05
+      resolution: 0.04
       track_unknown_space: true
       plugins:
       - static_layer
-      - obstacle_layer
       - inflation_layer
-      obstacle_layer:
-        plugin: nav2_costmap_2d::ObstacleLayer
-        enabled: true
-        observation_sources: scan
-        scan:
-          topic: /scan
-          data_type: LaserScan
-          marking: true
-          clearing: true
-          inf_is_valid: false
-          obstacle_min_range: 0.5
-          obstacle_max_range: 8.0
-          raytrace_min_range: 0.5
-          raytrace_max_range: 10.0
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_subscribe_transient_local: true
@@ -170,10 +184,14 @@ planner_server:
     planner_plugins:
     - GridBased
     GridBased:
-      plugin: nav2_navfn_planner/NavfnPlanner
+      plugin: nav2_smac_planner/SmacPlanner2D
       tolerance: 0.25
-      use_astar: true
+      downsample_costmap: false
       allow_unknown: false
+      max_iterations: 250000
+      max_on_approach_iterations: 1000
+      max_planning_time: 2.0
+      cost_travel_multiplier: 2.0
 map_server:
   ros__parameters:
     use_sim_time: false
@@ -186,19 +204,19 @@ velocity_smoother:
     feedback: OPEN_LOOP
     max_velocity:
     - 0.5
-    - 0.0
+    - 0.25
     - 0.5
     min_velocity:
-    - 0.0
-    - 0.0
+    - -0.25
+    - -0.25
     - -0.5
     max_accel:
     - 0.5
-    - 0.0
+    - 0.4
     - 0.5
     max_decel:
     - -0.5
-    - 0.0
+    - -0.4
     - -0.5
     odom_topic: /odom
     odom_duration: 0.1
