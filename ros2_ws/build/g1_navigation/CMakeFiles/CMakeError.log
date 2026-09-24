@@ -1,0 +1,85 @@
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_913ab/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_913ab.dir/build.make CMakeFiles/cmTC_913ab.dir/build
+gmake[1]: 进入目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+Building C object CMakeFiles/cmTC_913ab.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi  -o CMakeFiles/cmTC_913ab.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: 没有那个文件或目录
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_913ab.dir/build.make:78：CMakeFiles/cmTC_913ab.dir/test_mpi.c.o] 错误 1
+gmake[1]: 离开目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+gmake: *** [Makefile:127：cmTC_913ab/fast] 错误 2
+
+
+
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_b3d52/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_b3d52.dir/build.make CMakeFiles/cmTC_b3d52.dir/build
+gmake[1]: 进入目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+Building C object CMakeFiles/cmTC_b3d52.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi  -o CMakeFiles/cmTC_b3d52.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: 没有那个文件或目录
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_b3d52.dir/build.make:78：CMakeFiles/cmTC_b3d52.dir/test_mpi.c.o] 错误 1
+gmake[1]: 离开目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+gmake: *** [Makefile:127：cmTC_b3d52/fast] 错误 2
+
+
+
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_a34b1/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_a34b1.dir/build.make CMakeFiles/cmTC_a34b1.dir/build
+gmake[1]: 进入目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+Building C object CMakeFiles/cmTC_a34b1.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi  -o CMakeFiles/cmTC_a34b1.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: 没有那个文件或目录
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_a34b1.dir/build.make:78：CMakeFiles/cmTC_a34b1.dir/test_mpi.c.o] 错误 1
+gmake[1]: 离开目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+gmake: *** [Makefile:127：cmTC_a34b1/fast] 错误 2
+
+
+
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_31be1/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_31be1.dir/build.make CMakeFiles/cmTC_31be1.dir/build
+gmake[1]: 进入目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+Building C object CMakeFiles/cmTC_31be1.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi  -o CMakeFiles/cmTC_31be1.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: 没有那个文件或目录
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_31be1.dir/build.make:78：CMakeFiles/cmTC_31be1.dir/test_mpi.c.o] 错误 1
+gmake[1]: 离开目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+gmake: *** [Makefile:127：cmTC_31be1/fast] 错误 2
+
+
+
+The MPI test test_mpi for C in mode normal failed to compile with the following output:
+Change Dir: /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/gmake -f Makefile cmTC_bfc1e/fast && /usr/bin/gmake  -f CMakeFiles/cmTC_bfc1e.dir/build.make CMakeFiles/cmTC_bfc1e.dir/build
+gmake[1]: 进入目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+Building C object CMakeFiles/cmTC_bfc1e.dir/test_mpi.c.o
+/usr/bin/cc  -isystem /usr/lib/x86_64-linux-gnu/openmpi/include/openmpi  -o CMakeFiles/cmTC_bfc1e.dir/test_mpi.c.o -c /usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c
+/usr/share/cmake-3.22/Modules/FindMPI/test_mpi.c:1:10: fatal error: mpi.h: 没有那个文件或目录
+    1 | #include <mpi.h>
+      |          ^~~~~~~
+compilation terminated.
+gmake[1]: *** [CMakeFiles/cmTC_bfc1e.dir/build.make:78：CMakeFiles/cmTC_bfc1e.dir/test_mpi.c.o] 错误 1
+gmake[1]: 离开目录“/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation/CMakeFiles/CMakeTmp”
+gmake: *** [Makefile:127：cmTC_bfc1e/fast] 错误 2
+
+
+

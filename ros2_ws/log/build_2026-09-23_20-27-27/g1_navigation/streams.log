@@ -1,0 +1,29 @@
+[0.010s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation
+[0.045s] Consolidate compiler generated dependencies of target livox_cloud_converter
+[0.056s] [ 50%] Built target livox_cloud_converter
+[0.069s] Consolidate compiler generated dependencies of target gicp_localizer
+[0.087s] [ 75%] Building CXX object CMakeFiles/gicp_localizer.dir/src/gicp_localizer.cpp.o
+[16.680s] [100%] Linking CXX executable gicp_localizer
+[17.295s] [100%] Built target gicp_localizer
+[17.305s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation' returned '0': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --build /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation
+[17.312s] Invoking command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation
+[17.317s] -- Install configuration: "Release"
+[17.317s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/livox_cloud_converter
+[17.317s] -- Installing: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/gicp_localizer
+[17.318s] -- Set runtime path of "/home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/gicp_localizer" to ""
+[17.318s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/package_run_dependencies/g1_navigation
+[17.318s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/parent_prefix_path/g1_navigation
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/ament_prefix_path.sh
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/ament_prefix_path.dsv
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/path.sh
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/path.dsv
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.bash
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.sh
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.zsh
+[17.319s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.dsv
+[17.319s] -- Installing: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/package.dsv
+[17.320s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/packages/g1_navigation
+[17.320s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/cmake/g1_navigationConfig.cmake
+[17.320s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/cmake/g1_navigationConfig-version.cmake
+[17.320s] -- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/package.xml
+[17.320s] Invoked command in '/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation' returned '0': AMENT_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:${AMENT_PREFIX_PATH} CMAKE_PREFIX_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2:/opt/ros/humble LD_LIBRARY_PATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/lib:${LD_LIBRARY_PATH} PYTHONPATH=/home/luffy/g1_slam_nav/ros2_ws/install/livox_ros_driver2/local/lib/python3.10/dist-packages:${PYTHONPATH} /usr/bin/cmake --install /home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation

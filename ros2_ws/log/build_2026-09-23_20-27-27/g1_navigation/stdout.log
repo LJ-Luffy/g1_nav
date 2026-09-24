@@ -1,0 +1,25 @@
+Consolidate compiler generated dependencies of target livox_cloud_converter
+[ 50%] Built target livox_cloud_converter
+Consolidate compiler generated dependencies of target gicp_localizer
+[ 75%] Building CXX object CMakeFiles/gicp_localizer.dir/src/gicp_localizer.cpp.o
+[100%] Linking CXX executable gicp_localizer
+[100%] Built target gicp_localizer
+-- Install configuration: "Release"
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/livox_cloud_converter
+-- Installing: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/gicp_localizer
+-- Set runtime path of "/home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/lib/g1_navigation/gicp_localizer" to ""
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/package_run_dependencies/g1_navigation
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/parent_prefix_path/g1_navigation
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/ament_prefix_path.sh
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/ament_prefix_path.dsv
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/path.sh
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/environment/path.dsv
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.bash
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.sh
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.zsh
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/local_setup.dsv
+-- Installing: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/package.dsv
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/ament_index/resource_index/packages/g1_navigation
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/cmake/g1_navigationConfig.cmake
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/cmake/g1_navigationConfig-version.cmake
+-- Up-to-date: /home/luffy/g1_slam_nav/ros2_ws/install/g1_navigation/share/g1_navigation/package.xml

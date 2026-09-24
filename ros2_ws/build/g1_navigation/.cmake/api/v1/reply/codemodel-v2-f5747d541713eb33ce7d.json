@@ -1,0 +1,88 @@
+{
+	"configurations" : 
+	[
+		{
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-Release-3e09401ce9d3df753d61.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.12"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2,
+						3
+					]
+				}
+			],
+			"name" : "Release",
+			"projects" : 
+			[
+				{
+					"directoryIndexes" : 
+					[
+						0
+					],
+					"name" : "g1_navigation",
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2,
+						3
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 0,
+					"id" : "g1_navigation_uninstall::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-g1_navigation_uninstall-Release-875cdcfd745095ef1940.json",
+					"name" : "g1_navigation_uninstall",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "gicp_localizer::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-gicp_localizer-Release-b36fc6ad5277ad92faf1.json",
+					"name" : "gicp_localizer",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "livox_cloud_converter::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-livox_cloud_converter-Release-a1a64a97b5f37b013128.json",
+					"name" : "livox_cloud_converter",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "uninstall::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-uninstall-Release-fa843d3998ca5340102a.json",
+					"name" : "uninstall",
+					"projectIndex" : 0
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "/home/luffy/g1_slam_nav/ros2_ws/build/g1_navigation",
+		"source" : "/home/luffy/g1_slam_nav/ros2_ws/src/g1_navigation"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 3
+	}
+}
