@@ -89,7 +89,8 @@ def validate_config(c, require_verified=False):
     if abs(area) < 1e-5:
         raise ValueError('footprint 不能是退化多边形')
     for key in ['inflation_radius', 'scan_min_range', 'scan_max_range', 'max_forward_speed',
-                'max_yaw_speed', 'linear_acceleration', 'angular_acceleration',
+                'max_lateral_speed', 'max_yaw_speed', 'linear_acceleration',
+                'lateral_acceleration', 'angular_acceleration',
                 'command_timeout', 'sensor_timeout', 'localization_timeout']:
         if not math.isfinite(c[key]) or c[key] <= 0:
             raise ValueError(f'{key} 必须是正数')
@@ -97,6 +98,19 @@ def validate_config(c, require_verified=False):
         raise ValueError('障碍物高度上下限不正确')
     if not c['scan_min_range'] < c['scan_max_range']:
         raise ValueError('扫描距离上下限不正确')
+    if not math.isfinite(c['time_offset_lidar_to_imu']) or abs(c['time_offset_lidar_to_imu']) > 0.5:
+        raise ValueError('time_offset_lidar_to_imu 必须是绝对值不超过 0.5 秒的有限数')
+    static = c['static_map']
+    for key in ('resolution', 'voxel_size', 'noise_radius', 'padding'):
+        if not math.isfinite(static[key]) or static[key] <= 0:
+            raise ValueError(f'static_map.{key} 必须是正数')
+    for key in ('noise_neighbors', 'close_cells', 'inflate_cells'):
+        if not isinstance(static[key], int) or static[key] < 0:
+            raise ValueError(f'static_map.{key} 必须是非负整数')
+    gicp = c['gicp']
+    for key, value in gicp.items():
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f'gicp.{key} 必须是正数')
     if require_verified and not c['hardware_verified']:
         raise ValueError('硬件参数尚未确认。')
     if c['hardware_verified']:

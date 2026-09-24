@@ -36,6 +36,9 @@ lidar_in_imu_translation: [-0.011, -0.02329, 0.04412]
 # 当前单位矩阵表示两者坐标轴同向
 lidar_in_imu_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
+# 仅在实测出 LiDAR 与 IMU 存在稳定固定偏差时设置；FAST-LIO 修正 IMU 时间，不把消息改写为 now()。
+time_offset_lidar_to_imu: 0.0
+
 # 机器人在 base_footprint 坐标系中的平面占地多边形，每个顶点是 [x, y]，单位：米
 # Unitree 官方站立尺寸的宽×厚为 0.45×0.20 m；以双脚地面中心为原点对称建模
 footprint: [[0.10, 0.225], [0.10, -0.225], [-0.10, -0.225], [-0.10, 0.225]]
@@ -52,11 +55,14 @@ obstacle_max_height: 1.70
 # 有效扫描距离下限，单位：米；近于此值的点会被忽略。
 scan_min_range: 0.50
 
-# 有效扫描距离上限，单位：米；远于此值的点不进入 /scan，RTAB-Map 建图也使用此范围。
+# 有效扫描距离上限，单位：米；原始 PointCloud2、建图和 GICP 使用此范围。
 scan_max_range: 12.0
 
 # 最大前向线速度，单位：m/s
 max_forward_speed: 0.5
+
+# 最大横移速度绝对值，G1 高层 SetVelocity 的 vy 单位为 m/s
+max_lateral_speed: 0.25
 
 # 最大偏航角速度绝对值，单位：rad/s
 max_yaw_speed: 0.50
@@ -64,14 +70,45 @@ max_yaw_speed: 0.50
 # 前向线加速度和减速度的绝对值，单位：m/s^2
 linear_acceleration: 0.5
 
+# 横移加速度/减速度绝对值
+lateral_acceleration: 0.4
+
 # 偏航角加速度和减速度的绝对值，单位：rad/s^2
 angular_acceleration: 0.5
 
 # /cmd_vel 指令允许的最大未更新时间，单位：秒
 command_timeout: 1.00
 
-# /odom 和 /scan 各自允许的最大未更新时间，单位：秒
+# /odom 和 /livox/points 各自允许的最大未更新时间，单位：秒
 sensor_timeout: 1.00
 
-# /rtabmap/localization_pose 允许的最大未更新时间，单位：秒
-localization_timeout: 5.00
+# /localization_pose 允许的最大未更新时间，单位：秒；应短于 GICP transform_hold_time。
+localization_timeout: 2.50
+
+# 最终二维图以 RTAB 射线栅格为底图，将多关键帧观测到的三维障碍恢复到静态图。
+static_map:
+  persistence_voxel_size: 0.20
+  min_keyframe_observations: 4
+  min_occupancy_ratio: 0.20
+  resolution: 0.04
+  voxel_size: 0.04
+  noise_radius: 0.20
+  noise_neighbors: 3
+  padding: 0.5
+  close_cells: 1
+  # 静态 PGM 保持真实障碍轮廓；Nav2 的 inflation_layer 已负责 footprint + clearance。
+  inflate_cells: 0
+
+# PCD GICP 长期定位；限低频、局部子图和点云密度以控制 CPU/内存。
+gicp:
+  map_voxel_size: 0.20
+  scan_voxel_size: 0.22
+  map_radius: 14.0
+  min_match_interval: 0.8
+  max_cloud_age: 2.0
+  max_fitness: 0.18
+  max_correction: 2.0
+  max_rotation: 0.7
+  transform_hold_time: 3.0
+  max_iterations: 30
+  max_correspondence_distance: 1.5
