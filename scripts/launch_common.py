@@ -90,22 +90,21 @@ def frontend(root, config):
         Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
              output='screen', parameters=[str(folder / 'fastlio.yaml')]),
         python_process(root, 'odom_adapter.py', folder / 'hardware.yaml'),
-        Node(package='pointcloud_to_laserscan', executable='pointcloud_to_laserscan_node',
-             name='cloud_to_scan', output='screen', remappings=[
-                 ('cloud_in', '/cloud_registered_body'), ('scan', '/scan')], parameters=[{
-                 'target_frame': 'base_footprint', 'transform_tolerance': 0.10,
-                 'min_height': config['obstacle_min_height'], 'max_height': config['obstacle_max_height'],
-                 'angle_min': -3.141592653589793, 'angle_max': 3.141592653589793,
-                 'angle_increment': 0.008726646259971648, 'scan_time': 0.10,
-                 'range_min': config['scan_min_range'], 'range_max': config['scan_max_range'],
-                 'use_inf': True}])]
+        Node(package='g1_navigation', executable='livox_cloud_converter',
+             name='livox_cloud_converter', output='screen', parameters=[{
+                 'min_range': config['scan_min_range'],
+                 'max_range': config['scan_max_range']}])]
 
 
-def backend(root, localization):
-    filename = 'rtabmap_localization.yaml' if localization else 'rtabmap_mapping.yaml'
+def mapping_backend(root):
     return Node(package='rtabmap_slam', executable='rtabmap', name='rtabmap', namespace='rtabmap',
-                output='screen', parameters=[str(root / 'config' / filename)], remappings=[
+                output='screen', parameters=[str(root / 'config' / 'rtabmap_mapping.yaml')], remappings=[
                     ('odom', '/odom'), ('scan_cloud', '/cloud_registered_body'), ('initialpose', '/initialpose')])
+
+
+def localization_backend(root):
+    return Node(package='g1_navigation', executable='gicp_localizer', name='gicp_localizer',
+                output='screen', parameters=[str(root / 'config' / 'gicp_localization.yaml')])
 
 
 def rviz(root, localization, condition):

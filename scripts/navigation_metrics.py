@@ -170,7 +170,7 @@ class NavigationMetrics(Node):
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
         self.create_subscription(PathMessage, '/plan', self.on_plan, 10)
         self.create_subscription(
-            PoseWithCovarianceStamped, '/rtabmap/localization_pose', self.on_localization, 10)
+            PoseWithCovarianceStamped, '/localization_pose', self.on_localization, 10)
         self.create_timer(config['summary_publish_period'], self.on_timer)
 
         if not self.csv_path.exists():

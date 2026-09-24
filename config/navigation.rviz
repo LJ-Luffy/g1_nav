@@ -1,20 +1,31 @@
 Panels:
   - Class: rviz_common/Displays
     Name: Displays
+  - Class: rviz_common/Selection
+    Name: Selection
+  - Class: rviz_common/Tool Properties
+    Name: Tool Properties
   - Class: rviz_common/Views
     Name: Views
+  - Class: rviz_common/Time
+    Name: Time
 Visualization Manager:
   Class: ""
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Grid
       Enabled: true
+      Alpha: 0.5
+      Color: 160; 160; 164
       Cell Size: 1
       Plane: XY
+      Reference Frame: <Fixed Frame>
     - Class: rviz_default_plugins/Map
       Name: Saved map
       Enabled: true
-      Alpha: 0.7
+      Alpha: 1
+      Color Scheme: map
+      Draw Behind: true
       Topic:
         Value: /map
         Depth: 1
@@ -23,7 +34,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/Map
       Name: Global costmap
       Enabled: true
-      Alpha: 0.35
+      Alpha: 0.2
       Color Scheme: costmap
       Draw Behind: false
       Topic:
@@ -42,7 +53,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/Map
       Name: Local costmap
       Enabled: true
-      Alpha: 0.7
+      Alpha: 0.25
       Color Scheme: costmap
       Draw Behind: false
       Topic:
@@ -96,32 +107,123 @@ Visualization Manager:
       Value: true
       Visual Enabled: true
     - Class: rviz_default_plugins/Path
-      Name: Planned path
+      Name: Global planned path
       Enabled: true
-      Color: 0; 255; 0
+      Color: 25; 255; 0
       Line Style: Lines
-      Line Width: 0.04
+      Line Width: 0.03
       Topic:
         Value: /plan
         Depth: 5
         Durability Policy: Volatile
         Reliability Policy: Reliable
-    - Class: rviz_default_plugins/LaserScan
-      Name: Obstacle scan
+    - Class: rviz_default_plugins/Path
+      Name: MPPI local path
       Enabled: true
-      Color: 255; 50; 50
-      Size (m): 0.04
+      Color: 255; 65; 65
+      Line Style: Billboards
+      Line Width: 0.03
       Topic:
-        Value: /scan
+        Value: /transformed_global_plan
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/MarkerArray
+      Name: MPPI candidate trajectories
+      Enabled: true
+      Topic:
+        Value: /trajectories
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Live MID360 returns
+      Enabled: true
+      Alpha: 0.65
+      Color Transformer: FlatColor
+      Color: 255; 90; 45
+      Size (m): 0.012
+      Topic:
+        Value: /livox/points
         Depth: 5
         Durability Policy: Volatile
         Reliability Policy: Best Effort
+      Style: Flat Squares
+    - Class: rviz_default_plugins/Pose
+      Name: Goal pose
+      Enabled: true
+      Color: 255; 85; 255
+      Topic:
+        Value: /goal_pose
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/MarkerArray
+      Name: People 3D markers
+      Enabled: true
+      Topic:
+        Value: /human_pose_markers
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Detection 3D markers
+      Enabled: true
+      Topic:
+        Value: /nu_ros2/detect_poses
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/PoseArray
+      Name: Detected poses
+      Enabled: true
+      Topic:
+        Value: /nu_ros2/poses
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
     - Class: rviz_default_plugins/TF
       Name: TF
       Enabled: true
+      Frames:
+        All Enabled: false
+        map: {Value: true}
+        odom: {Value: true}
+        base_footprint: {Value: true}
+        base_link: {Value: true}
+        livox_frame: {Value: true}
       Show Names: true
       Show Axes: true
       Marker Scale: 0.3
+    - Class: rviz_default_plugins/Camera
+      Name: D455_HeadCamera
+      Enabled: true
+      Far Plane Distance: 100
+      Image Rendering: background and overlay
+      Overlay Alpha: 0.5
+      Topic:
+        Value: /head_camera/d455/color/image_raw
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Best Effort
+      Visibility:
+        Grid: false
+        Saved map: false
+        Global costmap: false
+        Local costmap: false
+        Unitree G1: false
+        Robot footprint: true
+        Global planned path: true
+        MPPI local path: true
+        MPPI candidate trajectories: true
+        Live MID360 returns: true
+        Goal pose: true
+        People 3D markers: true
+        Detection 3D markers: true
+        Detected poses: true
+        TF: true
+        Value: true
+      Zoom Factor: 1
   Global Options:
     Fixed Frame: map
     Background Color: 35; 35; 35
@@ -129,6 +231,9 @@ Visualization Manager:
   Tools:
     - Class: rviz_default_plugins/Interact
     - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
     - Class: rviz_default_plugins/SetInitialPose
       Topic:
         Value: /initialpose
@@ -144,12 +249,37 @@ Visualization Manager:
         Depth: 5
         Durability Policy: Volatile
         Reliability Policy: Reliable
+    - Class: rviz_default_plugins/PublishPoint
+      Topic:
+        Value: /clicked_point
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
   Views:
     Current:
-      Class: rviz_default_plugins/TopDownOrtho
+      Class: rviz_default_plugins/ThirdPersonFollower
       Name: Current View
-      Scale: 40
-      Target Frame: <Fixed Frame>
+      Distance: 6
+      Pitch: 0.55
+      Yaw: 3.1
+      Target Frame: base_footprint
 Window Geometry:
-  Width: 1200
-  Height: 800
+  Displays:
+    collapsed: false
+  Height: 838
+  Hide Left Dock: false
+  Hide Right Dock: true
+  QMainWindow State: 000000ff00000000fd000000040000000000000266000002ecfc020000000cfb0000001200530065006c0065006300740069006f006e00000001e10000009b0000001700fffffffb0000001e0054006f006f006c002000500072006f0070006500720074006900650073020000019b000001b500000185000000a3fb000000120056006900650077007300200054006f006f02000001df000002110000018500000122fb000000200054006f006f006c002000500072006f0070006500720074006900650073003203000002880000011d000002210000017afc0000003d0000017d0000001700fffffffa000000010100000002fb0000000c00430061006d0065007200610000000000ffffffff0000000000000000fb000000100044006900730070006c0061007900730100000000000002660000003e00fffffffb0000001e0044003400350035005f004800650061006400430061006d00650072006101000001c0000001210000001700fffffffb0000002000730065006c0065006300740069006f006e00200062007500660066006500720200000138000000aa0000023a00000294fb00000014005700690064006500530074006500720065006f02000000e6000000d2000003ee0000030bfb0000000c004b0069006e0065006300740200000186000001060000030c00000261fb0000000a0049006d0061006700650000000229000000bb0000000000000000fb0000000c00430061006d00650072006101000001ad0000010a0000000000000000fb0000000800540069006d006501000002e7000000420000001700ffffff000000010000010f00000399fc0200000003fb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000041000000780000000000000000fb0000000a00560069006500770073000000003d000003990000001700fffffffb0000001200530065006c0065006300740069006f006e010000025a000000b200000000000000000000000200000490000000a9fc0100000001fb0000000a00560069006500770073030000004e00000080000002e10000019700000003000005b80000003efc0100000001fb0000000800540069006d006501000000000000045000000000000000000000034e000002ec00000004000000040000000800000008fc000000010000000200000000
+  Selection:
+    collapsed: false
+  Time:
+    collapsed: false
+  Tool Properties:
+    collapsed: false
+  Views:
+    collapsed: true
+  Width: 1466
+  X: 70
+  Y: 27
+  D455_HeadCamera:
+    collapsed: false

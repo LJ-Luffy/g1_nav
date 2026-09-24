@@ -16,5 +16,5 @@ odom_jump_threshold: 1.0
 # 定位话题最大未更新时间，单位：秒；超时记录一次连续定位异常。
 localization_timeout: 5.0
 
-# RTAB-Map 定位协方差对角线 [x, y, yaw] 的有效上限。
+# GICP 定位协方差代理值的 [x, y, yaw] 有效上限。
 localization_variance_limits: [0.5, 0.5, 1.0]

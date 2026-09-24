@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """根据硬件参数和上游模板生成导航配置，不启动 ROS 节点或连接 G1。"""
 import argparse
-import copy
 import json
 from pathlib import Path
 
@@ -15,7 +14,7 @@ def write_yaml(path, data):
 
 
 def generate(root, nav_template, source_root=None):
-    """生成 Livox、FAST-LIO、RTAB-Map 和 Nav2 使用的全部配置。"""
+    """生成 Livox、FAST-LIO、RTAB-Map 建图、GICP 定位和 Nav2 配置。"""
     # 统一转为绝对路径，避免脚本从不同工作目录启动时写错位置。
     root = root.expanduser().resolve()
     config_dir = root / 'config'
@@ -38,9 +37,10 @@ def generate(root, nav_template, source_root=None):
     p['mapping'].update(extrinsic_est_en=False,
                         extrinsic_T=hardware['lidar_in_imu_translation'],
                         extrinsic_R=hardware['lidar_in_imu_rotation'])
-    # 沿用驱动消息时间戳，不启用 FAST-LIO 的软件时间同步，也不追加固定偏移。
+    # 沿用传感器时间戳。只有实测存在固定偏差时才修改此偏移。
     p['common'].update(lid_topic='/livox/lidar', imu_topic='/livox/imu',
-                       time_sync_en=False, time_offset_lidar_to_imu=0.0)
+                       time_sync_en=False,
+                       time_offset_lidar_to_imu=hardware['time_offset_lidar_to_imu'])
     p['publish'].update(scan_publish_en=True, scan_bodyframe_pub_en=True,
                         dense_publish_en=True, map_en=False)
     # 在线导航只消费发布的话题，不额外落盘保存稠密点云。
@@ -57,11 +57,11 @@ def generate(root, nav_template, source_root=None):
     livox['lidar_configs'][0]['extrinsic_parameter'] = dict(roll=0.0, pitch=0.0, yaw=0.0, x=0, y=0, z=0)
     (config_dir / 'MID360_config.json').write_text(json.dumps(livox, indent=2)+'\n')
 
-    # RTAB-Map 建图与定位共用传感器、ICP 和占据栅格参数。
+    # RTAB-Map 只用于关键帧、ICP 回环和六自由度位姿图优化。
     shared = {
         # 坐标系、订阅源及消息同步策略。
         'use_sim_time': False,
-        'frame_id': 'base_link', 'map_frame_id': 'map', 'odom_frame_id': '',
+        'frame_id': 'base_link', 'map_frame_id': 'map', 'odom_frame_id': 'odom',
         'subscribe_depth': False, 'subscribe_rgb': False, 'subscribe_rgbd': False,
         'subscribe_stereo': False, 'subscribe_scan': False, 'subscribe_scan_cloud': True,
         'subscribe_odom': True, 'subscribe_odom_info': False,
@@ -71,7 +71,8 @@ def generate(root, nav_template, source_root=None):
         'database_path': str(maps / 'map.db'), 'latch': True,
         'pub_loc_pose_only_when_localizing': True,
         # 使用点云 ICP 做六自由度配准，并利用 IMU 重力方向约束姿态。
-        'Rtabmap/DetectionRate': '1.0', 'Reg/Strategy': '1', 'Reg/Force3DoF': 'false',
+        'Rtabmap/DetectionRate': '1.0', 'Rtabmap/LoopThr': '0.11',
+        'Reg/Strategy': '1', 'Reg/Force3DoF': 'false',
         'Optimizer/Slam2D': 'false', 'Mem/UseOdomGravity': 'true',
         'Icp/Strategy': '0', 'Icp/PointToPlane': 'true', 'Icp/VoxelSize': '0.15',
         'Icp/PointToPlaneK': '20', 'Icp/Iterations': '30',
@@ -93,14 +94,16 @@ def generate(root, nav_template, source_root=None):
         'Grid/FootprintWidth': str(max(x[1] for x in hardware['footprint'])-min(x[1] for x in hardware['footprint'])),
         'Grid/FootprintHeight': str(hardware['obstacle_max_height']),
     }
-    # 建图模式持续写入新节点；定位模式载入整张图且不扩展数据库。
-    mapping = copy.deepcopy(shared)
-    mapping.update({'Mem/IncrementalMemory': 'true', 'Mem/InitWMWithAllNodes': 'false'})
-    localization = copy.deepcopy(shared)
-    localization.update({'Mem/IncrementalMemory': 'false', 'Mem/InitWMWithAllNodes': 'true',
-                         'RGBD/LinearUpdate': '0', 'RGBD/AngularUpdate': '0'})
-    write_yaml(config_dir / 'rtabmap_mapping.yaml', {'/**': {'ros__parameters': mapping}})
-    write_yaml(config_dir / 'rtabmap_localization.yaml', {'/**': {'ros__parameters': localization}})
+    shared.update({'Mem/IncrementalMemory': 'true', 'Mem/InitWMWithAllNodes': 'false'})
+    write_yaml(config_dir / 'rtabmap_mapping.yaml', {'/**': {'ros__parameters': shared}})
+
+    localizer = dict(hardware['gicp'])
+    localizer.update(map_file=str(maps / 'map.pcd'),
+                     min_height=hardware['obstacle_min_height'],
+                     max_height=hardware['obstacle_max_height'],
+                     max_range=hardware['scan_max_range'])
+    write_yaml(config_dir / 'gicp_localization.yaml',
+               {'gicp_localizer': {'ros__parameters': localizer}})
 
     # 从 Nav2 官方模板中只保留本项目实际启动的服务器，减少无效配置。
     nav = yaml.safe_load(nav_template.expanduser().read_text())
@@ -128,52 +131,90 @@ def generate(root, nav_template, source_root=None):
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node']
 
-    # 局部规划/路径跟踪：controller_server 的 FollowPath 使用 DWB 计算局部速度指令。
-    # 按 G1 当前速度接口只输出前向与转向速度，不输出横移速度。
+    # MPPI 使用 G1 的全向 vx/vy/wz 速度接口；批大小从低负载起步。
     controller = nav['controller_server']['ros__parameters']
     controller.update(controller_frequency=10.0, odom_topic='/odom', min_y_velocity_threshold=0.001)
     controller['progress_checker'].update(required_movement_radius=0.10, movement_time_allowance=20.0)
     controller['general_goal_checker'].update(xy_goal_tolerance=0.25, yaw_goal_tolerance=0.30)
-    max_x, max_yaw = hardware['max_forward_speed'], hardware['max_yaw_speed']
-    acc_x, acc_yaw = hardware['linear_acceleration'], hardware['angular_acceleration']
-    follow = controller['FollowPath']
-    follow.update(min_vel_x=0.0, max_vel_x=max_x, min_vel_y=0.0, max_vel_y=0.0,
-                  max_speed_xy=max_x, max_vel_theta=max_yaw,
-                  acc_lim_x=acc_x, acc_lim_y=0.0, acc_lim_theta=acc_yaw,
-                  decel_lim_x=-acc_x, decel_lim_y=0.0, decel_lim_theta=-acc_yaw,
-                  vy_samples=1, sim_time=2.5, trans_stopped_velocity=0.03,
-                  xy_goal_tolerance=0.25, transform_tolerance=0.30, debug_trajectory_details=False)
-    follow['critics'] = ['RotateToGoal', 'Oscillation', 'ObstacleFootprint', 'GoalAlign', 'PathAlign', 'PathDist', 'GoalDist']
-    follow['ObstacleFootprint.scale'] = 1.0
-    follow.pop('BaseObstacle.scale', None)
+    max_x, max_y, max_yaw = (hardware['max_forward_speed'],
+                             hardware['max_lateral_speed'], hardware['max_yaw_speed'])
+    acc_x, acc_y, acc_yaw = (hardware['linear_acceleration'],
+                             hardware['lateral_acceleration'], hardware['angular_acceleration'])
+    controller['FollowPath'] = {
+        'plugin': 'nav2_mppi_controller::MPPIController',
+        'time_steps': 30, 'model_dt': 0.10, 'batch_size': 400,
+        'vx_std': 0.16, 'vy_std': 0.12, 'wz_std': 0.20,
+        'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
+        'vy_max': max_y, 'wz_max': max_yaw,
+        'ax_max': acc_x, 'ax_min': -acc_x,
+        'ay_max': acc_y, 'ay_min': -acc_y, 'az_max': acc_yaw,
+        'iteration_count': 1, 'prune_distance': 1.5,
+        'transform_tolerance': 0.3, 'temperature': 0.3, 'gamma': 0.015,
+        # Keep the RViz trajectory overlay bounded on this 16 GiB computer.
+        'motion_model': 'Omni', 'visualize': True,
+        'TrajectoryVisualizer': {'trajectory_step': 20, 'time_step': 5},
+        'critics': ['ConstraintCritic', 'CostCritic', 'GoalCritic', 'GoalAngleCritic',
+                    'PathAlignCritic', 'PathFollowCritic', 'TwirlingCritic'],
+        'ConstraintCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
+        'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
+                       'critical_cost': 300.0, 'consider_footprint': True,
+                       'collision_cost': 1000000.0, 'near_goal_distance': 0.7},
+        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+                       'threshold_to_consider': 1.4},
+        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
+                            'threshold_to_consider': 0.5},
+        'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
+                            'max_path_occupancy_ratio': 0.05,
+                            'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
+                            'offset_from_furthest': 12},
+        'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+                             'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
+        'TwirlingCritic': {'enabled': True, 'twirling_cost_power': 1,
+                           'twirling_cost_weight': 4.0},
+    }
 
-    # 全局与局部代价地图共用真实足印、激光障碍层和安全膨胀层。
+    # 全局图只读静态 PGM；动态人、椅子、垃圾桶仅进入 odom 局部代价地图。
     for name in ['local_costmap', 'global_costmap']:
         cost = nav[name][name]['ros__parameters']
         cost.update(robot_base_frame='base_footprint', footprint=json.dumps(hardware['footprint']),
                     footprint_padding=0.05, transform_tolerance=0.30)
         cost.pop('robot_radius', None)
         cost.pop('voxel_layer', None)
-        cost['plugins'] = (['static_layer'] if name == 'global_costmap' else []) + ['obstacle_layer', 'inflation_layer']
-        cost['obstacle_layer'] = {
-            'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True, 'observation_sources': 'scan',
-            'scan': {'topic': '/scan', 'data_type': 'LaserScan', 'marking': True, 'clearing': True,
-                     'inf_is_valid': False, 'obstacle_min_range': hardware['scan_min_range'],
-                     'obstacle_max_range': min(8.0, hardware['scan_max_range']),
-                     'raytrace_min_range': hardware['scan_min_range'],
-                     'raytrace_max_range': min(10.0, hardware['scan_max_range'])}}
         cost['inflation_layer'].update(inflation_radius=hardware['inflation_radius'], cost_scaling_factor=3.0)
-        # 局部地图随 odom 滚动，全局地图固定在 map 坐标系。
-        if name == 'local_costmap': cost.update(global_frame='odom', width=6, height=6)
-        else: cost.update(global_frame='map')
+        if name == 'local_costmap':
+            cost.update(global_frame='odom', width=8, height=8,
+                        plugins=['obstacle_layer', 'inflation_layer'])
+            cost.pop('static_layer', None)
+            cost['obstacle_layer'] = {
+                'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True,
+                'observation_sources': 'livox_points',
+                'livox_points': {
+                    'topic': '/livox/points', 'data_type': 'PointCloud2',
+                    'marking': True, 'clearing': True,
+                    'min_obstacle_height': hardware['obstacle_min_height'],
+                    'max_obstacle_height': hardware['obstacle_max_height'],
+                    'obstacle_min_range': hardware['scan_min_range'],
+                    'obstacle_max_range': min(8.0, hardware['scan_max_range']),
+                    'raytrace_min_range': hardware['scan_min_range'],
+                    'raytrace_max_range': min(10.0, hardware['scan_max_range']),
+                    'observation_persistence': 0.0,
+                    'expected_update_rate': 0.5}}
+        else:
+            cost.update(global_frame='map',
+                        resolution=hardware['static_map']['resolution'],
+                        plugins=['static_layer', 'inflation_layer'])
+            cost.pop('obstacle_layer', None)
 
-    # 全局规划：planner_server 的 GridBased（NavfnPlanner）使用 A* 搜索整条路径。
-    nav['planner_server']['ros__parameters']['GridBased'].update(use_astar=True, allow_unknown=False, tolerance=0.25)
+    nav['planner_server']['ros__parameters']['GridBased'] = {
+        'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': 0.25,
+        'downsample_costmap': False, 'allow_unknown': False,
+        'max_iterations': 250000, 'max_on_approach_iterations': 1000,
+        'max_planning_time': 2.0, 'cost_travel_multiplier': 2.0}
 
     # 速度平滑器位于局部规划之后，按硬件上限约束最终输出速度和加速度。
     nav['velocity_smoother']['ros__parameters'].update(
-        max_velocity=[max_x, 0.0, max_yaw], min_velocity=[0.0, 0.0, -max_yaw],
-        max_accel=[acc_x, 0.0, acc_yaw], max_decel=[-acc_x, 0.0, -acc_yaw],
+        max_velocity=[max_x, max_y, max_yaw], min_velocity=[-min(max_x, 0.25), -max_y, -max_yaw],
+        max_accel=[acc_x, acc_y, acc_yaw], max_decel=[-acc_x, -acc_y, -acc_yaw],
         feedback='OPEN_LOOP', odom_topic='/odom', velocity_timeout=0.5)
     nav['map_server']['ros__parameters']['yaml_filename'] = str(maps / 'map.yaml')
     write_yaml(config_dir / 'nav2.yaml', nav)
