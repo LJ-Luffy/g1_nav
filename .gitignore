@@ -1,14 +1,40 @@
-# Runtime-generated mapping databases
-maps/**/*.db
+# ROS 2 / colcon 构建产物和运行日志
+/ros2_ws/build/
+/ros2_ws/install/
+/ros2_ws/log/
 
-# Runtime-generated navigation metrics
-metrics/*.csv
-metrics/*.json
-metrics/*.tmp
-metrics/*.lock
+# 以下本机配置由 scripts/generate_config.py 根据 config/hardware.yaml 生成
+/config/MID360_config.json
+/config/fastlio.yaml
+/config/rtabmap_mapping.yaml
+/config/gicp_localization.yaml
+/config/nav2.yaml
+/config/generated_state.json
 
-# ROS build/runtime artifacts and Python bytecode
-ros2_ws/build/
-ros2_ws/install/
-ros2_ws/log/
-**/__pycache__/
+# RTAB-Map 建图数据库和中断导出时遗留的临时文件；正式导出的地图仍可提交
+/maps/**/*.db
+/maps/**/*.db-*
+/maps/**/*.tmp
+
+# 导航运行指标
+/metrics/
+
+# Python 缓存、打包产物和本地虚拟环境
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+dist/
+
+# 编辑器和操作系统产生的文件
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

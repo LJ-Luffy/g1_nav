@@ -1,5 +1,0 @@
-[INFO] [1789459998.136827685] [livox_driver_node]: Livox Ros Driver2 Version: 1.2.7
-[INFO] [1789459998.137141274] [livox_driver_node]: Data Source is raw lidar.
-[INFO] [1789459998.137159104] [livox_driver_node]: Config file : /home/luffy/g1_slam_nav/config/MID360_config.json
-[INFO] [1789459998.137773814] [livox_driver_node]: Init lds lidar success!
-[INFO] [1789460025.965995648] [rclcpp]: signal_handler(SIGINT/SIGTERM)

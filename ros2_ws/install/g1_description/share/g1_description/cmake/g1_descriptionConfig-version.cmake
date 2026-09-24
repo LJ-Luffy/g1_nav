@@ -1,1 +1,0 @@
-/home/luffy/g1_slam_nav/ros2_ws/build/g1_description/ament_cmake_core/g1_descriptionConfig-version.cmake

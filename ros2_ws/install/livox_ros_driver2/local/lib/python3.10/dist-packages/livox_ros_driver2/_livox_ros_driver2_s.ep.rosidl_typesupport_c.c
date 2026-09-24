@@ -1,1 +1,0 @@
-/home/luffy/g1_slam_nav/ros2_ws/build/livox_ros_driver2/rosidl_generator_py/livox_ros_driver2/_livox_ros_driver2_s.ep.rosidl_typesupport_c.c
