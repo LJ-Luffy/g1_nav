@@ -85,6 +85,11 @@ sensor_timeout: 1.00
 # /localization_pose 允许的最大未更新时间，单位：秒；应短于 GICP transform_hold_time。
 localization_timeout: 2.50
 
+# 到达判定相对地图中的目标位姿；定位误差仍需实测核对。
+navigation:
+  xy_goal_tolerance: 0.10
+  yaw_goal_tolerance: 0.15
+
 # 最终二维图以 RTAB 射线栅格为底图，将多关键帧观测到的三维障碍恢复到静态图。
 static_map:
   persistence_voxel_size: 0.20

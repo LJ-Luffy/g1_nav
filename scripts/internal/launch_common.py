@@ -17,9 +17,9 @@ def ready_config(root):
     config_path = root / 'config' / 'hardware.yaml'
     config = yaml.safe_load(config_path.read_text())
     validate_config(config, require_verified=True)
-    state = json.loads((root / 'config' / 'generated_state.json').read_text())
+    state = json.loads((root / 'config' / 'generated' / 'generated_state.json').read_text())
     if state['project_root'] != str(root) or state['hardware_sha256'] != config_digest(config_path):
-        raise RuntimeError('配置文件尚未生成或已修改，请重新运行 scripts/generate_config.py')
+        raise RuntimeError('配置文件尚未生成或已修改，请运行 bash scripts/start.sh config')
     # 只读检查：不修改网卡，不建立 G1 连接。
     if not (Path('/sys/class/net') / config['network_interface']).is_dir():
         raise RuntimeError('hardware.yaml 中的有线网卡在本机不存在')
@@ -39,7 +39,7 @@ def sdk_environment(config):
 
 
 def python_process(root, name, config_file, ros_args=None, env=None):
-    return ExecuteProcess(cmd=['/usr/bin/python3', str(root / 'scripts' / name),
+    return ExecuteProcess(cmd=['/usr/bin/python3', str(root / 'scripts' / 'internal' / name),
         '--config', str(config_file)] + (ros_args or []), output='screen', additional_env=env or {})
 
 
@@ -59,7 +59,7 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
     xyz = [str(value) for value in profile['base_to_root_xyz']]
     rpy = [str(value * 3.141592653589793 / 180.0) for value in profile['base_to_root_rpy_deg']]
     bridge = ExecuteProcess(cmd=[
-        '/usr/bin/python3', str(root / 'scripts' / 'unitree_joint_state_bridge.py'),
+        '/usr/bin/python3', str(root / 'scripts' / 'internal' / 'unitree_joint_state_bridge.py'),
         '--hardware-config', str(root / 'config' / 'hardware.yaml'),
         '--model-config', str(model_config), '--profile', profile_name,
         '--connect-dds', 'true' if connect_feedback else 'false'],
@@ -80,15 +80,16 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
 
 def frontend(root, config):
     folder = root / 'config'
+    generated = folder / 'generated'
     return [
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
              name='livox_lidar_publisher', output='screen', parameters=[{
                  'xfer_format': 1, 'multi_topic': 0, 'data_src': 0, 'publish_freq': 10.0,
                  'output_data_type': 0, 'frame_id': 'livox_frame',
                  'lvx_file_path': '', 'cmdline_input_bd_code': 'livox0000000001',
-                 'user_config_path': str(folder / 'MID360_config.json')}]),
+                 'user_config_path': str(generated / 'MID360_config.json')}]),
         Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
-             output='screen', parameters=[str(folder / 'fastlio.yaml')]),
+             output='screen', parameters=[str(generated / 'fastlio.yaml')]),
         python_process(root, 'odom_adapter.py', folder / 'hardware.yaml'),
         Node(package='g1_navigation', executable='livox_cloud_converter',
              name='livox_cloud_converter', output='screen', parameters=[{
@@ -98,16 +99,16 @@ def frontend(root, config):
 
 def mapping_backend(root):
     return Node(package='rtabmap_slam', executable='rtabmap', name='rtabmap', namespace='rtabmap',
-                output='screen', parameters=[str(root / 'config' / 'rtabmap_mapping.yaml')], remappings=[
+                output='screen', parameters=[str(root / 'config' / 'generated' / 'rtabmap_mapping.yaml')], remappings=[
                     ('odom', '/odom'), ('scan_cloud', '/cloud_registered_body'), ('initialpose', '/initialpose')])
 
 
 def localization_backend(root):
     return Node(package='g1_navigation', executable='gicp_localizer', name='gicp_localizer',
-                output='screen', parameters=[str(root / 'config' / 'gicp_localization.yaml')])
+                output='screen', parameters=[str(root / 'config' / 'generated' / 'gicp_localization.yaml')])
 
 
 def rviz(root, localization, condition):
     file = 'navigation.rviz' if localization else 'mapping.rviz'
     return Node(package='rviz2', executable='rviz2', name='rviz2',
-                arguments=['-d', str(root / 'config' / file)], output='screen', condition=condition)
+                arguments=['-d', str(root / 'config' / 'rviz' / file)], output='screen', condition=condition)

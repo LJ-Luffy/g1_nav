@@ -18,6 +18,8 @@ def generate(root, nav_template, source_root=None):
     # 统一转为绝对路径，避免脚本从不同工作目录启动时写错位置。
     root = root.expanduser().resolve()
     config_dir = root / 'config'
+    generated_dir = config_dir / 'generated'
+    generated_dir.mkdir(parents=True, exist_ok=True)
     hardware = yaml.safe_load((config_dir / 'hardware.yaml').read_text())
     validate_config(hardware)
 
@@ -45,7 +47,7 @@ def generate(root, nav_template, source_root=None):
                         dense_publish_en=True, map_en=False)
     # 在线导航只消费发布的话题，不额外落盘保存稠密点云。
     p['pcd_save']['pcd_save_en'] = False
-    write_yaml(config_dir / 'fastlio.yaml', fastlio)
+    write_yaml(generated_dir / 'fastlio.yaml', fastlio)
 
     # G1 上的雷达上报为设备类型 35（Mid360s），而不是类型 9（MID360）。
     livox = json.loads((source / 'livox_ros_driver2' / 'config' / 'MID360s_config.json').read_text())
@@ -55,7 +57,7 @@ def generate(root, nav_template, source_root=None):
     livox['lidar_configs'][0]['ip'] = hardware['lidar_ip']
     # 驱动保持原始雷达坐标；内部雷达-IMU 外参交给 FAST-LIO，安装姿态由后续 TF 处理。
     livox['lidar_configs'][0]['extrinsic_parameter'] = dict(roll=0.0, pitch=0.0, yaw=0.0, x=0, y=0, z=0)
-    (config_dir / 'MID360_config.json').write_text(json.dumps(livox, indent=2)+'\n')
+    (generated_dir / 'MID360_config.json').write_text(json.dumps(livox, indent=2)+'\n')
 
     # RTAB-Map 只用于关键帧、ICP 回环和六自由度位姿图优化。
     shared = {
@@ -95,14 +97,14 @@ def generate(root, nav_template, source_root=None):
         'Grid/FootprintHeight': str(hardware['obstacle_max_height']),
     }
     shared.update({'Mem/IncrementalMemory': 'true', 'Mem/InitWMWithAllNodes': 'false'})
-    write_yaml(config_dir / 'rtabmap_mapping.yaml', {'/**': {'ros__parameters': shared}})
+    write_yaml(generated_dir / 'rtabmap_mapping.yaml', {'/**': {'ros__parameters': shared}})
 
     localizer = dict(hardware['gicp'])
     localizer.update(map_file=str(maps / 'map.pcd'),
                      min_height=hardware['obstacle_min_height'],
                      max_height=hardware['obstacle_max_height'],
                      max_range=hardware['scan_max_range'])
-    write_yaml(config_dir / 'gicp_localization.yaml',
+    write_yaml(generated_dir / 'gicp_localization.yaml',
                {'gicp_localizer': {'ros__parameters': localizer}})
 
     # 从 Nav2 官方模板中只保留本项目实际启动的服务器，减少无效配置。
@@ -125,17 +127,24 @@ def generate(root, nav_template, source_root=None):
     # 行为树使用本项目裁剪后的 XML，并统一导航坐标系和里程计话题。
     bt = nav['bt_navigator']['ros__parameters']
     bt.update(global_frame='map', robot_base_frame='base_footprint', odom_topic='/odom',
-              default_nav_to_pose_bt_xml=str(config_dir / 'navigate.xml'),
-              default_nav_through_poses_bt_xml=str(config_dir / 'navigate_through_poses.xml'))
+              default_nav_to_pose_bt_xml=str(config_dir / 'bt' / 'navigate.xml'),
+              default_nav_through_poses_bt_xml=str(config_dir / 'bt' / 'navigate_through_poses.xml'))
     bt['plugin_lib_names'] = [
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
+        'nav2_remove_passed_goals_action_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node']
 
     # MPPI 使用 G1 的全向 vx/vy/wz 速度接口；批大小从低负载起步。
     controller = nav['controller_server']['ros__parameters']
     controller.update(controller_frequency=10.0, odom_topic='/odom', min_y_velocity_threshold=0.001)
     controller['progress_checker'].update(required_movement_radius=0.10, movement_time_allowance=20.0)
-    controller['general_goal_checker'].update(xy_goal_tolerance=0.25, yaw_goal_tolerance=0.30)
+    navigation = hardware.get('navigation', {})
+    xy_tolerance = navigation.get('xy_goal_tolerance', 0.10)
+    controller['general_goal_checker'].update(
+        xy_goal_tolerance=xy_tolerance,
+        yaw_goal_tolerance=navigation.get('yaw_goal_tolerance', 0.15),
+        # 转向期间仍复核 XY，避免进入容差圈后漂移出圈却判定成功。
+        stateful=False)
     max_x, max_y, max_yaw = (hardware['max_forward_speed'],
                              hardware['max_lateral_speed'], hardware['max_yaw_speed'])
     acc_x, acc_y, acc_yaw = (hardware['linear_acceleration'],
@@ -146,8 +155,7 @@ def generate(root, nav_template, source_root=None):
         'vx_std': 0.16, 'vy_std': 0.12, 'wz_std': 0.20,
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
         'vy_max': max_y, 'wz_max': max_yaw,
-        'ax_max': acc_x, 'ax_min': -acc_x,
-        'ay_max': acc_y, 'ay_min': -acc_y, 'az_max': acc_yaw,
+        # Humble/Nav2 1.1 的 MPPI 不读取 ax/ay/az 参数；加速度由下游平滑器约束。
         'iteration_count': 1, 'prune_distance': 1.5,
         'transform_tolerance': 0.3, 'temperature': 0.3, 'gamma': 0.015,
         # Keep the RViz trajectory overlay bounded on this 16 GiB computer.
@@ -169,8 +177,7 @@ def generate(root, nav_template, source_root=None):
                             'offset_from_furthest': 12},
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                              'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
-        'TwirlingCritic': {'enabled': True, 'twirling_cost_power': 1,
-                           'twirling_cost_weight': 4.0},
+        'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
     }
 
     # 全局图只读静态 PGM；动态人、椅子、垃圾桶仅进入 odom 局部代价地图。
@@ -206,7 +213,8 @@ def generate(root, nav_template, source_root=None):
             cost.pop('obstacle_layer', None)
 
     nav['planner_server']['ros__parameters']['GridBased'] = {
-        'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': 0.25,
+        # 规划终点的偏差应小于到达容差，不能把 25 cm 外的近似终点当成目标。
+        'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': min(0.05, xy_tolerance / 2),
         'downsample_costmap': False, 'allow_unknown': False,
         'max_iterations': 250000, 'max_on_approach_iterations': 1000,
         'max_planning_time': 2.0, 'cost_travel_multiplier': 2.0}
@@ -217,13 +225,13 @@ def generate(root, nav_template, source_root=None):
         max_accel=[acc_x, acc_y, acc_yaw], max_decel=[-acc_x, -acc_y, -acc_yaw],
         feedback='OPEN_LOOP', odom_topic='/odom', velocity_timeout=0.5)
     nav['map_server']['ros__parameters']['yaml_filename'] = str(maps / 'map.yaml')
-    write_yaml(config_dir / 'nav2.yaml', nav)
+    write_yaml(generated_dir / 'nav2.yaml', nav)
 
     # 保存源配置摘要，启动前可据此判断 hardware.yaml 是否改动后尚未重新生成。
-    (config_dir / 'generated_state.json').write_text(json.dumps({
+    (generated_dir / 'generated_state.json').write_text(json.dumps({
         'project_root': str(root), 'hardware_sha256': config_digest(config_dir / 'hardware.yaml')}, indent=2)+'\n')
-    print(f'配置已生成：{config_dir}')
-    print(f'地图将保存到：{maps}（实际建图前为空目录）')
+    print(f'配置已生成：{generated_dir}')
+    print(f'地图目录：{maps}')
     if not hardware['hardware_verified']:
         print('硬件参数仍待确认：请核实安装方向、高度和机器人轮廓后再启动建图或导航。')
 
@@ -231,7 +239,7 @@ def generate(root, nav_template, source_root=None):
 if __name__ == '__main__':
     # source-root 允许在源码工作空间不位于项目默认路径时显式指定模板目录。
     parser = argparse.ArgumentParser()
-    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument('--nav-template', type=Path, default=Path('/opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml'))
     parser.add_argument('--source-root', type=Path)
     args = parser.parse_args()

@@ -2,7 +2,11 @@
   <BehaviorTree ID="MainTree">
     <PipelineSequence name="PlanAndFollow">
       <RateController hz="1.0">
-        <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+        <ReactiveSequence>
+          <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.5"
+                             global_frame="map" robot_base_frame="base_footprint"/>
+          <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+        </ReactiveSequence>
       </RateController>
       <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
     </PipelineSequence>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """将 Nav2 速度指令转给 G1 高层行走接口；默认仅模拟输出，不连接机器人。"""
+import json
 import math
 import time
 
@@ -9,17 +10,25 @@ from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import String
 from common import read_config_argument, validate_config
 
 
-def limited_command(command, now, received, config):
+def blocking_reasons(command, now, received, config):
     # 指令、里程计、原始点云和地图定位必须全部有效且未超时。
+    reasons = []
     for name, limit in [('cmd', config['command_timeout']), ('odom', config['sensor_timeout']),
                         ('cloud', config['sensor_timeout']), ('localization', config['localization_timeout'])]:
         age = now-received[name]
         if not 0.0 <= age <= limit:
-            return 0.0, 0.0, 0.0
+            reasons.append(name)
     if not all(math.isfinite(value) for value in command):
+        reasons.append('nonfinite_command')
+    return reasons
+
+
+def limited_command(command, now, received, config):
+    if blocking_reasons(command, now, received, config):
         return 0.0, 0.0, 0.0
     return (max(-min(config['max_forward_speed'], 0.25), min(config['max_forward_speed'], command[0])),
             max(-config['max_lateral_speed'], min(config['max_lateral_speed'], command[1])),
@@ -34,9 +43,14 @@ class CommandBridge(Node):
         self.dry_run = self.declare_parameter('dry_run', True).value
         self.command = (0.0, 0.0, 0.0)
         self.received = dict(cmd=-math.inf, odom=-math.inf, cloud=-math.inf, localization=-math.inf)
+        self.invalid_inputs = dict.fromkeys(self.received, '尚未收到有效消息')
+        self.stamps = dict.fromkeys(('odom', 'cloud', 'localization'))
         self.client = None
         self.last_log = -math.inf
-        self.last_output = None
+        self.last_log_key = None
+        self.last_sdk_log = -math.inf
+        self.last_status = -math.inf
+        self.status_publisher = self.create_publisher(String, '/g1_cmd_status', 10)
         # 四路输入共同组成运动安全看门狗，任一路失效都会停下。
         self.create_subscription(Twist, '/cmd_vel', self.on_command, 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, qos_profile_sensor_data)
@@ -65,6 +79,14 @@ class CommandBridge(Node):
 
     def mark(self, name):
         self.received[name] = time.monotonic()
+        self.invalid_inputs.pop(name, None)
+
+    def reject(self, name, reason):
+        self.received[name] = -math.inf
+        self.invalid_inputs[name] = reason
+
+    def remember_stamp(self, name, stamp):
+        self.stamps[name] = stamp.sec + stamp.nanosec * 1e-9
 
     def fresh_stamp(self, stamp, limit):
         age = self.get_clock().now().nanoseconds*1e-9 - (stamp.sec + stamp.nanosec*1e-9)
@@ -75,49 +97,77 @@ class CommandBridge(Node):
         self.mark('cmd')
 
     def on_odom(self, msg):
+        self.remember_stamp('odom', msg.header.stamp)
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         values = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
         if (all(math.isfinite(x) for x in values) and sum(x*x for x in values[3:]) > 1e-12
                 and self.fresh_stamp(msg.header.stamp, self.config['sensor_timeout'])):
             self.mark('odom')
         else:
-            self.received['odom'] = -math.inf
+            self.reject('odom', '位姿无效或消息时间戳超限')
 
     def on_cloud(self, msg):
+        self.remember_stamp('cloud', msg.header.stamp)
         if (msg.header.frame_id == 'livox_frame' and msg.width*msg.height > 0
                 and self.fresh_stamp(msg.header.stamp, self.config['sensor_timeout'])):
             self.mark('cloud')
         else:
-            self.received['cloud'] = -math.inf
+            self.reject('cloud', '点云为空、frame_id 不是 livox_frame 或消息时间戳超限')
 
     def on_localization(self, msg):
+        self.remember_stamp('localization', msg.header.stamp)
         cov = msg.pose.covariance
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        values = [p.x, p.y, p.z, q.x, q.y, q.z, q.w]
         # 协方差对角线索引 0、7、35 分别对应 x、y 和 yaw。
         if (msg.header.frame_id == 'map' and
+                all(math.isfinite(value) for value in values) and
+                sum(value * value for value in values[3:]) > 1e-12 and
                 self.fresh_stamp(msg.header.stamp, self.config['localization_timeout']) and
                 all(math.isfinite(cov[i]) and 0.0 <= cov[i] < limit
                     for i, limit in [(0, 0.5), (7, 0.5), (35, 1.0)])):
             self.mark('localization')
         else:
-            self.received['localization'] = -math.inf
+            self.reject('localization', '位姿、协方差、map 坐标系或消息时间戳无效')
 
     def tick(self):
         now = time.monotonic()
         output = limited_command(self.command, now, self.received, self.config)
+        blocked = blocking_reasons(self.command, now, self.received, self.config)
+        code = None
         if self.client is not None:
             # 有限指令有效期；不调用起立、舞蹈、关节控制或运控模式切换。
             code = self.client.SetVelocity(*output, duration=0.30)
-            if code != 0 and now-self.last_log > 1.0:
+            if code != 0 and now-self.last_sdk_log > 1.0:
                 self.get_logger().error(f'G1 SetVelocity 返回错误码：{code}')
-                self.last_log = now
-        elif output != self.last_output or now-self.last_log > 2.0:
-            # 模拟模式只记录本应发送的速度和阻止运动的数据源。
-            limits = dict(cmd=self.config['command_timeout'], odom=self.config['sensor_timeout'],
-                          cloud=self.config['sensor_timeout'], localization=self.config['localization_timeout'])
-            stale = [name for name in self.received if not 0 <= now-self.received[name] <= limits[name]]
-            self.get_logger().info(f'拟输出 vx={output[0]:.3f}, vy={output[1]:.3f}, yaw_rate={output[2]:.3f}；缺失或超时={stale}')
+                self.last_sdk_log = now
+        state = ('sdk_error' if code not in (None, 0) else
+                 'blocked' if blocked else 'commanding_motion' if any(output) else 'nav2_zero_command')
+        log_key = (state, tuple(blocked), code)
+        if log_key != self.last_log_key or now-self.last_log > 2.0:
+            reasons = {name: self.invalid_inputs.get(name, '输入超时或接收时钟异常') for name in blocked}
+            if 'nonfinite_command' in blocked:
+                reasons['nonfinite_command'] = '导航速度包含 NaN/Inf'
+            mode = '拟输出' if self.dry_run else '实机请求'
+            self.get_logger().info(
+                f'{mode} state={state}, vx={output[0]:.3f}, vy={output[1]:.3f}, '
+                f'yaw_rate={output[2]:.3f}；导航输入={self.command}；'
+                f'停车原因={reasons}；SDK code={code}')
             self.last_log = now
-        self.last_output = output
+            self.last_log_key = log_key
+        if now-self.last_status >= 0.5:
+            ros_now = self.get_clock().now().nanoseconds * 1e-9
+            finite = lambda value: round(value, 3) if math.isfinite(value) else None
+            status = dict(mode='dry_run' if self.dry_run else 'hardware', state=state,
+                          input=[finite(value) for value in self.command], output=list(output),
+                          blocked=blocked, invalid_inputs=self.invalid_inputs.copy(),
+                          last_valid_age_s={name: finite(now-stamp) for name, stamp in self.received.items()},
+                          stamp_age_s={name: finite(ros_now-stamp) if stamp is not None else None
+                                       for name, stamp in self.stamps.items()}, sdk_return_code=code)
+            msg = String()
+            msg.data = json.dumps(status, ensure_ascii=False, allow_nan=False)
+            self.status_publisher.publish(msg)
+            self.last_status = now
 
     def stop(self):
         # 正常退出或 Ctrl+C 时再主动发送一次零速度。
