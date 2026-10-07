@@ -98,11 +98,19 @@ def validate_config(c, require_verified=False):
         raise ValueError('障碍物高度上下限不正确')
     if not c['scan_min_range'] < c['scan_max_range']:
         raise ValueError('扫描距离上下限不正确')
+    scaling = c.get('cost_scaling_factor', 3.0)
+    if not math.isfinite(scaling) or scaling <= 0:
+        raise ValueError('cost_scaling_factor 必须是正数')
     navigation = c.get('navigation', {})
-    for key, default in [('xy_goal_tolerance', 0.10), ('yaw_goal_tolerance', 0.15)]:
+    for key, default in [('xy_goal_tolerance', 0.10), ('yaw_goal_tolerance', 0.15),
+                         ('progress_timeout', 6.0)]:
         value = navigation.get(key, default)
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f'navigation.{key} 必须是正数')
+    motion_speed = navigation.get('minimum_motion_speed', 0.12)
+    if (not math.isfinite(motion_speed) or motion_speed < 0 or
+            motion_speed > max(c['max_forward_speed'], c['max_lateral_speed'])):
+        raise ValueError('navigation.minimum_motion_speed 必须非负且不超过最大平移速度')
     if not math.isfinite(c['time_offset_lidar_to_imu']) or abs(c['time_offset_lidar_to_imu']) > 0.5:
         raise ValueError('time_offset_lidar_to_imu 必须是绝对值不超过 0.5 秒的有限数')
     static = c['static_map']

@@ -43,13 +43,16 @@ time_offset_lidar_to_imu: 0.0
 # Unitree 官方站立尺寸的宽×厚为 0.45×0.20 m；以双脚地面中心为原点对称建模
 footprint: [[0.10, 0.225], [0.10, -0.225], [-0.10, -0.225], [-0.10, 0.225]]
 
-# Nav2 局部和全局代价地图的障碍膀胀半径，单位：米；距障碍越近代价越高。
-inflation_radius: 0.70
+# Nav2 局部和全局代价地图的障碍膨胀半径，单位：米。
+inflation_radius: 0.40
 
-# 障碍物有效高度下限，即点转换到 base_footprint 后的 z 下限，单位：米。
+# 膨胀代价的指数衰减系数；越大，外圈代价衰减越快。
+cost_scaling_factor: 10.0
+
+# 导航障碍高度下限相对当前观测地面，单位：米；建图仍使用原有高度条件。
 obstacle_min_height: 0.12
 
-# 障碍物有效高度上限，即点转换到 base_footprint 后的 z 上限，单位：米。
+# 导航障碍高度上限相对当前观测地面，单位：米；建图仍使用原有高度条件。
 obstacle_max_height: 1.70
 
 # 有效扫描距离下限，单位：米；近于此值的点会被忽略。
@@ -79,7 +82,7 @@ angular_acceleration: 0.5
 # /cmd_vel 指令允许的最大未更新时间，单位：秒
 command_timeout: 1.00
 
-# /odom 和 /livox/points 各自允许的最大未更新时间，单位：秒
+# /odom 和导航障碍点云 /livox/obstacle_points 各自允许的最大未更新时间，单位：秒
 sensor_timeout: 1.00
 
 # /localization_pose 允许的最大未更新时间，单位：秒；应短于 GICP transform_hold_time。
@@ -89,6 +92,11 @@ localization_timeout: 2.50
 navigation:
   xy_goal_tolerance: 0.10
   yaw_goal_tolerance: 0.15
+  # 位置和朝向都没有明显变化时，等待多久进入一次恢复，单位：秒。
+  progress_timeout: 6.0
+  # 离目标超过 50 cm 时，低于此平移合速度的轨迹增加代价；不是强制速度下限，0 可关闭。
+  # 单位 m/s；0.12 是初始调参值，实际行走响应仍需实测。
+  minimum_motion_speed: 0.12
 
 # 最终二维图以 RTAB 射线栅格为底图，将多关键帧观测到的三维障碍恢复到静态图。
 static_map:

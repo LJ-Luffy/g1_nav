@@ -50,12 +50,13 @@ def setup(context):
                  'map_server', 'controller_server', 'planner_server', 'bt_navigator', 'velocity_smoother']}],
              output='screen'),
         python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
-            ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')],
+            ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true'),
+             '-p', 'cloud_topic:=/livox/obstacle_points'],
             sdk_environment(config) if enabled else {})]
     if model_enabled:
         nav_nodes.extend(robot_visualization(ROOT, config, robot_profile, feedback_enabled))
     nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz'))))
-    return frontend(ROOT, config) + [localization_backend(ROOT)] + nav_nodes
+    return frontend(ROOT, config, navigation=True) + [localization_backend(ROOT)] + nav_nodes
 
 
 def generate_launch_description():

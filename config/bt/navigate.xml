@@ -1,10 +1,17 @@
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <PipelineSequence name="PlanAndFollow">
-      <RateController hz="1.0">
-        <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-      </RateController>
-      <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
-    </PipelineSequence>
+    <RecoveryNode number_of_retries="1" name="NavigationWithOneRecovery">
+      <PipelineSequence name="PlanAndFollow">
+        <RateController hz="1.0">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
+      </PipelineSequence>
+      <Sequence name="RefreshObstacleObservations">
+        <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap" server_timeout="1000"/>
+        <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap" server_timeout="1000"/>
+        <Delay delay_msec="1000"><AlwaysSuccess/></Delay>
+      </Sequence>
+    </RecoveryNode>
   </BehaviorTree>
 </root>

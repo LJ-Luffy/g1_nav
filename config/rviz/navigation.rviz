@@ -33,7 +33,7 @@ Visualization Manager:
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/Map
     Name: Global costmap
-    Enabled: true
+    Enabled: false
     Alpha: 0.2
     Color Scheme: costmap
     Draw Behind: false
@@ -53,7 +53,7 @@ Visualization Manager:
   - Class: rviz_default_plugins/Map
     Name: Local costmap
     Enabled: true
-    Alpha: 0.25
+    Alpha: 0.65
     Color Scheme: costmap
     Draw Behind: false
     Topic:
@@ -130,21 +130,21 @@ Visualization Manager:
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/MarkerArray
     Name: MPPI candidate trajectories
-    Enabled: true
+    Enabled: false
     Topic:
       Value: /trajectories
       Depth: 5
       Durability Policy: Volatile
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/PointCloud2
-    Name: Live MID360 returns
+    Name: Live obstacle returns
     Enabled: true
     Alpha: 0.65
     Color Transformer: FlatColor
     Color: 255; 90; 45
     Size (m): 0.012
     Topic:
-      Value: /livox/points
+      Value: /livox/obstacle_marking_points
       Depth: 5
       Durability Policy: Volatile
       Reliability Policy: Best Effort
@@ -160,7 +160,7 @@ Visualization Manager:
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/TF
     Name: TF
-    Enabled: true
+    Enabled: false
     Frames:
       All Enabled: false
       map:
@@ -179,7 +179,7 @@ Visualization Manager:
   Global Options:
     Fixed Frame: map
     Background Color: 35; 35; 35
-    Frame Rate: 20
+    Frame Rate: 30
   Tools:
   - Class: rviz_default_plugins/Interact
   - Class: rviz_default_plugins/MoveCamera
@@ -212,16 +212,17 @@ Visualization Manager:
       Class: rviz_default_plugins/ThirdPersonFollower
       Name: Current View
       Distance: 6
-      Pitch: 0.55
+      Pitch: 1.1
       Yaw: 3.1
       Target Frame: base_footprint
 Window Geometry:
+  # 默认只显示 Displays；辅助面板由窗口状态隐藏，可从 Panels 菜单打开。
   Displays:
     collapsed: false
   Height: 838
   Hide Left Dock: false
   Hide Right Dock: true
-  QMainWindow State: 000000ff00000000fd00000001000000000000032300000395fc0200000005fb000000100044006900730070006c006100790073010000004100000134000000d600fffffffb0000001200530065006c0065006300740069006f006e010000017b000000960000006200fffffffb0000001e0054006f006f006c002000500072006f00700065007200740069006500730100000217000000950000006200fffffffb0000000a0056006900650077007301000002b2000000d5000000ae00fffffffb0000000800540069006d0065010000038d000000490000003c00ffffff000004190000039500000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  QMainWindow State: 000000ff00000000fd000000010000000000000151000002eefc0200000005fb000000100044006900730070006c006100790073010000003e000002ee0000005300fffffffb0000001200530065006c0065006300740069006f006e00000000d1000000960000005300fffffffb0000001e0054006f006f006c002000500072006f0070006500720074006900650073000000016d000000950000005300fffffffb0000000a005600690065007700730000000208000000d50000005300fffffffb0000000800540069006d006500000002e3000000490000005300ffffff00000463000002ee00000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
   Selection:
     collapsed: false
   Time:
@@ -229,7 +230,7 @@ Window Geometry:
   Tool Properties:
     collapsed: false
   Views:
-    collapsed: true
+    collapsed: false
   Width: 1466
   X: 70
   Y: 27

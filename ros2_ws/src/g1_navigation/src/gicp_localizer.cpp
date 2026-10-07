@@ -176,6 +176,10 @@ class GicpLocalizer final : public rclcpp::Node {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
                              "GICP rejected: fitness %.3f, correction %.2f m / %.2f rad",
                              fitness, correction.block<3, 1>(0, 3).norm(), angle.angle());
+        if (!has_match_) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+              "地图定位尚未初始化，map->odom 暂未发布，机器人模型可能无法显示。请在 RViz 用 2D Pose Estimate 设置实际位置和朝向。");
+        }
         return;
       }
       map_odom_ = result * odom_body.inverse();

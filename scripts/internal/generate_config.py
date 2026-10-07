@@ -127,18 +127,25 @@ def generate(root, nav_template, source_root=None):
     # 行为树使用本项目裁剪后的 XML，并统一导航坐标系和里程计话题。
     bt = nav['bt_navigator']['ros__parameters']
     bt.update(global_frame='map', robot_base_frame='base_footprint', odom_topic='/odom',
+              # 控制器周期为 100 ms，取消动作不能仅等模板默认的 20 ms。
+              default_server_timeout=500,
               default_nav_to_pose_bt_xml=str(config_dir / 'bt' / 'navigate.xml'),
               default_nav_through_poses_bt_xml=str(config_dir / 'bt' / 'navigate_through_poses.xml'))
     bt['plugin_lib_names'] = [
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_remove_passed_goals_action_bt_node',
+        'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node']
 
     # MPPI 使用 G1 的全向 vx/vy/wz 速度接口；批大小从低负载起步。
     controller = nav['controller_server']['ros__parameters']
     controller.update(controller_frequency=10.0, odom_topic='/odom', min_y_velocity_threshold=0.001)
-    controller['progress_checker'].update(required_movement_radius=0.10, movement_time_allowance=20.0)
     navigation = hardware.get('navigation', {})
+    # 卡住后及时恢复；原地转向也算进展，避免目标朝向调整被误判为停滞。
+    controller['progress_checker'] = {
+        'plugin': 'nav2_controller::PoseProgressChecker',
+        'required_movement_radius': 0.10, 'required_movement_angle': 0.15,
+        'movement_time_allowance': navigation.get('progress_timeout', 6.0)}
     xy_tolerance = navigation.get('xy_goal_tolerance', 0.10)
     controller['general_goal_checker'].update(
         xy_goal_tolerance=xy_tolerance,
@@ -162,7 +169,7 @@ def generate(root, nav_template, source_root=None):
         'motion_model': 'Omni', 'visualize': True,
         'TrajectoryVisualizer': {'trajectory_step': 20, 'time_step': 5},
         'critics': ['ConstraintCritic', 'CostCritic', 'GoalCritic', 'GoalAngleCritic',
-                    'PathAlignCritic', 'PathFollowCritic', 'TwirlingCritic'],
+                    'PathAlignCritic', 'PathFollowCritic', 'TwirlingCritic', 'G1MotionCritic'],
         'ConstraintCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
         'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
                        'critical_cost': 300.0, 'consider_footprint': True,
@@ -178,39 +185,55 @@ def generate(root, nav_template, source_root=None):
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                              'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
+        # 对平移合速度评分，避免分别惩罚零 vx/vy 而诱导无关横移；目标附近停用。
+        'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
+                           'minimum_speed': navigation.get('minimum_motion_speed', 0.12),
+                           'near_goal_distance': 0.5},
     }
 
-    # 全局图只读静态 PGM；动态人、椅子、垃圾桶仅进入 odom 局部代价地图。
+    # 全局和局部共用去地面后的观测，让全局重规划也能绕过新障碍。
     for name in ['local_costmap', 'global_costmap']:
         cost = nav[name][name]['ros__parameters']
         cost.update(robot_base_frame='base_footprint', footprint=json.dumps(hardware['footprint']),
                     footprint_padding=0.05, transform_tolerance=0.30)
         cost.pop('robot_radius', None)
         cost.pop('voxel_layer', None)
-        cost['inflation_layer'].update(inflation_radius=hardware['inflation_radius'], cost_scaling_factor=3.0)
+        cost['inflation_layer'].update(inflation_radius=hardware['inflation_radius'],
+                                       cost_scaling_factor=hardware.get('cost_scaling_factor', 3.0))
+        cost['obstacle_layer'] = {
+            'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True,
+            # 取较高代价：实时扫空只移除本层障碍，不覆盖静态墙体。
+            'combination_method': 1,
+            # 高度已按当前观测地面筛选，不再按 odom/map 的 z 截断。
+            'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
+            'observation_sources': 'obstacle_points clearing_points',
+            'obstacle_points': {
+                'topic': '/livox/obstacle_marking_points', 'data_type': 'PointCloud2',
+                'marking': True, 'clearing': False,
+                'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
+                'obstacle_min_range': hardware['scan_min_range'],
+                'obstacle_max_range': min(8.0, hardware['scan_max_range']),
+                'raytrace_min_range': 0.0,
+                'raytrace_max_range': min(10.0, hardware['scan_max_range']),
+                'observation_persistence': 0.0,
+                'expected_update_rate': 0.5},
+            # Ground returns prove free space but must not become obstacles.
+            'clearing_points': {
+                'topic': '/livox/obstacle_points', 'data_type': 'PointCloud2',
+                'marking': False, 'clearing': True,
+                'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
+                'raytrace_min_range': 0.0,
+                'raytrace_max_range': min(10.0, hardware['scan_max_range']),
+                'observation_persistence': 0.0,
+                'expected_update_rate': 0.5}}
         if name == 'local_costmap':
             cost.update(global_frame='odom', width=8, height=8,
                         plugins=['obstacle_layer', 'inflation_layer'])
             cost.pop('static_layer', None)
-            cost['obstacle_layer'] = {
-                'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True,
-                'observation_sources': 'livox_points',
-                'livox_points': {
-                    'topic': '/livox/points', 'data_type': 'PointCloud2',
-                    'marking': True, 'clearing': True,
-                    'min_obstacle_height': hardware['obstacle_min_height'],
-                    'max_obstacle_height': hardware['obstacle_max_height'],
-                    'obstacle_min_range': hardware['scan_min_range'],
-                    'obstacle_max_range': min(8.0, hardware['scan_max_range']),
-                    'raytrace_min_range': hardware['scan_min_range'],
-                    'raytrace_max_range': min(10.0, hardware['scan_max_range']),
-                    'observation_persistence': 0.0,
-                    'expected_update_rate': 0.5}}
         else:
             cost.update(global_frame='map',
                         resolution=hardware['static_map']['resolution'],
-                        plugins=['static_layer', 'inflation_layer'])
-            cost.pop('obstacle_layer', None)
+                        plugins=['static_layer', 'obstacle_layer', 'inflation_layer'])
 
     nav['planner_server']['ros__parameters']['GridBased'] = {
         # 规划终点的偏差应小于到达容差，不能把 25 cm 外的近似终点当成目标。

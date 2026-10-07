@@ -78,7 +78,7 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
         bridge]
 
 
-def frontend(root, config):
+def frontend(root, config, navigation=False):
     folder = root / 'config'
     generated = folder / 'generated'
     return [
@@ -94,7 +94,11 @@ def frontend(root, config):
         Node(package='g1_navigation', executable='livox_cloud_converter',
              name='livox_cloud_converter', output='screen', parameters=[{
                  'min_range': config['scan_min_range'],
-                 'max_range': config['scan_max_range']}])]
+                 'max_range': config['scan_max_range'],
+                 'navigation_filter': navigation,
+                 'obstacle_min_height': config['obstacle_min_height'],
+                 'obstacle_max_height': config['obstacle_max_height'],
+                 'self_filter_footprint': [float(value) for point in config['footprint'] for value in point]}])]
 
 
 def mapping_backend(root):

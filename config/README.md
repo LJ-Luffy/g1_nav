@@ -20,12 +20,23 @@ bash scripts/start.sh config
 |---|---|
 | `map_name` | 读写 `maps/<map_name>/` 中的地图 |
 | `max_forward_speed`、`max_lateral_speed`、`max_yaw_speed` | 速度上限 |
-| `footprint`、`inflation_radius` | 机器人轮廓和障碍通行余量 |
-| `navigation` | 到达位置和朝向的容差 |
+| `footprint` | 机器人平面轮廓；Nav2 另加 5 cm 余量 |
+| `inflation_radius`、`cost_scaling_factor` | 膨胀半径和代价衰减；当前为 0.40 m、10 |
+| `navigation` | 到达容差、无进展等待，以及低速轨迹评分阈值 |
 | `static_map` | 二维地图导出过滤；部分参数用于纯 PCD 备用投影 |
 | `gicp` | 三维地图定位参数 |
 
 默认二维地图为 RTAB-Map 的 5 cm 射线栅格加多帧稳定障碍。`static_map.resolution` 是纯 PCD 备用投影的分辨率。
+
+导航点云按测量时刻的 TF 过滤机器人站立轮廓内回波，并在随机身移动的 `base_link` 中拟合当前地面，避免里程计高度漂移触发地面判定失败。`obstacle_min_height`、`obstacle_max_height` 在导航时表示离该地面的高度；建图沿用原有高度条件。
+
+`/livox/obstacle_marking_points` 只包含高度范围内的障碍点；`/livox/obstacle_points` 保留地面回波用于扫空及点云看门狗。地面拟合需有足够近处点和二维覆盖，允许法向偏离竖直最多 10°、原点地面高度偏差最多 20 cm；不满足时暂停导航点云更新。原始 `/livox/points`、建图输入和地图保持原有流程。站立轮廓之外的摆动肢体回波仍需结合实测检查。
+
+全局代价地图合并静态地图与实时障碍，局部代价地图使用实时障碍；两者共用上述标记和扫空话题。扫空只清除实时层，不覆盖静态墙体。全局路径每秒重规划，让新出现的障碍参与绕行选路。
+
+`navigation.progress_timeout` 默认 6 秒，位置变化超过 10 cm 或朝向变化超过 0.15 rad 都算进展。无进展后刷新两张代价地图的观测，等待 1 秒重新观察，再最多重试一次。
+
+`navigation.minimum_motion_speed` 初始值为 0.12 m/s：离目标超过 50 cm 时，对小于该值的平移合速度增加代价；设置为 0 可关闭。评分允许起步加速，并在目标附近停用，保留精细到点。它不强制速度下限；实际可执行的小速度仍需实测。
 
 `generated/` 中的六个文件分别供 Livox、FAST-LIO、RTAB-Map、GICP、Nav2 使用，以及记录源配置摘要。它们由生成器重建，不提交到 Git。
 

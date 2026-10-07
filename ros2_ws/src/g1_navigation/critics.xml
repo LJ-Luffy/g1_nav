@@ -1,0 +1,5 @@
+<library path="g1_motion_critic">
+  <class type="mppi::critics::G1MotionCritic" base_class_type="mppi::critics::CriticFunction">
+    <description>Discourage ineffective slow translation away from the goal.</description>
+  </class>
+</library>
