@@ -22,7 +22,7 @@ bash scripts/start.sh config
 | `max_forward_speed`、`max_lateral_speed`、`max_yaw_speed` | 速度上限 |
 | `footprint` | 机器人平面轮廓；Nav2 另加 5 cm 余量 |
 | `inflation_radius`、`cost_scaling_factor` | 膨胀半径和代价衰减；当前为 0.40 m、10 |
-| `navigation` | 到达容差、无进展等待，以及低速轨迹评分阈值 |
+| `navigation` | 到达容差、无进展等待、低速评分和行走朝向偏好 |
 | `static_map` | 二维地图导出过滤；部分参数用于纯 PCD 备用投影 |
 | `gicp` | 三维地图定位参数 |
 
@@ -36,7 +36,17 @@ bash scripts/start.sh config
 
 `navigation.progress_timeout` 默认 6 秒，位置变化超过 10 cm 或朝向变化超过 0.15 rad 都算进展。无进展后刷新两张代价地图的观测，等待 1 秒重新观察，再最多重试一次。
 
-`navigation.minimum_motion_speed` 初始值为 0.12 m/s：离目标超过 50 cm 时，对小于该值的平移合速度增加代价；设置为 0 可关闭。评分允许起步加速，并在目标附近停用，保留精细到点。它不强制速度下限；实际可执行的小速度仍需实测。
+`navigation.minimum_motion_speed` 初始值为 0.12 m/s：离目标超过 50 cm 时，对过小的平移合速度增加代价；设置为 0 可关闭这项低速评分。启用自然行走时，有效朝向调整也算运动，避免压制必要的转身。评分在目标附近停用，保留精细到点。它不强制速度下限；实际可执行的小速度仍需实测。
+
+`navigation.natural_walking: true` 优先向前走，减少无必要的横移和倒退，但保留全向绕障能力。大角度先转身，小角度边走边转；完整转动范围或减速位移可能碰撞时，交给 MPPI 寻找空间。
+
+| 朝向参数 | 当前值与作用 |
+|---|---|
+| `heading_align_threshold` | 0.70 rad，约 40°；超过后进入转身 |
+| `heading_release_threshold` | 0.26 rad，约 15°；转到此范围内继续行走，避免反复切换 |
+| `goal_heading_distance` | 0.80 m；开始考虑目标箭头朝向，逐步减轻横移评分 |
+
+设置 `natural_walking: false` 可恢复原来的全向行走偏好。上述参数修改后均需重新生成配置并重启导航。目标附近或避障时仍可能横移、后退；目标箭头与到达方向差别很大时仍需转向调整。
 
 `generated/` 中的六个文件分别供 Livox、FAST-LIO、RTAB-Map、GICP、Nav2 使用，以及记录源配置摘要。它们由生成器重建，不提交到 Git。
 

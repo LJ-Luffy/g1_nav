@@ -111,6 +111,15 @@ def validate_config(c, require_verified=False):
     if (not math.isfinite(motion_speed) or motion_speed < 0 or
             motion_speed > max(c['max_forward_speed'], c['max_lateral_speed'])):
         raise ValueError('navigation.minimum_motion_speed 必须非负且不超过最大平移速度')
+    if not isinstance(navigation.get('natural_walking', True), bool):
+        raise ValueError('navigation.natural_walking 必须是 true 或 false')
+    align = navigation.get('heading_align_threshold', 0.70)
+    release = navigation.get('heading_release_threshold', 0.26)
+    if not all(math.isfinite(v) for v in (align, release)) or not 0 < release < align <= math.pi:
+        raise ValueError('转身角度必须满足 0 < heading_release_threshold < heading_align_threshold <= pi')
+    goal_heading = navigation.get('goal_heading_distance', 0.80)
+    if not math.isfinite(goal_heading) or not 0.60 <= goal_heading <= 1.20:
+        raise ValueError('navigation.goal_heading_distance 必须在 0.60 到 1.20 m 之间')
     if not math.isfinite(c['time_offset_lidar_to_imu']) or abs(c['time_offset_lidar_to_imu']) > 0.5:
         raise ValueError('time_offset_lidar_to_imu 必须是绝对值不超过 0.5 秒的有限数')
     static = c['static_map']

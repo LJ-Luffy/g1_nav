@@ -97,6 +97,13 @@ navigation:
   # 离目标超过 50 cm 时，低于此平移合速度的轨迹增加代价；不是强制速度下限，0 可关闭。
   # 单位 m/s；0.12 是初始调参值，实际行走响应仍需实测。
   minimum_motion_speed: 0.12
+  # 优先转身后向前走；false 可恢复原来的全向导航偏好，便于同场地对比。
+  natural_walking: true
+  # 朝向偏离路线约 40° 时先转身，回到约 15° 后继续行走，单位 rad。
+  heading_align_threshold: 0.70
+  heading_release_threshold: 0.26
+  # 距目标此距离内提前考虑目标箭头朝向，允许到点所需的横移，单位 m。
+  goal_heading_distance: 0.80
 
 # 最终二维图以 RTAB 射线栅格为底图，将多关键帧观测到的三维障碍恢复到静态图。
 static_map:

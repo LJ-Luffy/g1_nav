@@ -1,0 +1,5 @@
+<library path="g1_heading_controller">
+  <class type="g1_navigation::G1HeadingController" base_class_type="nav2_core::Controller">
+    <description>Align with the path using a collision-checked rotation, then follow it with Omni MPPI.</description>
+  </class>
+</library>

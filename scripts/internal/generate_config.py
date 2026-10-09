@@ -156,8 +156,11 @@ def generate(root, nav_template, source_root=None):
                              hardware['max_lateral_speed'], hardware['max_yaw_speed'])
     acc_x, acc_y, acc_yaw = (hardware['linear_acceleration'],
                              hardware['lateral_acceleration'], hardware['angular_acceleration'])
+    natural = navigation.get('natural_walking', True)
+    goal_heading_distance = navigation.get('goal_heading_distance', 0.80) if natural else 0.5
     controller['FollowPath'] = {
-        'plugin': 'nav2_mppi_controller::MPPIController',
+        'plugin': ('g1_navigation::G1HeadingController' if natural
+                   else 'nav2_mppi_controller::MPPIController'),
         'time_steps': 30, 'model_dt': 0.10, 'batch_size': 400,
         'vx_std': 0.16, 'vy_std': 0.12, 'wz_std': 0.20,
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
@@ -177,19 +180,38 @@ def generate(root, nav_template, source_root=None):
         'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                        'threshold_to_consider': 1.4},
         'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
-                            'threshold_to_consider': 0.5},
+                            'threshold_to_consider': goal_heading_distance},
         'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
                             'max_path_occupancy_ratio': 0.05,
                             'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
                             'offset_from_furthest': 12},
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                              'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
-        'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
+        'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
         # 对平移合速度评分，避免分别惩罚零 vx/vy 而诱导无关横移；目标附近停用。
         'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
                            'minimum_speed': navigation.get('minimum_motion_speed', 0.12),
-                           'near_goal_distance': 0.5},
+                           'near_goal_distance': 0.5,
+                           'lateral_cost_weight': 5.0 if natural else 0.0,
+                           'lateral_fade_distance': max(0.8, goal_heading_distance),
+                           'heading_rotation_speed': 0.15 if natural else 0.0},
     }
+    if natural:
+        follow = controller['FollowPath']
+        follow.update(
+            heading_align_threshold=navigation.get('heading_align_threshold', 0.70),
+            heading_release_threshold=navigation.get('heading_release_threshold', 0.26),
+            heading_lookahead=0.60, goal_heading_distance=goal_heading_distance,
+            heading_linear_acceleration=acc_x, heading_lateral_acceleration=acc_y,
+            heading_angular_acceleration=acc_yaw)
+        follow['critics'].extend(['PathAngleCritic', 'PreferForwardCritic'])
+        follow['PathAngleCritic'] = {
+            'enabled': True, 'cost_power': 1, 'cost_weight': 4.0,
+            'offset_from_furthest': 4, 'threshold_to_consider': goal_heading_distance,
+            'max_angle_to_furthest': 0.26, 'forward_preference': True}
+        follow['PreferForwardCritic'] = {
+            'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+            'threshold_to_consider': goal_heading_distance}
 
     # 全局和局部共用去地面后的观测，让全局重规划也能绕过新障碍。
     for name in ['local_costmap', 'global_costmap']:

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include <nav2_mppi_controller/critic_function.hpp>
@@ -16,9 +17,15 @@ class G1MotionCritic final : public CriticFunction {
     get(weight_, "cost_weight", 10.0f, ParameterType::Static);
     get(minimum_speed_, "minimum_speed", 0.12f, ParameterType::Static);
     get(near_goal_distance_, "near_goal_distance", 0.5f, ParameterType::Static);
+    get(lateral_weight_, "lateral_cost_weight", 0.0f, ParameterType::Static);
+    get(lateral_fade_distance_, "lateral_fade_distance", 0.8f, ParameterType::Static);
+    get(turning_speed_, "heading_rotation_speed", 0.0f, ParameterType::Static);
     if (!std::isfinite(weight_) || weight_ < 0 ||
         !std::isfinite(minimum_speed_) || minimum_speed_ < 0 ||
-        !std::isfinite(near_goal_distance_) || near_goal_distance_ <= 0) {
+        !std::isfinite(near_goal_distance_) || near_goal_distance_ <= 0 ||
+        !std::isfinite(lateral_weight_) || lateral_weight_ < 0 ||
+        !std::isfinite(lateral_fade_distance_) || lateral_fade_distance_ <= near_goal_distance_ ||
+        !std::isfinite(turning_speed_) || turning_speed_ < 0) {
       throw std::runtime_error("invalid G1 motion critic parameters");
     }
     RCLCPP_INFO(logger_, "G1MotionCritic: candidate speed %.3f m/s, disabled within %.2f m of goal",
@@ -26,7 +33,7 @@ class G1MotionCritic final : public CriticFunction {
   }
 
   void score(CriticData& data) override {
-    if (!enabled_ || minimum_speed_ == 0 || weight_ == 0 || data.path.x.size() == 0 ||
+    if (!enabled_ || data.path.x.size() == 0 ||
         utils::withinPositionGoalTolerance(near_goal_distance_, data.state.pose.pose, data.path)) {
       return;
     }
@@ -34,6 +41,32 @@ class G1MotionCritic final : public CriticFunction {
     if (!std::isfinite(dt) || dt <= 0) return;
     const size_t steps = data.state.vx.shape()[1];
     if (steps < 2) return;
+    const auto& pose = data.state.pose.pose;
+    const float goal_distance = std::hypot(data.path.x(data.path.x.size() - 1) - pose.position.x,
+                                           data.path.y(data.path.y.size() - 1) - pose.position.y);
+    const float lateral_scale = std::clamp((goal_distance - near_goal_distance_) /
+                                           (lateral_fade_distance_ - near_goal_distance_), 0.0f, 1.0f);
+    // Use a nearby forward path point, rather than the final goal bearing,
+    // which would incorrectly reward turning into the inside of a corner.
+    size_t target = 0;
+    float best = std::numeric_limits<float>::infinity();
+    for (size_t i = 0; i < data.path.x.size(); ++i) {
+      const float distance = std::hypot(data.path.x(i) - pose.position.x,
+                                        data.path.y(i) - pose.position.y);
+      if (distance < best) { best = distance; target = i; }
+    }
+    float length = 0;
+    while (target + 1 < data.path.x.size() && length < 0.6f) {
+      length += std::hypot(data.path.x(target + 1) - data.path.x(target),
+                            data.path.y(target + 1) - data.path.y(target));
+      ++target;
+    }
+    const float bearing = std::atan2(data.path.y(target) - pose.position.y,
+                                     data.path.x(target) - pose.position.x);
+    const auto angle_error = [](float from, float to) {
+      return std::atan2(std::sin(to - from), std::cos(to - from));
+    };
+    const float initial_error = angle_error(tf2::getYaw(pose.orientation), bearing);
     // The first velocity is measured and common to all candidates. Score the
     // predicted velocities immediately after it, with more weight on the next
     // 0.5s: skipping a fixed startup window on every replan can defer moving
@@ -44,19 +77,31 @@ class G1MotionCritic final : public CriticFunction {
     }
     if (total_weight <= 0 || !std::isfinite(total_weight)) return;
     for (size_t row = 0; row < data.costs.size(); ++row) {
-      float penalty = 0;
+      float penalty = 0, lateral = 0;
       for (size_t step = 1; step < steps; ++step) {
-        const float speed = std::hypot(data.state.vx(row, step), data.state.vy(row, step));
-        penalty += std::exp(-static_cast<float>(step) * dt / 0.5f) *
-                   std::max(0.0f, 1.0f - speed / minimum_speed_);
+        float speed = std::hypot(data.state.vx(row, step), data.state.vy(row, step));
+        if (turning_speed_ > 0 && std::abs(initial_error) > 0.26f &&
+            std::abs(angle_error(data.trajectories.yaws(row, step), bearing)) < std::abs(initial_error)) {
+          const float useful_yaw = std::max(0.0f, std::copysign(1.0f, initial_error) *
+                                                 data.state.wz(row, step));
+          // Only a turn that reduces path-heading error counts as progress;
+          // arbitrary spinning cannot escape the ineffective-motion penalty.
+          speed = std::max(speed, minimum_speed_ * useful_yaw / turning_speed_);
+        }
+        if (minimum_speed_ > 0 && weight_ > 0) {
+          penalty += std::exp(-static_cast<float>(step) * dt / 0.5f) *
+                     std::max(0.0f, 1.0f - speed / minimum_speed_);
+        }
+        lateral += std::abs(data.state.vy(row, step)) * dt;
       }
-      data.costs(row) += weight_ * penalty / total_weight;
+      data.costs(row) += weight_ * penalty / total_weight + lateral_weight_ * lateral_scale * lateral;
     }
   }
 
  private:
   float weight_ = 10.0f, minimum_speed_ = 0.12f;
   float near_goal_distance_ = 0.5f;
+  float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f, turning_speed_ = 0.0f;
 };
 }  // namespace mppi::critics
 
