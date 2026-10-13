@@ -1,8 +1,9 @@
 import sys
 from pathlib import Path
+import yaml
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts' / 'internal'))
 from launch_common import (ready_config, frontend, localization_backend, python_process,
                            robot_visualization, sdk_environment, rviz)
+from camera_control import load_config as load_camera_config
 
 
 def launch_boolean(context, name):
@@ -55,13 +57,39 @@ def setup(context):
             sdk_environment(config) if enabled else {})]
     if model_enabled:
         nav_nodes.extend(robot_visualization(ROOT, config, robot_profile, feedback_enabled))
-    nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz'))))
-    return frontend(ROOT, config, navigation=True) + [localization_backend(ROOT)] + nav_nodes
+    # Only the visualization process adopts the camera's working CycloneDDS setup.
+    # Navigation servers and SDK bridges keep their existing environment.
+    rviz_env = dict(context.environment)
+    rviz_env.update(RMW_IMPLEMENTATION='rmw_cyclonedds_cpp', ROS_LOCALHOST_ONLY='0',
+                    ROS_DOMAIN_ID=str(config['ros_domain_id']))
+    rviz_env.pop('CYCLONEDDS_URI', None)
+    camera_actions = []
+    image_topic = '/camera/color/image_raw'
+    camera_requested = launch_boolean(context, 'camera') and launch_boolean(context, 'rviz')
+    try:
+        camera_config = load_camera_config(ROOT / 'config' / 'camera.yaml')
+        if camera_config['ros_domain_id'] != config['ros_domain_id']:
+            raise ValueError('camera.yaml 与 hardware.yaml 的 ROS 域编号不一致')
+        if camera_config.get('cyclonedds_uri'):
+            rviz_env['CYCLONEDDS_URI'] = camera_config['cyclonedds_uri']
+        if camera_config['image_topic'] != 'auto':
+            image_topic = camera_config['image_topic']
+        if camera_requested:
+            camera_actions.append(ExecuteProcess(
+                cmd=['/usr/bin/python3', str(ROOT / 'scripts' / 'internal' / 'camera_control.py'),
+                     'start', '--no-wait'], output='screen'))
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
+        camera_actions.append(LogInfo(msg=f'相机配置未就绪，导航继续启动：{error}'))
+    nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz')),
+                          env=rviz_env, remappings=[('/camera/color/image_raw', image_topic)]))
+    return camera_actions + frontend(ROOT, config, navigation=True) + [localization_backend(ROOT)] + nav_nodes
 
 
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
+        DeclareLaunchArgument('camera', default_value='true',
+                             description='Start the independent PC2 camera service alongside RViz'),
         DeclareLaunchArgument('enable_motion', default_value='false',
                              description='Connect to G1 velocity API; default false creates no G1 connection'),
         DeclareLaunchArgument('enable_robot_model', default_value='true',

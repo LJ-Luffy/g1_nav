@@ -1,0 +1,21 @@
+# 相机独立配置，不参与建图和导航配置生成。
+pc2: unitree@192.168.123.164
+ssh_key: ~/.ssh/g1_camera_ed25519
+workspace: /home/unitree/realsense_ws
+ros_domain_id: 42
+
+# 已验证的彩色原始图像话题，独立相机检查与导航 RViz 共用。
+image_topic: /camera/color/image_raw
+startup_timeout: 45
+
+# 彩色图像的宽、高、帧率。原始 ROS 图像传输，848×480 在放大面板中仍足够清晰。
+color_profile: '848,480,30'
+# SENSOR_DATA 优先实时性；订阅端使用 Best Effort。
+color_qos: SENSOR_DATA
+# 启动采集前重置一次相机，避免当前 SDK 热重启后出现无帧。
+# 已运行的服务被 camera start 复用时不会重置。
+initial_reset: true
+
+# null 对应已验证配置中的 unset CYCLONEDDS_URI。
+# 若电脑接收图像时使用自定义 XML，可填 file:///绝对路径/cyclonedds.xml。
+cyclonedds_uri: null

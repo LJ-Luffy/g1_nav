@@ -8,6 +8,7 @@ g1_usage() {
   mapping      启动建图；可加 rviz:=false
   save         导出地图；可加 --offline 或 --from-pcd
   navigation   启动导航；实机运动需加 enable_motion:=true
+  camera       PC2 相机：setup / start / stop / restart / status / logs
 USAGE
 }
 if [ "$#" -lt 1 ]; then
@@ -26,5 +27,8 @@ case "$G1_START_MODE" in
   mapping|navigation)
     source "$G1_START_ROOT/scripts/env.sh"
     exec /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/launch/$G1_START_MODE.launch.py" "$@" ;;
+  camera)
+    source /opt/ros/humble/setup.bash
+    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/camera_control.py" "$@" ;;
   *) g1_usage; exit 2 ;;
 esac

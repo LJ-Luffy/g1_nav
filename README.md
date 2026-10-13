@@ -20,7 +20,8 @@ sudo apt install build-essential cmake git libssl-dev libapr1-dev \
   python3-dev python3-pip python3-setuptools python3-wheel \
   python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-opencv \
   ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
-  ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher
+  ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher \
+  ros-humble-rmw-cyclonedds-cpp
 git submodule update --init --recursive
 cp ros2_ws/src/livox_ros_driver2/package_ROS2.xml ros2_ws/src/livox_ros_driver2/package.xml
 ```
@@ -122,6 +123,8 @@ bash scripts/start.sh save --offline
 bash scripts/start.sh navigation
 ```
 
+导航会自动启动 PC2 相机，在 RViz 左下显示画面，右侧为地图。首次使用先完成 [相机配置](#5-相机)。不需要自动启动相机时加 `camera:=false`；相机启动失败不影响导航。
+
 RViz 中用 **2D Pose Estimate** 设置机器人实际位置，并拖动箭头指定朝向。重启后机器人不在原建图起点附近时，需要重新设置初始位姿；定位尚未确认时，地图中的机器人模型可能不显示。确认模型位置和朝向正确后，再用 **2D Goal Pose** 设置目标点。
 
 需要实机移动时，先结束上面的导航进程，让机器人处于可用行走状态，再启动：
@@ -130,19 +133,33 @@ RViz 中用 **2D Pose Estimate** 设置机器人实际位置，并拖动箭头�
 bash scripts/start.sh navigation enable_motion:=true
 ```
 
-导航需要同一地图目录中的 `map.pcd`、`map.pgm`、`map.yaml`。命令桥在点云、里程计、定位或导航指令失效时输出零速度。
+导航需要同一地图目录中的 `map.pcd`、`map.pgm`、`map.yaml`。算法与控制逻辑见 [设计原理](设计原理.md)，调参见 [配置说明](config/README.md)。
 
-全局和局部代价地图都接收去地面后的实时障碍，全局路径每秒重规划。膨胀半径为 40 cm、衰减系数为 10。默认无进展等待为 6 秒，正常原地转向也计入进展；失败后刷新两张代价地图的观测，等待 1 秒再最多重试一次。静态地图文件不会被清除。参数见 [配置说明](config/README.md)。
+## 5. 相机
 
-MPPI 在离目标超过 50 cm 时对过小的平移合速度增加代价，目标附近保留低速调整；这项评分不强制提高最终速度，也不替代碰撞检查。初始阈值为 0.12 m/s，仍需根据实机响应调节。
+相机通过 USB 接在 PC2 上；PC2 的 `~/realsense_ws` 需已能正常采集图像。以下配置用于从自己的电脑远程启停相机。
 
-默认优先朝向路线向前走：朝向偏差超过约 40° 时先转身，回到约 15° 后继续走，小角度边走边调整。转身会检查完整轮廓及减速过程；空间不足时由全向 MPPI 找出路，仍可横移绕障。距目标 80 cm 内提前考虑目标箭头朝向，并保留到点微调。
+**首次配置：在自己的电脑执行。** 确认机器人已开机、网线已连接，然后运行：
 
-需要和原来的行走方式对比时，把 `config/hardware.yaml` 的 `navigation.natural_walking` 改为 `false`，执行 `bash scripts/start.sh config` 后重新启动导航。修改 C++ 后先按部署步骤重新编译。
+```bash
+cd ~/g1_nav
+bash scripts/start.sh camera setup
+```
 
-导航按每帧观测到的地面判断障碍高度，障碍标记和地面扫空使用不同点云，并过滤站立轮廓内部回波。无法可靠确认地面或测量时刻的 TF 时，导航点云暂停更新，命令桥按超时停车。RViz 默认显示障碍点，候选轨迹可按需开启。
+按提示在当前终端输入 PC2 登录密码及 sudo 密码。已完成配置的电脑跳过此步。
 
-日志同时显示请求速度和实际里程计速度；实机连续 3 秒有速度请求但没有明显运动时，会给出提示。
+**导航时：**运行原来的导航命令即可自动启动相机并显示画面，不用再 SSH 登录 PC2。
+
+**独立使用：在自己的电脑执行，其他项目也可使用。**
+
+```bash
+bash scripts/start.sh camera start    # 启动并等待实际图像到达
+bash scripts/start.sh camera stop     # 停止采集
+```
+
+关闭导航或终端后相机继续采集，需要停止时执行 `camera stop`。PC2 关机后停止，下次运行导航时重新启动。
+
+更多命令与独立显示方法见 [操作入口](scripts/README.md)，相机参数见 [配置说明](config/README.md#相机配置)，传输和服务原理见 [设计原理](设计原理.md#相机)。
 
 ## 项目目录
 
@@ -152,6 +169,4 @@ MPPI 在离目标超过 50 cm 时对过小的平移合速度增加代价，目�
 | [scripts/](scripts/README.md) | 统一入口和内部实现 |
 | [launch/](launch/README.md) | 建图、导航的节点启动组合 |
 | [maps/](maps/README.md) | 地图 |
-| [ros2_ws/](ros2_ws/README.md) | ROS 工作空间和编译说明 |
-| [ros2_ws/src/](ros2_ws/src/README.md) | 雷达驱动、FAST-LIO、GICP 和机器人模型 |
-| [设计原理.md](设计原理.md) | 建图、定位、规划和控制的关系 |
+| [ros2_ws/](ros2_ws/README.md) | ROS 工作空间、算法源码和编译说明 |

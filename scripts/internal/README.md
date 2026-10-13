@@ -11,5 +11,20 @@
 | [unitree_joint_state_bridge.py](unitree_joint_state_bridge.py) | 读取机器人关节反馈，显示模型姿态 |
 | [launch_common.py](launch_common.py) | 建图、导航共用的节点启动组合 |
 | [common.py](common.py) | 配置校验、路径和坐标变换辅助函数 |
+| [camera_control.py](camera_control.py) | 配置及远程启停 PC2 相机服务，检查实际图像是否到达 |
+
+## 相机服务文件
+
+`camera setup` 配置以下文件，保持开机自启关闭；重复执行会更新本项目管理的服务文件。
+
+| 位置 | 用途 |
+|---|---|
+| PC2：`~/realsense_ws/g1_camera_service.sh` | 加载 Foxy 和相机工作空间，启动 RealSense 驱动 |
+| PC2：`~/realsense_ws/g1_camera_params.yaml` | 彩色图像分辨率、帧率和 QoS；由电脑配置同步生成 |
+| PC2：`/etc/systemd/system/g1-camera.service` | 管理相机进程 |
+| PC2：`/etc/sudoers.d/g1-camera` | 仅授予该服务启停及日志查看权限 |
+| 电脑：`~/.ssh/g1_camera_ed25519` | 专用 SSH 登录密钥 |
+
+PC2 沿用现有的 `ros2 launch realsense2_camera rs_launch.py`，RealSense SDK 库从 `/opt/ros/noetic/lib/aarch64-linux-gnu` 加载。`camera start/restart` 会同步本项目管理的启动与参数文件；已在采集时，`start` 保持当前流，`restart` 应用新参数。配置服务不会重新编译驱动，也不会结束其他相机进程。
 
 建图、定位、规划和控制之间的关系见 [设计原理](../../设计原理.md)。

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -40,6 +41,40 @@ static Matrix matrix_from_pose(const geometry_msgs::msg::Pose& pose) {
   return matrix_from_transform(t);
 }
 
+struct AlignmentQuality {
+  double fitness = std::numeric_limits<double>::infinity();
+  double all_points_fitness = std::numeric_limits<double>::infinity();
+  double inlier_ratio = 0.0;
+  std::size_t inliers = 0;
+};
+
+static AlignmentQuality alignment_quality(
+    const Cloud& aligned, const pcl::search::KdTree<pcl::PointXYZ>::Ptr& target,
+    double squared_correspondence_distance) {
+  AlignmentQuality quality;
+  if (aligned.empty() || !target) return quality;
+  double inlier_sum = 0.0, all_sum = 0.0;
+  std::size_t finite_points = 0;
+  std::vector<int> indices(1);
+  std::vector<float> distances(1);
+  for (const auto& point : aligned) {
+    if (!pcl::isFinite(point) || target->nearestKSearch(point, 1, indices, distances) != 1 ||
+        !std::isfinite(distances[0])) continue;
+    all_sum += distances[0];
+    ++finite_points;
+    // PCL returns squared distances. Evaluate the same correspondences admitted
+    // by GICP, rather than penalizing observations outside the saved map.
+    if (distances[0] <= squared_correspondence_distance) {
+      inlier_sum += distances[0];
+      ++quality.inliers;
+    }
+  }
+  if (quality.inliers) quality.fitness = inlier_sum / quality.inliers;
+  if (finite_points) quality.all_points_fitness = all_sum / finite_points;
+  quality.inlier_ratio = double(quality.inliers) / aligned.size();
+  return quality;
+}
+
 class GicpLocalizer final : public rclcpp::Node {
  public:
   GicpLocalizer()
@@ -54,13 +89,17 @@ class GicpLocalizer final : public rclcpp::Node {
     min_interval_ = declare_parameter("min_match_interval", 0.8);
     max_age_ = declare_parameter("max_cloud_age", 2.0);
     max_fitness_ = declare_parameter("max_fitness", 0.18);
+    min_inlier_ratio_ = declare_parameter("min_inlier_ratio", 0.70);
     max_correction_ = declare_parameter("max_correction", 2.0);
     max_rotation_ = declare_parameter("max_rotation", 0.7);
     hold_time_ = declare_parameter("transform_hold_time", 3.0);
     const int iterations = declare_parameter("max_iterations", 30);
     const double correspondence = declare_parameter("max_correspondence_distance", 1.5);
+    correspondence_distance_sq_ = correspondence * correspondence;
     if (map_path.empty() || map_leaf <= 0 || source_leaf_ <= 0 || map_radius_ <= 0 ||
-        max_age_ <= 0 || min_interval_ <= 0 || hold_time_ <= 0) {
+        max_age_ <= 0 || min_interval_ <= 0 || hold_time_ <= 0 ||
+        !std::isfinite(correspondence) || correspondence <= 0 ||
+        !std::isfinite(min_inlier_ratio_) || min_inlier_ratio_ <= 0 || min_inlier_ratio_ > 1) {
       throw std::runtime_error("invalid GICP localization parameters");
     }
     auto raw = Cloud::Ptr(new Cloud);
@@ -166,26 +205,36 @@ class GicpLocalizer final : public rclcpp::Node {
       Cloud aligned;
       gicp_.align(aligned, guess);
       if (!gicp_.hasConverged()) return;
-      const double fitness = gicp_.getFitnessScore();
+      const auto quality = alignment_quality(
+          aligned, gicp_.getSearchMethodTarget(), correspondence_distance_sq_);
+      const double fitness = quality.fitness;
       const Matrix result = gicp_.getFinalTransformation();
       const Matrix correction = result * guess.inverse();
       const Eigen::AngleAxisf angle(correction.block<3, 3>(0, 0));
       if (!std::isfinite(fitness) || fitness > max_fitness_ ||
+          quality.inliers < 100 || quality.inlier_ratio < min_inlier_ratio_ ||
           correction.block<3, 1>(0, 3).norm() > max_correction_ ||
           std::abs(angle.angle()) > max_rotation_) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
-                             "GICP rejected: fitness %.3f, correction %.2f m / %.2f rad",
-                             fitness, correction.block<3, 1>(0, 3).norm(), angle.angle());
+                             "GICP rejected: fitness %.3f, inliers %.1f%% (%zu/%zu), "
+                             "all-points fitness %.3f, correction %.2f m / %.2f rad",
+                             fitness, quality.inlier_ratio * 100.0, quality.inliers, aligned.size(),
+                             quality.all_points_fitness, correction.block<3, 1>(0, 3).norm(), angle.angle());
         if (!has_match_) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
               "地图定位尚未初始化，map->odom 暂未发布，机器人模型可能无法显示。请在 RViz 用 2D Pose Estimate 设置实际位置和朝向。");
         }
         return;
       }
+      const bool initializing = !has_match_;
       map_odom_ = result * odom_body.inverse();
       has_match_ = true;
       last_match_time_ = get_clock()->now();
       publish_pose(stamp, map_odom_ * odom_base, fitness);
+      if (initializing) {
+        RCLCPP_INFO(get_logger(), "GICP initialized: fitness %.3f, inliers %.1f%% (%zu/%zu)",
+                    fitness, quality.inlier_ratio * 100.0, quality.inliers, aligned.size());
+      }
     } catch (const std::exception& e) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
                            "GICP skipped: sensor-time TF or cloud unavailable: %s", e.what());
@@ -232,6 +281,7 @@ class GicpLocalizer final : public rclcpp::Node {
 
   double source_leaf_, map_radius_, min_height_, max_height_, max_range_;
   double min_interval_, max_age_, max_fitness_, max_correction_, max_rotation_, hold_time_;
+  double min_inlier_ratio_, correspondence_distance_sq_;
   Cloud::Ptr map_;
   pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> gicp_;
   tf2_ros::Buffer buffer_;

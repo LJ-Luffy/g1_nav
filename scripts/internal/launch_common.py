@@ -112,7 +112,8 @@ def localization_backend(root):
                 output='screen', parameters=[str(root / 'config' / 'generated' / 'gicp_localization.yaml')])
 
 
-def rviz(root, localization, condition):
+def rviz(root, localization, condition, *, env=None, remappings=None):
     file = 'navigation.rviz' if localization else 'mapping.rviz'
     return Node(package='rviz2', executable='rviz2', name='rviz2',
-                arguments=['-d', str(root / 'config' / 'rviz' / file)], output='screen', condition=condition)
+                arguments=['-d', str(root / 'config' / 'rviz' / file)], output='screen',
+                condition=condition, env=env, remappings=remappings or [])

@@ -10,6 +10,7 @@ bash scripts/start.sh config
 |---|---|
 | `hardware.yaml` | 网络、雷达外参、机器人轮廓、速度、地图和定位参数 |
 | `robot_models.yaml` | G1 模型和关节反馈配置 |
+| [camera.yaml](camera.yaml) | PC2 地址、相机 SSH 密钥、图像话题和电脑端 CycloneDDS 设置；独立于建图导航配置 |
 | [bt/](bt/README.md) | 单目标点和多目标点导航行为树 |
 | [rviz/](rviz/README.md) | 建图、导航显示配置 |
 | [generated/](generated/README.md) | 自动生成的运行配置；直接修改会在重新生成时被覆盖 |
@@ -51,3 +52,15 @@ bash scripts/start.sh config
 `generated/` 中的六个文件分别供 Livox、FAST-LIO、RTAB-Map、GICP、Nav2 使用，以及记录源配置摘要。它们由生成器重建，不提交到 Git。
 
 部署和运行步骤见 [项目 README](../README.md)。
+
+## 相机配置
+
+[camera.yaml](camera.yaml) 保存 PC2 地址、SSH 密钥、相机工作空间和图像话题。`image_topic` 默认为 `/camera/color/image_raw`，独立启动检查与导航 RViz 共用；修改为实际话题后重启导航即可，无需生成配置。
+
+`color_profile` 为彩色图像的宽、高、帧率，当前是 `848,480,30`；`color_qos: SENSOR_DATA` 配合 Best Effort 订阅，优先显示最新图像。传输仍为原始 ROS 图像话题。修改采集参数后运行 `camera restart`，脚本会同步到 PC2 并检查新分辨率的图像；不需要重新 `camera setup`。
+
+`initial_reset: true` 在启动采集前重置一次 D435i，用于避免这台 PC2 的旧 SDK 在热重启后无帧。服务已经运行时，`camera start` 直接复用，不触发重置。
+
+`ros_domain_id` 应与 `hardware.yaml` 一致，当前为 42。`cyclonedds_uri: null` 表示电脑端清除 `CYCLONEDDS_URI`；需要自定义接收配置时填写 `file:///绝对路径/cyclonedds.xml`。PC2 始终沿用已验证的默认 DDS 配置。
+
+启停命令见 [操作入口](../scripts/README.md)，显示布局见 [RViz 配置](rviz/README.md)。
