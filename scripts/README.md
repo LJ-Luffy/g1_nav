@@ -18,18 +18,18 @@
 相机配置见 [config/camera.yaml](../config/camera.yaml)，首次操作见 [项目 README](../README.md#5-相机)。
 导航同时启动相机；`navigation camera:=false` 跳过自动启动，`navigation rviz:=false` 也不会启动相机。相机连接失败不阻止导航启动。
 相机服务按需启动：关闭导航或电脑终端后继续采集，需要停止时运行 `camera stop`。PC2 关机后停止，下次运行导航或 `camera start` 时重新启动。
-独立 `camera` 入口保留，其他项目可直接使用。相机和导航 RViz 使用 CycloneDDS；建图和导航计算节点沿用原配置。
+独立 `camera` 入口保留，其他项目可直接使用。DDS 类型统一在 `config/hardware.yaml` 的 `dds` 中选择：相机网络接收跟随 `camera`，导航、RViz 与本机图像发布跟随 `navigation`。默认分别为 CycloneDDS、FastDDS。相机继续独立接收，通过 `/g1_camera/image_raw` 向导航 RViz 转发最新帧。
 
 其他项目独立打开 RViz 时，在新终端执行：
 
 ```bash
-source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-unset CYCLONEDDS_URI
+cd ~/g1_nav
+source scripts/env.sh camera
+export ROS_LOCALHOST_ONLY=0
 rviz2
 ```
 
-添加 Image，选择 `config/camera.yaml` 中的图像话题（默认 `/camera/color/image_raw`），Reliability 设为 Best Effort，Durability 设为 Volatile。若配置了自定义 `cyclonedds_uri`，将上面的 `unset` 改为导出该配置。服务运行但没有画面时，先用 `camera logs` 查看日志，再用 `camera restart` 重启；`camera start` 和 `camera restart` 都会检查电脑是否收到实际图像。
+添加 Image，选择 `config/camera.yaml` 中的图像话题（默认 `/camera/color/image_raw`），Reliability 设为 Best Effort，Durability 设为 Volatile。上述命令会自动加载所选相机 DDS 和对应的接收配置。服务运行但没有画面时，先用 `camera logs` 查看日志，再用 `camera restart` 重启；`camera start` 和 `camera restart` 都会检查电脑是否收到实际图像。
 
 地图导出的其他模式：
 
@@ -43,6 +43,6 @@ rviz2
 
 [internal/](internal/README.md) 保存配置生成、地图导出、里程计转换和机器人接口等实现代码。日常运行使用上面的统一入口。
 
-`env.sh` 用于给当前终端加载项目环境：`source scripts/env.sh`。
+`env.sh` 用于给当前终端加载项目环境：`source scripts/env.sh` 加载导航 DDS，`source scripts/env.sh camera` 加载相机 DDS。修改 DDS 后的操作见 [配置说明](../config/README.md#dds-选择)。
 
 首次部署见 [项目 README](../README.md)，数据流见 [设计原理](../设计原理.md)。

@@ -3,10 +3,67 @@ import argparse
 import hashlib
 import ipaddress
 import math
+import os
 from pathlib import Path
+import sys
 
 import numpy as np
 import yaml
+
+
+DDS_IMPLEMENTATIONS = {'fastdds': 'rmw_fastrtps_cpp', 'cyclonedds': 'rmw_cyclonedds_cpp'}
+DDS_PROFILE_VARIABLES = ('CYCLONEDDS_URI', 'FASTRTPS_DEFAULT_PROFILES_FILE',
+                         'FASTDDS_DEFAULT_PROFILES_FILE', 'RMW_FASTRTPS_USE_QOS_FROM_XML')
+HARDWARE_CONFIG = Path(__file__).resolve().parents[2] / 'config/hardware.yaml'
+
+
+def dds_settings(config=None, *, path=None):
+    """Read both ROS middleware choices from the existing hardware configuration."""
+    if config is None:
+        config = yaml.safe_load(Path(path or HARDWARE_CONFIG).read_text())
+    if not isinstance(config, dict):
+        raise ValueError('hardware.yaml 必须是 YAML 字典')
+    section = config.get('dds', {})
+    if not isinstance(section, dict) or set(section) - {'navigation', 'camera'}:
+        raise ValueError('hardware.yaml 的 dds 只接受 navigation 和 camera 两项')
+    result = {'navigation': 'fastdds', 'camera': 'cyclonedds'}
+    result.update(section)
+    for role, name in result.items():
+        if not isinstance(name, str) or name not in DDS_IMPLEMENTATIONS:
+            raise ValueError(f'dds.{role} 只能是 fastdds 或 cyclonedds')
+    return result
+
+
+def dds_rmw(name):
+    return DDS_IMPLEMENTATIONS[name]
+
+
+def require_dds(name):
+    """Check the selected ROS plugin without creating a DDS participant."""
+    from ament_index_python.packages import get_package_prefix, PackageNotFoundError
+    package = dds_rmw(name)
+    try:
+        prefix = Path(get_package_prefix(package))
+    except PackageNotFoundError as error:
+        distro = os.environ.get('ROS_DISTRO', 'humble')
+        raise RuntimeError(f'所选 {name} 未安装：缺少 {package}，'
+                           f'需要 ros-{distro}-{package.replace("_", "-")}') from error
+    if not (prefix / 'lib' / f'lib{package}.so').is_file():
+        raise RuntimeError(f'所选 {name} 的共享库缺失：{prefix}/lib/lib{package}.so')
+
+
+def dds_environment(name, *, base=None, domain=None, local_only=None, cyclone_uri=None):
+    environment = dict(os.environ if base is None else base)
+    for key in DDS_PROFILE_VARIABLES:
+        environment.pop(key, None)
+    environment['RMW_IMPLEMENTATION'] = dds_rmw(name)
+    if domain is not None:
+        environment['ROS_DOMAIN_ID'] = str(domain)
+    if local_only is not None:
+        environment['ROS_LOCALHOST_ONLY'] = '1' if local_only else '0'
+    if name == 'cyclonedds' and cyclone_uri:
+        environment['CYCLONEDDS_URI'] = cyclone_uri
+    return environment
 
 
 def read_config_argument():
@@ -63,6 +120,14 @@ def base_pose(raw_position, raw_rotation, mount_rotation, imu_in_base):
     return p, r
 
 
+def sensor_in_base(config):
+    """Rigid lidar-to-base_link calibration, independent of odometry or TF arrival."""
+    mount = rotation_from_rpy(config['mount_rpy_deg'])
+    rotation = mount @ np.asarray(config['lidar_in_imu_rotation']).reshape(3, 3)
+    position = np.asarray(config['imu_position_in_base']) + mount @ np.asarray(config['lidar_in_imu_translation'])
+    return rotation, position
+
+
 def config_digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -70,6 +135,7 @@ def config_digest(path):
 def validate_config(c, require_verified=False):
     if not isinstance(c, dict) or not isinstance(c.get('hardware_verified'), bool):
         raise ValueError('hardware_verified 必须是 true 或 false')
+    dds_settings(c)
     name = c['map_name']
     if not name or any(ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for ch in name):
         raise ValueError('map_name 只能包含字母、数字、下划线和减号')
@@ -102,6 +168,11 @@ def validate_config(c, require_verified=False):
     if not math.isfinite(scaling) or scaling <= 0:
         raise ValueError('cost_scaling_factor 必须是正数')
     navigation = c.get('navigation', {})
+    guard = c.get('collision_guard', {})
+    for key, default in [('padding', 0.06), ('reaction_time', 0.20), ('release_time', 0.20)]:
+        value = guard.get(key, default)
+        if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f'collision_guard.{key} 必须是正数')
     for key, default in [('xy_goal_tolerance', 0.10), ('yaw_goal_tolerance', 0.15),
                          ('progress_timeout', 6.0)]:
         value = navigation.get(key, default)
@@ -142,3 +213,32 @@ def validate_config(c, require_verified=False):
             ip = ipaddress.ip_address(c[key])
             if ip.version != 4 or ip.is_unspecified or ip.is_multicast or ip.is_loopback:
                 raise ValueError(f'{key} 应是实际的 IPv4 地址')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='为 env.sh 读取统一 DDS 选择，不启动节点')
+    parser.add_argument('--dds-environment', choices=['navigation', 'camera'], required=True)
+    parser.add_argument('--hardware-config', type=Path, default=HARDWARE_CONFIG)
+    args = parser.parse_args()
+    try:
+        hardware = yaml.safe_load(args.hardware_config.read_text())
+        choices = dds_settings(hardware)
+        role = args.dds_environment
+        require_dds(choices[role])
+        domain, uri = hardware['ros_domain_id'], ''
+        if role == 'camera':
+            from camera_control import load_config, camera_dds_uri
+            camera = load_config(HARDWARE_CONFIG.with_name('camera.yaml'), args.hardware_config)
+            domain = camera['ros_domain_id']
+            if choices[role] == 'cyclonedds':
+                uri = camera_dds_uri(camera)
+        if not isinstance(domain, int) or isinstance(domain, bool) or not 0 <= domain <= 232:
+            raise ValueError('ros_domain_id 应是 0～232 之间的整数')
+        print(domain)
+        print(dds_rmw(choices[role]))
+        print(uri)
+        print(f'DDS：建图/导航={choices["navigation"]}，相机传输={choices["camera"]}'
+              f'（当前加载 {role}）', file=sys.stderr)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, yaml.YAMLError) as error:
+        print('DDS 配置错误：' + str(error), file=sys.stderr)
+        sys.exit(1)

@@ -13,8 +13,6 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <tf2/LinearMath/Transform.h>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_listener.h>
 
 namespace {
 // Keep genuine obstacles outside the configured standing footprint.
@@ -185,15 +183,38 @@ class LivoxCloudConverter final : public rclcpp::Node {
       for (double value : filter_.footprint) {
         if (!std::isfinite(value)) throw std::runtime_error("nonfinite self-filter vertex");
       }
-      buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
-      listener_ = std::make_unique<tf2_ros::TransformListener>(*buffer_);
+      // The lidar is rigidly attached to base_link. Computing this transform
+      // through two dynamic odometry branches unnecessarily waits for FAST-LIO
+      // and can accumulate a FIFO of obsolete scans when TF is delayed.
+      const auto xyz = declare_parameter("sensor_in_base_translation", std::vector<double>{});
+      const auto matrix = declare_parameter("sensor_in_base_rotation", std::vector<double>{});
+      if (xyz.size() != 3 || matrix.size() != 9) {
+        throw std::runtime_error("navigation filtering requires calibrated sensor_in_base extrinsics");
+      }
+      Eigen::Matrix3d r;
+      for (size_t i = 0; i < 9; ++i) r(i / 3, i % 3) = matrix[i];
+      if (!r.allFinite() || !(r.transpose() * r).isApprox(Eigen::Matrix3d::Identity(), 1e-5) ||
+          std::abs(r.determinant() - 1.0) > 1e-5 ||
+          !std::all_of(xyz.begin(), xyz.end(), [](double v) { return std::isfinite(v); })) {
+        throw std::runtime_error("invalid calibrated sensor_in_base extrinsics");
+      }
+      const tf2::Matrix3x3 rotation(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4],
+                                  matrix[5], matrix[6], matrix[7], matrix[8]);
+      filter_.sensor_to_base = tf2::Transform(rotation, tf2::Vector3(xyz[0], xyz[1], xyz[2]));
+      filter_.sensor_to_footprint = filter_.sensor_to_base;
+      max_cloud_age_ = declare_parameter("max_navigation_cloud_age", 0.4);
+      if (!std::isfinite(max_cloud_age_) || max_cloud_age_ <= 0) {
+        throw std::runtime_error("max_navigation_cloud_age must be positive");
+      }
       nav_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
           "/livox/obstacle_points", rclcpp::SensorDataQoS());
       marking_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
           "/livox/obstacle_marking_points", rclcpp::SensorDataQoS());
     }
+    auto input_qos = rclcpp::SensorDataQoS();
+    if (navigation_filter_) input_qos.keep_last(1);
     sub_ = create_subscription<livox_ros_driver2::msg::CustomMsg>(
-        "/livox/lidar", rclcpp::SensorDataQoS(),
+        "/livox/lidar", input_qos,
         [this](livox_ros_driver2::msg::CustomMsg::ConstSharedPtr msg) { convert(*msg); });
   }
 
@@ -206,28 +227,10 @@ class LivoxCloudConverter final : public rclcpp::Node {
       if (input.header.stamp.sec == 0 && input.header.stamp.nanosec == 0) {
         throw std::runtime_error("point cloud has no measurement timestamp");
       }
-      const auto tf = buffer_->lookupTransform("base_footprint", "livox_frame",
-          rclcpp::Time(input.header.stamp), rclcpp::Duration::from_seconds(0.15));
-      const auto& q = tf.transform.rotation;
-      const auto& t = tf.transform.translation;
-      tf2::Quaternion rotation(q.x, q.y, q.z, q.w);
-      if (!std::isfinite(rotation.length2()) || rotation.length2() < 1e-12 ||
-          !std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z)) {
-        throw std::runtime_error("invalid sensor-time robot transform");
+      const double age = (now() - rclcpp::Time(input.header.stamp)).seconds();
+      if (age < -0.2 || age > max_cloud_age_) {
+        throw std::runtime_error("stale navigation scan: " + std::to_string(age) + " seconds");
       }
-      rotation.normalize();
-      filter_.sensor_to_footprint = tf2::Transform(rotation, tf2::Vector3(t.x, t.y, t.z));
-      const auto ground_tf = buffer_->lookupTransform("base_link", "livox_frame",
-          rclcpp::Time(input.header.stamp), rclcpp::Duration::from_seconds(0.15));
-      const auto& base_q = ground_tf.transform.rotation;
-      const auto& base_t = ground_tf.transform.translation;
-      tf2::Quaternion base_rotation(base_q.x, base_q.y, base_q.z, base_q.w);
-      if (!std::isfinite(base_rotation.length2()) || base_rotation.length2() < 1e-12 ||
-          !std::isfinite(base_t.x) || !std::isfinite(base_t.y) || !std::isfinite(base_t.z)) {
-        throw std::runtime_error("invalid sensor-time base_link transform");
-      }
-      base_rotation.normalize();
-      filter_.sensor_to_base = tf2::Transform(base_rotation, tf2::Vector3(base_t.x, base_t.y, base_t.z));
       size_t support = 0;
       std::string failure;
       if (!fit_ground(*raw, filter_, support, &failure)) {
@@ -242,18 +245,16 @@ class LivoxCloudConverter final : public rclcpp::Node {
       marking_pub_->publish(std::move(marking));
       nav_pub_->publish(std::move(clearing));
     } catch (const std::exception& e) {
-      // Missing measurement-time TF stops filtered updates; the command bridge's
-      // filtered-cloud watchdog then stops motion. Never use stale/latest TF.
+      // Ground failure or obsolete scans must not refresh the motion watchdog.
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
-          "Navigation cloud paused: sensor-time TF or ground unavailable: %s", e.what());
+          "Navigation cloud paused: invalid scan or ground unavailable: %s", e.what());
     }
   }
 
   double min_range_, max_range_;
   bool navigation_filter_;
+  double max_cloud_age_ = 0.4;
   NavigationFilter filter_;
-  std::unique_ptr<tf2_ros::Buffer> buffer_;
-  std::unique_ptr<tf2_ros::TransformListener> listener_;
   rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr nav_pub_;

@@ -22,10 +22,10 @@ case "$G1_START_MODE" in
   config)
     exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/generate_config.py" "$@" ;;
   save)
-    source "$G1_START_ROOT/scripts/env.sh"
+    source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/export_map.py" "$@" ;;
   mapping|navigation)
-    source "$G1_START_ROOT/scripts/env.sh"
+    source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/launch/$G1_START_MODE.launch.py" "$@" ;;
   camera)
     source /opt/ros/humble/setup.bash

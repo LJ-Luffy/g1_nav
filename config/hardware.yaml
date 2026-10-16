@@ -10,11 +10,18 @@ host_ip: 192.168.123.222
 # G1 原装 Livox MID-360 的 IPv4 地址：Livox 驱动使用它定位要连接的雷达
 lidar_ip: 192.168.123.120
 
-# Cyclone DDS 的安装根目录
+# 宇树 SDK 所需的原生 Cyclone DDS 安装根目录；与下方 ROS 2 DDS 选择独立。
 cyclonedds_prefix: ~/cyclonedds/install
 
 # ROS 2 Domain ID，取值范围 0~232
 ros_domain_id: 42
+
+# ROS 2 DDS 类型，只在这里选择：fastdds 或 cyclonedds。
+# navigation：建图、导航、RViz 和本机图像发布；camera：PC2 相机和电脑网络接收。
+# 修改后重新生成配置并重启对应进程；相机使用 camera restart 同步到 PC2。
+dds:
+  navigation: fastdds
+  camera: cyclonedds
 
 # 地图集名称：建图数据库、二维地图和点云保存到 maps/<map_name>/
 map_name: room_01
@@ -33,7 +40,6 @@ imu_position_in_base: [0.009560, -0.023260, 1.308934]
 lidar_in_imu_translation: [-0.011, -0.02329, 0.04412]
 
 # LiDAR 坐标轴到内置 IMU 坐标轴的 3x3 旋转矩阵，按行展平为 9 个数，必须为正交且行列式为 1
-# 当前单位矩阵表示两者坐标轴同向
 lidar_in_imu_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
 # 仅在实测出 LiDAR 与 IMU 存在稳定固定偏差时设置；FAST-LIO 修正 IMU 时间，不把消息改写为 now()。
@@ -80,13 +86,19 @@ lateral_acceleration: 0.4
 angular_acceleration: 0.5
 
 # /cmd_vel 指令允许的最大未更新时间，单位：秒
-command_timeout: 1.00
+command_timeout: 0.35
 
 # /odom 和导航障碍点云 /livox/obstacle_points 各自允许的最大未更新时间，单位：秒
-sensor_timeout: 1.00
+sensor_timeout: 0.40
 
 # /localization_pose 允许的最大未更新时间，单位：秒；应短于 GICP transform_hold_time。
 localization_timeout: 2.50
+
+# 最终速度出口独立检查障碍点的刹停轨迹，位于速度平滑器之后。
+collision_guard:
+  padding: 0.06         # 站立轮廓之外的几何余量，单位 m
+  reaction_time: 0.20   # 指令执行和停车反应预算；另计点云测量年龄，单位 s
+  release_time: 0.20    # 障碍消失后短暂确认，避免速度反复启停，单位 s
 
 # 到达判定相对地图中的目标位姿；定位误差仍需实测核对。
 navigation:

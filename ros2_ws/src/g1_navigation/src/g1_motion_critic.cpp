@@ -20,12 +20,14 @@ class G1MotionCritic final : public CriticFunction {
     get(lateral_weight_, "lateral_cost_weight", 0.0f, ParameterType::Static);
     get(lateral_fade_distance_, "lateral_fade_distance", 0.8f, ParameterType::Static);
     get(turning_speed_, "heading_rotation_speed", 0.0f, ParameterType::Static);
+    get(obstacle_relax_distance_, "obstacle_relax_distance", 0.8f, ParameterType::Static);
     if (!std::isfinite(weight_) || weight_ < 0 ||
         !std::isfinite(minimum_speed_) || minimum_speed_ < 0 ||
         !std::isfinite(near_goal_distance_) || near_goal_distance_ <= 0 ||
         !std::isfinite(lateral_weight_) || lateral_weight_ < 0 ||
         !std::isfinite(lateral_fade_distance_) || lateral_fade_distance_ <= near_goal_distance_ ||
-        !std::isfinite(turning_speed_) || turning_speed_ < 0) {
+        !std::isfinite(turning_speed_) || turning_speed_ < 0 ||
+        !std::isfinite(obstacle_relax_distance_) || obstacle_relax_distance_ <= 0) {
       throw std::runtime_error("invalid G1 motion critic parameters");
     }
     RCLCPP_INFO(logger_, "G1MotionCritic: candidate speed %.3f m/s, disabled within %.2f m of goal",
@@ -42,6 +44,28 @@ class G1MotionCritic final : public CriticFunction {
     const size_t steps = data.state.vx.shape()[1];
     if (steps < 2) return;
     const auto& pose = data.state.pose.pose;
+    // Natural-walking preferences are soft objectives. Near a real obstacle,
+    // permit a slow lateral escape instead of rewarding forward speed/turning
+    // so strongly that the optimizer alternates between incompatible choices.
+    float clearance = obstacle_relax_distance_;
+    const float radius = costmap_ros_->getLayeredCostmap()->getCircumscribedRadius();
+    const double resolution = costmap_->getResolution();
+    const int range = static_cast<int>(std::ceil((clearance + radius) / resolution));
+    unsigned int cx, cy;
+    if (costmap_->worldToMap(pose.position.x, pose.position.y, cx, cy)) {
+      for (int x = std::max(0, static_cast<int>(cx) - range);
+           x <= std::min(static_cast<int>(costmap_->getSizeInCellsX()) - 1, static_cast<int>(cx) + range); ++x) {
+        for (int y = std::max(0, static_cast<int>(cy) - range);
+             y <= std::min(static_cast<int>(costmap_->getSizeInCellsY()) - 1, static_cast<int>(cy) + range); ++y) {
+          if (costmap_->getCost(x, y) < nav2_costmap_2d::LETHAL_OBSTACLE) continue;
+          double wx, wy;
+          costmap_->mapToWorld(x, y, wx, wy);
+          clearance = std::min(clearance, static_cast<float>(std::hypot(wx - pose.position.x,
+                                                                     wy - pose.position.y) - radius));
+        }
+      }
+    }
+    const float natural_scale = std::clamp(clearance / obstacle_relax_distance_, 0.15f, 1.0f);
     const float goal_distance = std::hypot(data.path.x(data.path.x.size() - 1) - pose.position.x,
                                            data.path.y(data.path.y.size() - 1) - pose.position.y);
     const float lateral_scale = std::clamp((goal_distance - near_goal_distance_) /
@@ -94,7 +118,8 @@ class G1MotionCritic final : public CriticFunction {
         }
         lateral += std::abs(data.state.vy(row, step)) * dt;
       }
-      data.costs(row) += weight_ * penalty / total_weight + lateral_weight_ * lateral_scale * lateral;
+      data.costs(row) += natural_scale * (weight_ * penalty / total_weight +
+                                         lateral_weight_ * lateral_scale * lateral);
     }
   }
 
@@ -102,6 +127,7 @@ class G1MotionCritic final : public CriticFunction {
   float weight_ = 10.0f, minimum_speed_ = 0.12f;
   float near_goal_distance_ = 0.5f;
   float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f, turning_speed_ = 0.0f;
+  float obstacle_relax_distance_ = 0.8f;
 };
 }  // namespace mppi::critics
 

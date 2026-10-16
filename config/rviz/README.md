@@ -9,7 +9,7 @@
 
 建图左侧为 Displays，右侧地图约占四分之三。导航左上为 Displays、左下为放大的 Front camera，右侧地图约占 60%；在默认窗口中相机画面约为 540×300 像素。Selection、Tool Properties、Views、Time 默认隐藏，可从 **Panels** 菜单重新打开。拖动分隔线可调整比例，按 **Ctrl+S** 保存布局。
 
-导航自动启动 PC2 相机，Image 接收 `/camera/color/image_raw`，使用 Best Effort、Volatile 和深度 1，减少显示积压。话题和电脑端 CycloneDDS 设置来自 [camera.yaml](../camera.yaml)。这里显示原始彩色画面，不叠加地图或路径；未收到帧时显示 No Image。
+导航自动启动 PC2 相机，独立接收进程订阅 [camera.yaml](../camera.yaml) 指定的话题，将最新原始帧转发到本机 `/g1_camera/image_raw`。DDS 类型在 [hardware.yaml](../hardware.yaml) 统一选择：接收端跟随 `dds.camera`，本机发布端和 RViz 跟随 `dds.navigation`；默认分别为 CycloneDDS、FastDDS。导航 launch 自动重映射 Image。Image 保持 Best Effort、Volatile 和深度 1。这里显示原始彩色画面，不叠加地图或路径；未收到帧时显示 No Image。停帧状态通过 `/g1_camera/status` 和接收进程日志报告。
 
 已经打开的 RViz 可以通过 **File → Open Config** 重新加载对应 `.rviz` 文件；修改文件不会自动改变当前窗口布局。
 

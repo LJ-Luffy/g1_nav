@@ -2,11 +2,17 @@
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="1" name="NavigationWithOneRecovery">
       <PipelineSequence name="PlanAndFollow">
-        <RateController hz="1.0">
+        <RateController hz="2.0">
           <ReactiveSequence>
             <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.5"
                                global_frame="map" robot_base_frame="base_footprint"/>
-            <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+            <Fallback name="KeepValidRoute">
+              <ReactiveSequence>
+                <Inverter><GlobalUpdatedGoal/></Inverter>
+                <IsPathValid path="{path}" server_timeout="100"/>
+              </ReactiveSequence>
+              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
+            </Fallback>
           </ReactiveSequence>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>

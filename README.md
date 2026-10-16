@@ -74,7 +74,8 @@ cd ..
 | `network_interface` | 电脑连接机器人的有线网卡名称 |
 | `host_ip` / `lidar_ip` | 电脑有线 IP / 雷达 IP |
 | `map_name` | 地图名称，默认 `room_01` |
-| `cyclonedds_prefix` | Cyclone DDS 安装目录，默认 `~/cyclonedds/install` |
+| `dds.navigation` / `dds.camera` | 导航与相机的 ROS 2 DDS 类型，可选 `fastdds`、`cyclonedds` |
+| `cyclonedds_prefix` | 宇树 SDK 原生 Cyclone DDS 安装目录，默认 `~/cyclonedds/install` |
 | `hardware_verified` | 核对网络、雷达安装外参和机器人尺寸后设为 `true` |
 
 电脑网卡需先在系统网络设置中配置到机器人网段，例如 `192.168.123.222/24`；修改 YAML 不会修改系统网卡。机器人网段应通过有线网卡直连，不走代理。
@@ -125,6 +126,8 @@ bash scripts/start.sh navigation
 
 导航会自动启动 PC2 相机，在 RViz 左下显示画面，右侧为地图。首次使用先完成 [相机配置](#5-相机)。不需要自动启动相机时加 `camera:=false`；相机启动失败不影响导航。
 
+最终速度出口会检查实时障碍、刹停距离和数据时间；控制器停止或输入过时会输出零速度。相关参数见 [配置说明](config/README.md)。
+
 RViz 中用 **2D Pose Estimate** 设置机器人实际位置，并拖动箭头指定朝向。重启后机器人不在原建图起点附近时，需要重新设置初始位姿；定位尚未确认时，地图中的机器人模型可能不显示。确认模型位置和朝向正确后，再用 **2D Goal Pose** 设置目标点。
 
 需要实机移动时，先结束上面的导航进程，让机器人处于可用行走状态，再启动：
@@ -158,6 +161,8 @@ bash scripts/start.sh camera stop     # 停止采集
 ```
 
 关闭导航或终端后相机继续采集，需要停止时执行 `camera stop`。PC2 关机后停止，下次运行导航时重新启动。
+
+相机由独立进程接收，导航 RViz 通过本机话题显示最新帧。修改采集或传输参数后，执行 `bash scripts/start.sh camera restart` 同步到 PC2 并应用。
 
 更多命令与独立显示方法见 [操作入口](scripts/README.md)，相机参数见 [配置说明](config/README.md#相机配置)，传输和服务原理见 [设计原理](设计原理.md#相机)。
 

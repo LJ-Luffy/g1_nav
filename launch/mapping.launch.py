@@ -8,7 +8,7 @@ from launch.substitutions import LaunchConfiguration
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts' / 'internal'))
-from launch_common import ready_config, frontend, mapping_backend, robot_visualization, rviz
+from launch_common import ready_config, frontend, mapping_backend, robot_visualization, rviz, dds_launch_actions
 
 
 def launch_boolean(context, name):
@@ -26,7 +26,7 @@ def setup(context):
         profile = LaunchConfiguration('robot_profile').perform(context)
         actions.extend(robot_visualization(ROOT, config, profile, feedback))
     actions.append(rviz(ROOT, False, IfCondition(LaunchConfiguration('rviz'))))
-    return actions
+    return dds_launch_actions(config) + actions
 
 
 def generate_launch_description():

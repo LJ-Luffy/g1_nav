@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Control the on-demand PC2 camera service from the navigation computer."""
 import argparse
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -13,13 +14,32 @@ import uuid
 
 import yaml
 
+from common import dds_settings, dds_rmw, dds_environment, require_dds
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE = 'g1-camera.service'
 MARKER = '# Managed by g1_nav camera setup.'
+DISPLAY_TOPIC = '/g1_camera/image_raw'
 
 
-def load_config(path):
+def camera_dds_uri(config, *, remote=False):
+    if not remote and config.get('cyclonedds_uri'):
+        return config['cyclonedds_uri']
+    # Keep UDP datagrams below the Ethernet MTU. Megabyte raw images are split
+    # by DDS rather than occupying the kernel's shared IP reassembly queues.
+    address = config['pc2'].split('@', 1)[1] if remote else config.get('receiver_address', 'auto')
+    try:
+        address = str(ipaddress.IPv4Address(address))
+    except ipaddress.AddressValueError:
+        address = 'auto'
+    interface = '' if address == 'auto' else '<NetworkInterfaceAddress>' + address + '</NetworkInterfaceAddress>'
+    return ('<CycloneDDS><Domain id="any"><General>' + interface +
+            '<MaxMessageSize>1400B</MaxMessageSize><FragmentSize>1280B</FragmentSize>'
+            '</General></Domain></CycloneDDS>')
+
+
+def load_config(path, hardware_path=None):
     config = yaml.safe_load(path.read_text())
     if not isinstance(config, dict):
         raise ValueError('相机配置必须是 YAML 字典')
@@ -50,6 +70,23 @@ def load_config(path):
     config['initial_reset'] = config.get('initial_reset', False)
     if not isinstance(config['initial_reset'], bool):
         raise ValueError('initial_reset 应为 true 或 false')
+    config['enable_depth'] = config.get('enable_depth', False)
+    if not isinstance(config['enable_depth'], bool):
+        raise ValueError('enable_depth 应为 true 或 false')
+    address = config.get('receiver_address', 'auto')
+    if address != 'auto':
+        try:
+            parsed = ipaddress.IPv4Address(address)
+        except ipaddress.AddressValueError as error:
+            raise ValueError('receiver_address 应为本机有线 IPv4 地址或 auto') from error
+        if parsed.is_unspecified or parsed.is_multicast:
+            raise ValueError('receiver_address 不可使用未指定地址或多播地址')
+    for key, default, upper in [('display_max_fps', 30.0, 60.0), ('display_timeout', 0.4, 5.0)]:
+        value = config.get(key, default)
+        if not isinstance(value, (int, float)) or not 0 < value <= upper:
+            raise ValueError(f'{key} 应为大于 0 且不超过 {upper} 的数值')
+        config[key] = float(value)
+    config['dds'] = dds_settings(path=hardware_path)
     return config
 
 
@@ -75,7 +112,7 @@ def ssh(config, command, interactive=False, capture=False, check=True):
 
 def service_state(config):
     command = ('/usr/bin/systemctl show ' + SERVICE +
-               ' --property=LoadState,ActiveState,SubState,UnitFileState,Result --no-pager')
+               ' --property=LoadState,ActiveState,SubState,UnitFileState,Result,MainPID,NRestarts,ExecMainStartTimestamp --no-pager')
     result = ssh(config, command, capture=True)
     state = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
     if state.get('LoadState') != 'loaded':
@@ -89,13 +126,20 @@ def service_files(config):
     launcher = workspace + '/g1_camera_service.sh'
     params_path = workspace + '/g1_camera_params.yaml'
     params = MARKER + '\n' + yaml.safe_dump({'/camera/camera': {'ros__parameters': {
-        'rgb_camera.profile': config['color_profile'], 'color_qos': config['color_qos']}}},
+        'rgb_camera.profile': config['color_profile'], 'color_qos': config['color_qos'],
+        'enable_depth': config['enable_depth'], 'enable_sync': False}}},
         sort_keys=False)
     # This installed Foxy wrapper evaluates config_file as a Python expression.
     # Keep literal quotes around the path inside the launch argument.
     config_argument = shlex.quote('config_file:=' + repr(params_path))
     profile_argument = shlex.quote('rgb_camera.profile:=' + config['color_profile'])
     reset_argument = 'initial_reset:=' + str(config['initial_reset']).lower()
+    depth_argument = 'enable_depth:=' + str(config['enable_depth']).lower()
+    camera_dds = config['dds']['camera']
+    rmw = dds_rmw(camera_dds)
+    # Clear inherited profiles; a Cyclone XML must never leak into FastDDS (or vice versa).
+    profile_environment = ('export CYCLONEDDS_URI=' + shlex.quote(camera_dds_uri(config, remote=True))
+                           if camera_dds == 'cyclonedds' else '')
     start = f'''#!/usr/bin/env bash
 {MARKER}
 set -e
@@ -103,16 +147,25 @@ source /opt/ros/foxy/setup.bash
 source {shlex.quote(workspace + '/install/setup.bash')}
 export ROS_DOMAIN_ID={config['ros_domain_id']}
 export ROS_LOCALHOST_ONLY=0
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-unset CYCLONEDDS_URI
+export RMW_IMPLEMENTATION={rmw}
+unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
+{profile_environment}
+ros2 pkg prefix {rmw} >/dev/null || {{ echo 'PC2 缺少所选 DDS 组件：{rmw}' >&2; exit 1; }}
 export LD_LIBRARY_PATH=/opt/ros/noetic/lib/aarch64-linux-gnu${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
-exec ros2 launch realsense2_camera rs_launch.py {config_argument} {profile_argument} {reset_argument}
+exec ros2 launch realsense2_camera rs_launch.py {config_argument} {profile_argument} {reset_argument} {depth_argument}
 '''
     return {params_path: (params, 0o644), launcher: (start, 0o755)}
 
 
 def sync_camera_configuration(config):
     """Update only the marked, user-owned camera files; do not restart a stream."""
+    # Check before writing files or restarting the existing service.
+    rmw = dds_rmw(config['dds']['camera'])
+    check = ('source /opt/ros/foxy/setup.bash && '
+             'source ' + shlex.quote(config['workspace'] + '/install/setup.bash') + ' && '
+             f'ros2 pkg prefix {rmw} >/dev/null || '
+             f'{{ echo "PC2 缺少所选 DDS 组件：{rmw}，请先安装后重试" >&2; exit 1; }}')
+    ssh(config, 'bash -c ' + shlex.quote(check), capture=True)
     files = service_files(config)
     launcher = config['workspace'] + '/g1_camera_service.sh'
     remote = f'''import os, pathlib, tempfile
@@ -153,6 +206,7 @@ def installer(config):
     files = service_files(config)
     start, _ = files[launcher]
     params, _ = files[params_path]
+    rmw = dds_rmw(config['dds']['camera'])
     unit = f'''{MARKER}
 [Unit]
 Description=G1 D435i ROS 2 camera (on demand)
@@ -194,10 +248,10 @@ source /opt/ros/foxy/setup.bash
 source {shlex.quote(workspace + '/install/setup.bash')}
 export ROS_DOMAIN_ID={config['ros_domain_id']}
 export ROS_LOCALHOST_ONLY=0
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-unset CYCLONEDDS_URI
+export RMW_IMPLEMENTATION={rmw}
+unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
 ros2 pkg prefix realsense2_camera >/dev/null
-ros2 pkg prefix rmw_cyclonedds_cpp >/dev/null
+ros2 pkg prefix {rmw} >/dev/null || {{ echo 'PC2 缺少所选 DDS 组件：{rmw}' >&2; exit 1; }}
 test -x /usr/bin/systemctl
 test -x /usr/bin/journalctl
 for camera_file in {shlex.quote(launcher)} {shlex.quote(params_path)} /etc/systemd/system/{SERVICE} /etc/sudoers.d/g1-camera; do
@@ -251,14 +305,12 @@ def setup(config):
 
 
 def wait_for_image(config):
-    os.environ['ROS_DOMAIN_ID'] = str(config['ros_domain_id'])
-    os.environ['ROS_LOCALHOST_ONLY'] = '0'
-    os.environ['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
-    uri = config.get('cyclonedds_uri')
-    if uri:
-        os.environ['CYCLONEDDS_URI'] = uri
-    else:
-        os.environ.pop('CYCLONEDDS_URI', None)
+    choice = config['dds']['camera']
+    require_dds(choice)
+    environment = dds_environment(choice, domain=config['ros_domain_id'], local_only=False,
+                                  cyclone_uri=camera_dds_uri(config) if choice == 'cyclonedds' else None)
+    os.environ.clear()
+    os.environ.update(environment)
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image
@@ -311,10 +363,15 @@ def main():
     parser = argparse.ArgumentParser(description='PC2 相机按需启停（不打开新终端）')
     parser.add_argument('action', choices=['setup', 'start', 'stop', 'restart', 'status', 'logs'])
     parser.add_argument('--config', type=Path, default=ROOT / 'config' / 'camera.yaml')
+    parser.add_argument('--hardware-config', type=Path, default=ROOT / 'config/hardware.yaml',
+                        help='统一 DDS 选择位置；独立相机使用时也读取此文件')
     parser.add_argument('--no-wait', action='store_true',
                         help='启动后立即返回，由 RViz 接收图像；供导航并行启动使用')
     args = parser.parse_args()
-    config = load_config(args.config)
+    config = load_config(args.config, args.hardware_config)
+    if args.action in ('setup', 'start', 'restart'):
+        require_dds(config['dds']['camera'])
+        print(f"相机传输 DDS：{config['dds']['camera']}（PC2 与电脑接收端共用）", flush=True)
     if args.action == 'setup':
         setup(config)
         return

@@ -7,9 +7,10 @@ from pathlib import Path
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
-from launch.actions import ExecuteProcess
+from launch.actions import ExecuteProcess, LogInfo, SetEnvironmentVariable, UnsetEnvironmentVariable
 from launch_ros.actions import Node
-from common import config_digest, validate_config
+from common import (config_digest, validate_config, sensor_in_base, dds_settings,
+                    dds_rmw, require_dds, DDS_PROFILE_VARIABLES)
 from unitree_joint_state_bridge import load_profile
 
 
@@ -17,6 +18,7 @@ def ready_config(root):
     config_path = root / 'config' / 'hardware.yaml'
     config = yaml.safe_load(config_path.read_text())
     validate_config(config, require_verified=True)
+    require_dds(dds_settings(config)['navigation'])
     state = json.loads((root / 'config' / 'generated' / 'generated_state.json').read_text())
     if state['project_root'] != str(root) or state['hardware_sha256'] != config_digest(config_path):
         raise RuntimeError('配置文件尚未生成或已修改，请运行 bash scripts/start.sh config')
@@ -29,6 +31,14 @@ def ready_config(root):
     if config['host_ip'] not in addresses:
         raise RuntimeError('host_ip 尚未分配给该网卡。编辑配置文件不会修改电脑网卡 IP，请先完成网络配置')
     return config
+
+
+def dds_launch_actions(config):
+    choices = dds_settings(config)
+    return [*[UnsetEnvironmentVariable(key) for key in DDS_PROFILE_VARIABLES],
+            SetEnvironmentVariable('RMW_IMPLEMENTATION', dds_rmw(choices['navigation'])),
+            SetEnvironmentVariable('ROS_DOMAIN_ID', str(config['ros_domain_id'])),
+            LogInfo(msg=f'DDS：建图/导航={choices["navigation"]}，相机传输={choices["camera"]}')]
 
 
 def sdk_environment(config):
@@ -81,6 +91,7 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
 def frontend(root, config, navigation=False):
     folder = root / 'config'
     generated = folder / 'generated'
+    sensor_rotation, sensor_translation = sensor_in_base(config)
     return [
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
              name='livox_lidar_publisher', output='screen', parameters=[{
@@ -98,6 +109,9 @@ def frontend(root, config, navigation=False):
                  'navigation_filter': navigation,
                  'obstacle_min_height': config['obstacle_min_height'],
                  'obstacle_max_height': config['obstacle_max_height'],
+                 'sensor_in_base_translation': sensor_translation.tolist(),
+                 'sensor_in_base_rotation': sensor_rotation.reshape(-1).tolist(),
+                 'max_navigation_cloud_age': float(config['sensor_timeout']),
                  'self_filter_footprint': [float(value) for point in config['footprint'] for value in point]}])]
 
 

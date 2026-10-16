@@ -134,12 +134,14 @@ def generate(root, nav_template, source_root=None):
     bt['plugin_lib_names'] = [
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_remove_passed_goals_action_bt_node',
+        'nav2_is_path_valid_condition_bt_node', 'nav2_globally_updated_goal_condition_bt_node',
         'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node']
 
     # MPPI 使用 G1 的全向 vx/vy/wz 速度接口；批大小从低负载起步。
     controller = nav['controller_server']['ros__parameters']
-    controller.update(controller_frequency=10.0, odom_topic='/odom', min_y_velocity_threshold=0.001)
+    controller.update(controller_frequency=10.0, odom_topic='/odom', min_y_velocity_threshold=0.001,
+                      failure_tolerance=0.6)
     navigation = hardware.get('navigation', {})
     # 卡住后及时恢复；原地转向也算进展，避免目标朝向调整被误判为停滞。
     controller['progress_checker'] = {
@@ -161,7 +163,7 @@ def generate(root, nav_template, source_root=None):
     controller['FollowPath'] = {
         'plugin': ('g1_navigation::G1HeadingController' if natural
                    else 'nav2_mppi_controller::MPPIController'),
-        'time_steps': 30, 'model_dt': 0.10, 'batch_size': 400,
+        'time_steps': 35, 'model_dt': 0.10, 'batch_size': 600,
         'vx_std': 0.16, 'vy_std': 0.12, 'wz_std': 0.20,
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
         'vy_max': max_y, 'wz_max': max_yaw,
@@ -218,6 +220,7 @@ def generate(root, nav_template, source_root=None):
         cost = nav[name][name]['ros__parameters']
         cost.update(robot_base_frame='base_footprint', footprint=json.dumps(hardware['footprint']),
                     footprint_padding=0.05, transform_tolerance=0.30)
+        cost['update_frequency'] = 10.0 if name == 'local_costmap' else 3.0
         cost.pop('robot_radius', None)
         cost.pop('voxel_layer', None)
         cost['inflation_layer'].update(inflation_radius=hardware['inflation_radius'],
@@ -238,7 +241,7 @@ def generate(root, nav_template, source_root=None):
                 'raytrace_min_range': 0.0,
                 'raytrace_max_range': min(10.0, hardware['scan_max_range']),
                 'observation_persistence': 0.0,
-                'expected_update_rate': 0.5},
+                'expected_update_rate': hardware['sensor_timeout']},
             # Ground returns prove free space but must not become obstacles.
             'clearing_points': {
                 'topic': '/livox/obstacle_points', 'data_type': 'PointCloud2',
@@ -247,7 +250,7 @@ def generate(root, nav_template, source_root=None):
                 'raytrace_min_range': 0.0,
                 'raytrace_max_range': min(10.0, hardware['scan_max_range']),
                 'observation_persistence': 0.0,
-                'expected_update_rate': 0.5}}
+                'expected_update_rate': hardware['sensor_timeout']}}
         if name == 'local_costmap':
             cost.update(global_frame='odom', width=8, height=8,
                         plugins=['obstacle_layer', 'inflation_layer'])
@@ -268,7 +271,7 @@ def generate(root, nav_template, source_root=None):
     nav['velocity_smoother']['ros__parameters'].update(
         max_velocity=[max_x, max_y, max_yaw], min_velocity=[-min(max_x, 0.25), -max_y, -max_yaw],
         max_accel=[acc_x, acc_y, acc_yaw], max_decel=[-acc_x, -acc_y, -acc_yaw],
-        feedback='OPEN_LOOP', odom_topic='/odom', velocity_timeout=0.5)
+        feedback='OPEN_LOOP', odom_topic='/odom', velocity_timeout=hardware['command_timeout'])
     nav['map_server']['ros__parameters']['yaml_filename'] = str(maps / 'map.yaml')
     write_yaml(generated_dir / 'nav2.yaml', nav)
 
