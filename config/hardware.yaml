@@ -23,6 +23,11 @@ dds:
   navigation: fastdds
   camera: cyclonedds
 
+# 独立导航评价进程；结果保存到项目 logs/evaluation/，图表在测试结束后生成。
+evaluation:
+  enabled: true
+  sample_rate: 5.0  # 轨迹/速度记录频率，单位 Hz，允许 1～10
+
 # 地图集名称：建图数据库、二维地图和点云保存到 maps/<map_name>/
 map_name: room_01
 

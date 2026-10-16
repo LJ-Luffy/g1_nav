@@ -3,6 +3,10 @@
 /ros2_ws/install/
 /ros2_ws/log/
 
+# 导航评价结果按测试时间生成；目录用途说明保留。
+/logs/evaluation/*
+!/logs/evaluation/README.md
+
 # 本机运行配置由 start.sh config 生成；保留目录说明
 /config/generated/*
 !/config/generated/README.md

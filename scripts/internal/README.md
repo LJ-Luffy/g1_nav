@@ -14,6 +14,7 @@
 | [camera_control.py](camera_control.py) | 配置及远程启停 PC2 相机服务，检查实际图像是否到达 |
 | [camera_relay.py](camera_relay.py) | 独立接收相机，通过有界共享内存向本机 RViz 转发最新原始帧 |
 | [motion_safety.py](motion_safety.py) | 障碍点云的运动补偿、轮廓刹停检查和近障降速；供速度桥调用 |
+| [navigation_metrics.py](navigation_metrics.py) | 只读记录导航结果与过程，异步保存 CSV，结束后生成离线图表报告 |
 
 ## 相机服务文件
 

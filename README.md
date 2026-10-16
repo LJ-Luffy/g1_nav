@@ -18,7 +18,7 @@ cd ~/g1_nav
 sudo apt update
 sudo apt install build-essential cmake git libssl-dev libapr1-dev \
   python3-dev python3-pip python3-setuptools python3-wheel \
-  python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-opencv \
+  python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-opencv python3-matplotlib \
   ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
   ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher \
   ros-humble-rmw-cyclonedds-cpp
@@ -138,6 +138,8 @@ bash scripts/start.sh navigation enable_motion:=true
 
 导航需要同一地图目录中的 `map.pcd`、`map.pgm`、`map.yaml`。算法与控制逻辑见 [设计原理](设计原理.md)，调参见 [配置说明](config/README.md)。
 
+导航默认独立记录测试数据。结束时按 **Ctrl+C**，等待报告生成；在项目 `logs/evaluation/本次测试目录/` 打开 `report.html`，查看目标结果、估计误差、轨迹、停顿和相机稳定性。关闭开关、CSV 和重新生成报告的方法见 [导航评价](logs/evaluation/README.md)。
+
 ## 5. 相机
 
 相机通过 USB 接在 PC2 上；PC2 的 `~/realsense_ws` 需已能正常采集图像。以下配置用于从自己的电脑远程启停相机。
@@ -174,4 +176,5 @@ bash scripts/start.sh camera stop     # 停止采集
 | [scripts/](scripts/README.md) | 统一入口和内部实现 |
 | [launch/](launch/README.md) | 建图、导航的节点启动组合 |
 | [maps/](maps/README.md) | 地图 |
+| [logs/](logs/README.md) | 本机导航评价数据和图表报告 |
 | [ros2_ws/](ros2_ws/README.md) | ROS 工作空间、算法源码和编译说明 |

@@ -65,6 +65,7 @@ class CommandBridge(Node):
         self.last_log_key = None
         self.last_sdk_log = -math.inf
         self.last_status = -math.inf
+        self.input_metrics = {}
         self.status_publisher = self.create_publisher(String, '/g1_cmd_status', 10)
         # 原始控制、平滑速度、里程计、两路过滤点云和定位共同组成停车条件。
         self.create_subscription(Twist, '/cmd_vel', self.on_command, 1)
@@ -101,6 +102,15 @@ class CommandBridge(Node):
     def mark(self, name):
         self.received[name] = time.monotonic()
         self.invalid_inputs.pop(name, None)
+        self.observe_input(name, self.received[name])
+
+    def observe_input(self, name, now):
+        """Only counters/timestamps; evaluation never subscribes to full point clouds."""
+        metric = self.input_metrics.setdefault(name, dict(count=0, last=now, max_gap=0.0))
+        if metric['count']:
+            metric['max_gap'] = max(metric['max_gap'], now-metric['last'])
+        metric['count'] += 1
+        metric['last'] = now
 
     def reject(self, name, reason):
         self.received[name] = -math.inf
@@ -150,6 +160,8 @@ class CommandBridge(Node):
     def on_controller_command(self, msg):
         self.controller_received = time.monotonic()
         values = msg.linear.x, msg.linear.y, msg.angular.z
+        if all(math.isfinite(value) for value in values):
+            self.observe_input('controller', self.controller_received)
         self.controller_zero = not all(math.isfinite(v) for v in values) or not any(values)
         if self.controller_zero:
             # A Nav2 stop/failure must bypass the smoother's deceleration tail.
@@ -199,6 +211,7 @@ class CommandBridge(Node):
             self.safety.add_cloud(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
                                   pointcloud_xyz(msg))
             self.marking_received = time.monotonic()
+            self.observe_input('marking', self.marking_received)
             self.marking_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
             self.invalid_inputs.pop('marking', None)
         except (ValueError, TypeError, BufferError) as error:
@@ -302,6 +315,10 @@ class CommandBridge(Node):
                           requested_without_motion_s=round(no_motion_s, 3),
                           low_motion_response=low_motion,
                           collision_guard_scale=guard_scale,
+                          input_metrics={name: dict(count=metric['count'],
+                              age_s=finite(now-metric['last']),
+                              max_gap_s=finite(max(metric['max_gap'], now-metric['last'])))
+                              for name, metric in self.input_metrics.items()},
                           last_valid_age_s={name: finite(now-stamp) for name, stamp in self.received.items()},
                           stamp_age_s={name: finite(ros_now-stamp) if stamp is not None else None
                                        for name, stamp in self.stamps.items()}, sdk_return_code=code)

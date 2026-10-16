@@ -136,6 +136,13 @@ def validate_config(c, require_verified=False):
     if not isinstance(c, dict) or not isinstance(c.get('hardware_verified'), bool):
         raise ValueError('hardware_verified 必须是 true 或 false')
     dds_settings(c)
+    evaluation = c.get('evaluation', {})
+    if not isinstance(evaluation, dict) or not isinstance(evaluation.get('enabled', True), bool):
+        raise ValueError('evaluation.enabled 必须是 true 或 false')
+    sample_rate = evaluation.get('sample_rate', 5.0)
+    if (isinstance(sample_rate, bool) or not isinstance(sample_rate, (int, float)) or
+            not math.isfinite(sample_rate) or not 1 <= sample_rate <= 10):
+        raise ValueError('evaluation.sample_rate 必须是 1～10 Hz 之间的数值')
     name = c['map_name']
     if not name or any(ch not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for ch in name):
         raise ValueError('map_name 只能包含字母、数字、下划线和减号')

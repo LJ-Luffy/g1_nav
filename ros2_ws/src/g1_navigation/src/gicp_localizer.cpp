@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 
 #include <Eigen/Geometry>
@@ -16,6 +17,7 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
@@ -118,6 +120,7 @@ class GicpLocalizer final : public rclcpp::Node {
     gicp_.setTransformationEpsilon(1e-4);
     gicp_.setEuclideanFitnessEpsilon(1e-4);
     pose_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("/localization_pose", 10);
+    quality_pub_ = create_publisher<std_msgs::msg::String>("/localization_status", rclcpp::QoS(1).best_effort());
     scan_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         "/cloud_registered_body", rclcpp::SensorDataQoS(),
         [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { on_scan(*msg); });
@@ -211,10 +214,22 @@ class GicpLocalizer final : public rclcpp::Node {
       const Matrix result = gicp_.getFinalTransformation();
       const Matrix correction = result * guess.inverse();
       const Eigen::AngleAxisf angle(correction.block<3, 3>(0, 0));
-      if (!std::isfinite(fitness) || fitness > max_fitness_ ||
+      const bool rejected = !std::isfinite(fitness) || fitness > max_fitness_ ||
           quality.inliers < 100 || quality.inlier_ratio < min_inlier_ratio_ ||
           correction.block<3, 1>(0, 3).norm() > max_correction_ ||
-          std::abs(angle.angle()) > max_rotation_) {
+          std::abs(angle.angle()) > max_rotation_;
+      // Small, observational diagnostics only. Keep the acceptance criteria unchanged.
+      if (quality_pub_->get_subscription_count() != 0) {
+        std::ostringstream text;
+        text << "{\"state\":\"" << (rejected ? "rejected" : "matched") << "\",\"fitness_m2\":";
+        if (std::isfinite(fitness)) text << fitness; else text << "null";
+        text << ",\"inlier_ratio\":" << quality.inlier_ratio
+             << ",\"source_stamp_s\":" << std::fixed << stamp.seconds() << "}";
+        std_msgs::msg::String status;
+        status.data = text.str();
+        quality_pub_->publish(status);
+      }
+      if (rejected) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
                              "GICP rejected: fitness %.3f, inliers %.1f%% (%zu/%zu), "
                              "all-points fitness %.3f, correction %.2f m / %.2f rad",
@@ -288,6 +303,7 @@ class GicpLocalizer final : public rclcpp::Node {
   tf2_ros::TransformListener listener_;
   tf2_ros::TransformBroadcaster broadcaster_;
   rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr quality_pub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_sub_;
   rclcpp::TimerBase::SharedPtr timer_;

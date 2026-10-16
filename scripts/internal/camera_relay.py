@@ -3,6 +3,7 @@
 import argparse
 from array import array
 import json
+import math
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -38,9 +39,11 @@ def receive(config, storage, metadata, length, sequence, lock, stop):
     last_stamp = None
     last_accepted = -float('inf')
     best_offset = float('inf')
+    max_gap, stall_count, last_stall = 0.0, 0, 0.0
 
     def on_image(message):
         nonlocal oversized_logged, last_stamp, last_accepted, best_offset
+        nonlocal max_gap, stall_count, last_stall
         received = time.monotonic()
         stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
         if stamp <= 0 or stamp == last_stamp:
@@ -58,12 +61,18 @@ def receive(config, storage, metadata, length, sequence, lock, stop):
                 node.get_logger().error('忽略无效或超过 8 MiB 的相机帧，请检查采集分辨率')
                 oversized_logged = True
             return
+        gap = received-last_accepted if math.isfinite(last_accepted) else 0.0
+        next_max = max(max_gap, gap)
+        next_count = stall_count + (1 if gap > config['display_timeout'] else 0)
+        next_stall = gap if gap > config['display_timeout'] else last_stall
         details = json.dumps(dict(width=message.width, height=message.height,
                                   step=message.step, encoding=message.encoding,
                                   is_bigendian=message.is_bigendian,
                                   frame_id=message.header.frame_id,
                                   sec=message.header.stamp.sec, nanosec=message.header.stamp.nanosec,
-                                  size=size, received=received), separators=(',', ':')).encode()
+                                  size=size, received=received, receive_max_gap_s=next_max,
+                                  receive_stall_count=next_count, receive_last_stall_s=next_stall),
+                             separators=(',', ':')).encode()
         if len(details) > len(metadata) or not lock.acquire(False):
             return  # Never let a slow local publisher block remote DDS reception.
         try:
@@ -72,6 +81,7 @@ def receive(config, storage, metadata, length, sequence, lock, stop):
             length.value = len(details)
             sequence.value += 1
             last_stamp, last_accepted = stamp, received
+            max_gap, stall_count, last_stall = next_max, next_count, next_stall
         finally:
             lock.release()
 
@@ -115,9 +125,13 @@ def publish(config, domain, storage, metadata, length, sequence, lock, stop):
     last_status = 0.0
     state = None
     started = time.monotonic()
+    displayed_frames = 0
+    last_counts = (0, 0, started)
+    receive_stats = {}
 
     def tick():
         nonlocal last_sequence, last_received, last_status, state
+        nonlocal displayed_frames, last_counts, receive_stats
         now = time.monotonic()
         message = None
         if sequence.value != last_sequence and lock.acquire(False):
@@ -126,6 +140,8 @@ def publish(config, domain, storage, metadata, length, sequence, lock, stop):
                     details = json.loads(bytes(metadata[:length.value]))
                     last_sequence = sequence.value
                     last_received = details['received']
+                    receive_stats = {key: details.get(key, 0) for key in
+                                     ('receive_max_gap_s', 'receive_stall_count', 'receive_last_stall_s')}
                     if 0 <= now - last_received <= config['display_timeout']:
                         message = Image()
                         for key in ('width', 'height', 'step', 'encoding', 'is_bigendian'):
@@ -139,6 +155,7 @@ def publish(config, domain, storage, metadata, length, sequence, lock, stop):
                 lock.release()
         if message is not None:
             publisher.publish(message)
+            displayed_frames += 1
         age = None if last_received is None else now - last_received
         current = 'waiting' if age is None else 'streaming' if age <= config['display_timeout'] else 'stale'
         if current != state:
@@ -148,10 +165,19 @@ def publish(config, domain, storage, metadata, length, sequence, lock, stop):
                 node.get_logger().warning('相机停帧；停止转发旧图像，导航通信保持独立。查看 camera logs 排查采集端')
             state = current
         if now - last_status >= 1.0:
+            elapsed = max(now-last_counts[2], 1e-6)
             status = String()
             status.data = json.dumps(dict(state=current, received_frames=last_sequence, age_s=age,
+                                          displayed_frames=displayed_frames,
+                                          receive_fps=(last_sequence-last_counts[0])/elapsed,
+                                          display_fps=(displayed_frames-last_counts[1])/elapsed,
+                                          receive_max_gap_s=max(receive_stats.get('receive_max_gap_s', 0), age or 0),
+                                          receive_stall_count=receive_stats.get('receive_stall_count', 0)
+                                              + (1 if current == 'stale' else 0),
+                                          receive_last_stall_s=receive_stats.get('receive_last_stall_s', 0),
                                           topic=DISPLAY_TOPIC, waiting_s=now - started if age is None else 0))
             status_publisher.publish(status)
+            last_counts = (last_sequence, displayed_frames, now)
             last_status = now
 
     node.create_timer(1 / config['display_max_fps'], tick)

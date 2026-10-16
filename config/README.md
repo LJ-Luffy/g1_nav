@@ -21,6 +21,7 @@ bash scripts/start.sh config
 |---|---|
 | `map_name` | 读写 `maps/<map_name>/` 中的地图 |
 | `dds.navigation` / `dds.camera` | 统一选择导航与相机使用的 ROS 2 DDS 类型 |
+| `evaluation.enabled` / `evaluation.sample_rate` | 导航评价开关 / 轨迹记录频率，默认开启、5 Hz |
 | `max_forward_speed`、`max_lateral_speed`、`max_yaw_speed` | 速度上限 |
 | `footprint` | 机器人平面轮廓；Nav2 另加 5 cm 余量 |
 | `inflation_radius`、`cost_scaling_factor` | 膨胀半径和代价衰减；当前为 0.40 m、10 |
@@ -76,6 +77,10 @@ dds:
 `navigation` 控制建图、导航、RViz 和本机图像发布；`camera` 控制 PC2 相机驱动与电脑上的相机网络接收。相机接收继续分进程运行。宇树 SDK 使用原生 CycloneDDS，其 `cyclonedds_prefix`、机器人域编号和网卡设置保持独立。
 
 修改后执行 `bash scripts/start.sh config`，重启建图或导航；修改 `camera` 时还需执行 `bash scripts/start.sh camera restart`，同步 PC2 启动配置。电脑需要所选的导航与相机 DDS 组件，PC2 需要所选的相机 DDS 组件；脚本会在启动前检查缺失项。独立相机命令也读取这里的选择，不要求启动导航。
+
+## 导航评价
+
+`evaluation.enabled: true` 自动启动独立记录进程；`sample_rate: 5.0` 控制轨迹和速度的保存频率，允许 1～10 Hz。数据保存在项目 `logs/evaluation/`。临时关闭可加 `navigation evaluation:=false`，不必修改配置。指标定义与报告使用见 [导航评价](../logs/evaluation/README.md)。
 
 ## 相机配置
 

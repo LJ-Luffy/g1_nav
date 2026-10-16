@@ -58,6 +58,15 @@ def setup(context):
             sdk_environment(config) if enabled else {})]
     if model_enabled:
         nav_nodes.extend(robot_visualization(ROOT, config, robot_profile, feedback_enabled))
+    evaluation_arg = LaunchConfiguration('evaluation').perform(context).lower()
+    evaluation_enabled = (config.get('evaluation', {}).get('enabled', True)
+                          if evaluation_arg == 'auto' else launch_boolean(context, 'evaluation'))
+    if evaluation_enabled:
+        nav_nodes.append(ExecuteProcess(
+            cmd=['/usr/bin/python3', str(ROOT / 'scripts/internal/navigation_metrics.py'),
+                 '--config', str(ROOT / 'config/hardware.yaml'),
+                 '--mode', 'hardware' if enabled else 'dry_run'],
+            output='screen', sigterm_timeout='20', sigkill_timeout='5'))
     # Keep RViz on the same local transport as navigation. Remote camera DDS
     # reassembly runs in a separate process, with a bounded latest-frame handoff.
     rviz_env = dds_environment(dds_settings(config)['navigation'], base=context.environment,
@@ -88,6 +97,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
         DeclareLaunchArgument('camera', default_value='true',
                              description='Start the independent PC2 camera service alongside RViz'),
+        DeclareLaunchArgument('evaluation', default_value='auto',
+                             description='Record navigation evaluation: auto follows hardware.yaml; true/false overrides'),
         DeclareLaunchArgument('enable_motion', default_value='false',
                              description='Connect to G1 velocity API; default false creates no G1 connection'),
         DeclareLaunchArgument('enable_robot_model', default_value='true',
