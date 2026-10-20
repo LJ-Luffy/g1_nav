@@ -1,0 +1,12 @@
+<library path="g1_obstacle_layer">
+  <class name="g1_navigation::ReliableSimulationObstacleLayer"
+         type="g1_navigation::ReliableSimulationObstacleLayer"
+         base_class_type="nav2_costmap_2d::Layer">
+    <description>Standard Nav2 obstacle layer with reliable cloud transport in simulation only.</description>
+  </class>
+  <class name="g1_navigation::ConfirmedObstacleLayer"
+         type="g1_navigation::ConfirmedObstacleLayer"
+         base_class_type="nav2_costmap_2d::Layer">
+    <description>Immediate obstacle marking with repeated, height-aware free-space confirmation.</description>
+  </class>
+</library>

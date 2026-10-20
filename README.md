@@ -1,32 +1,34 @@
 # G1 雷达建图与导航
 
-使用 G1 原装 MID360S 雷达建图，保存三维点云和二维地图，再通过 GICP 定位、Nav2 导航控制机器人移动。
+基于 MID360S、FAST-LIO、RTAB-Map、GICP 和 Nav2，实现宇树 G1 建图、定点导航及实时避障。支持 D435i 相机显示、导航评价，以及 Gazebo / MuJoCo 仿真。
 
-环境：**Ubuntu 22.04、ROS 2 Humble、Python 3**。统一使用 `/usr/bin/python3`。
+- **导航电脑**：Ubuntu 22.04、ROS 2 Humble，使用系统 `/usr/bin/python3`。
+- **机器人**：G1 29自由度，MID360S 雷达；实机运动通过宇树高层速度接口控制。
+- **相机可选**：D435i 通过 USB 接 PC2，PC2 使用 Ubuntu 20.04、ROS 2 Foxy。
+
+以下命令均在导航电脑执行，项目默认放在 `~/g1_nav`。已部署的电脑从第2节开始。
 
 ## 1. 首次部署
 
-已部署好的电脑可以直接从第 2 步开始。新电脑先安装 [ROS 2 Humble 桌面版](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)，然后把本项目放到 `~/g1_nav`。
-
-<details>
-<summary>展开首次部署命令</summary>
-
-安装依赖并拉取项目子模块：
+先按 [ROS 2 官方说明](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html) 安装 **Humble Desktop**，再获取项目和依赖：
 
 ```bash
+git clone --recurse-submodules https://github.com/LJ-Luffy/g1_nav.git ~/g1_nav
 cd ~/g1_nav
 sudo apt update
-sudo apt install build-essential cmake git libssl-dev libapr1-dev \
-  python3-dev python3-pip python3-setuptools python3-wheel \
-  python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-opencv python3-matplotlib \
+sudo apt install build-essential cmake git libssl-dev libapr1-dev libeigen3-dev libpcl-dev \
+  python3-dev python3-pip python3-setuptools python3-wheel python3-venv \
+  python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml \
+  python3-opencv python3-matplotlib nlohmann-json3-dev \
   ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
   ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher \
   ros-humble-rmw-cyclonedds-cpp
-git submodule update --init --recursive
 cp ros2_ws/src/livox_ros_driver2/package_ROS2.xml ros2_ws/src/livox_ros_driver2/package.xml
 ```
 
-安装 [Livox-SDK2](https://github.com/Livox-SDK/Livox-SDK2/tree/v1.3.1)。已安装时跳过这一段：
+如果项目已下载，进入项目后执行 `git submodule update --init --recursive` 补齐子模块。
+
+安装 [Livox-SDK2](https://github.com/Livox-SDK/Livox-SDK2/tree/v1.3.1)；已安装相同版本可跳过：
 
 ```bash
 git clone --branch v1.3.1 --depth 1 https://github.com/Livox-SDK/Livox-SDK2.git ~/Livox-SDK2
@@ -36,7 +38,7 @@ sudo cmake --install ~/Livox-SDK2/build
 sudo ldconfig
 ```
 
-安装宇树接口所需的 [Cyclone DDS 和 Python SDK](https://github.com/unitreerobotics/unitree_sdk2_python#installation)。已安装时跳过这一段：
+安装 [宇树 Python SDK](https://github.com/unitreerobotics/unitree_sdk2_python#installation) 所需的 Cyclone DDS；已配置好可跳过：
 
 ```bash
 git clone --branch 0.10.2 --depth 1 https://github.com/eclipse-cyclonedds/cyclonedds.git ~/cyclonedds
@@ -46,135 +48,160 @@ cmake --build ~/cyclonedds/build --parallel 2
 cmake --install ~/cyclonedds/build
 export CYCLONEDDS_HOME="$HOME/cyclonedds/install"
 export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cd ~/g1_nav
 /usr/bin/python3 -m pip install --user --no-binary=cyclonedds 'cyclonedds==0.10.2'
 /usr/bin/python3 -m pip install --user --no-deps --no-build-isolation -e ./unitree_sdk2_python
 ```
 
-编译 ROS 工作空间：
+需要 **Gazebo** 时，在编译前额外安装以下依赖；仅使用 MuJoCo 可跳过：
+
+```bash
+sudo apt install ros-humble-ros-gz-sim ros-humble-ros-gz-bridge libignition-gazebo6-dev
+```
+
+编译工作空间。单任务编译可降低内存占用：
 
 ```bash
 source /opt/ros/humble/setup.bash
 cd ~/g1_nav/ros2_ws
-MAKEFLAGS=-j1 colcon build --executor sequential --parallel-workers 1 --symlink-install \
+MAKEFLAGS=-j1 colcon --log-base "$HOME/.cache/g1_nav/colcon" build \
+  --executor sequential --parallel-workers 1 --symlink-install \
   --cmake-args -DROS_EDITION=ROS2 -DDISTRO_ROS=humble \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O1
-cd ..
+cd ~/g1_nav
 ```
 
-单任务编译适合这台 16 GiB 内存电脑。项目子模块中的 Livox 驱动版本为 `1.2.6`，支持 MID360S。
-
-</details>
+后续使用 `start.sh` 时会自动加载 ROS 和工作空间环境。
 
 ## 2. 配置机器人
 
-编辑 [config/hardware.yaml](config/hardware.yaml)：
+将电脑有线网卡配置到机器人网段，例如 `192.168.123.222/24`。编辑 [config/hardware.yaml](config/hardware.yaml)：
 
 | 参数 | 填写内容 |
 |---|---|
-| `network_interface` | 电脑连接机器人的有线网卡名称 |
+| `network_interface` | 连接机器人的有线网卡名称，可用 `ip -br address` 查看 |
 | `host_ip` / `lidar_ip` | 电脑有线 IP / 雷达 IP |
-| `map_name` | 地图名称，默认 `room_01` |
-| `dds.navigation` / `dds.camera` | 导航与相机的 ROS 2 DDS 类型，可选 `fastdds`、`cyclonedds` |
-| `cyclonedds_prefix` | 宇树 SDK 原生 Cyclone DDS 安装目录，默认 `~/cyclonedds/install` |
-| `hardware_verified` | 核对网络、雷达安装外参和机器人尺寸后设为 `true` |
+| `map_name` | 本次使用或保存的地图名称 |
+| `robot_length` / `robot_width` | 导航基础轮廓的总长、总宽，单位米 |
+| `hardware_verified` | 核对网络、安装外参和尺寸后设为 `true` |
 
-电脑网卡需先在系统网络设置中配置到机器人网段，例如 `192.168.123.222/24`；修改 YAML 不会修改系统网卡。机器人网段应通过有线网卡直连，不走代理。
+DDS 默认统一为 CycloneDDS。更换雷达安装位置时，还需核对 [内部外参](scripts/internal/common.py) 和 [机器人模型](config/robot_models.yaml)。配置值不会代替系统网卡设置。
 
-在项目根目录生成配置，每次修改 `hardware.yaml` 后重新执行：
+修改后生成运行配置，再启动或重启建图、导航：
 
 ```bash
 bash scripts/start.sh config
 ```
 
-配置写入 `config/generated/`。更多参数说明见 [config/README.md](config/README.md)。
+更多可调参数见 [配置说明](config/README.md)。
 
-## 3. 建图和保存
+## 3. 建图与保存
 
-终端一，启动建图并用遥控器带机器人覆盖环境：
+仓库中的地图仅适用于对应场地。新环境先建图；新地图使用不同的 `map_name`。
 
 ```bash
+# 终端一：启动建图，用遥控器带机器人覆盖环境
 bash scripts/start.sh mapping sigterm_timeout:=60
-```
 
-终端二，进入同一个项目目录，保持建图节点运行并保存地图：
-
-```bash
+# 终端二：进入 ~/g1_nav，保持建图运行并保存地图
 bash scripts/start.sh save
 ```
 
-导出成功后，在建图终端按一次 **Ctrl+C**，等待数据库保存完成再关闭终端。地图保存在 `maps/<map_name>/`：
+导出成功后，在建图终端按 **Ctrl+C**，等待数据库保存完成。文件位于 `maps/<map_name>/`：
 
 | 文件 | 用途 |
 |---|---|
-| `map.db` | 建图记录，可恢复建图或重新导出二维地图 |
-| `map.pcd` | 三维地图，用于导航定位 |
-| `map.pgm` + `map.yaml` | 二维地图，用于导航规划 |
+| `map.db` | 建图记录，支持继续建图和离线导出 |
+| `map.pcd` | 三维定位地图 |
+| `map.pgm` + `map.yaml` | 二维规划地图 |
 
-建图正常退出后，有同次导出的 `map.db` 和 `map.pcd` 时，可以重新导出二维图：
+建图正常退出后，可用 `bash scripts/start.sh save --offline` 重新导出二维图。保存方式见 [地图说明](maps/README.md)。
 
-```bash
-bash scripts/start.sh save --offline
-```
+## 4. 实机导航
 
-## 4. 导航
-
-先启动定位和规划，默认只显示拟发送速度：
+让机器人站稳并解开、移走吊带。先检查定位和规划，此命令**不发送实机运动指令**：
 
 ```bash
 bash scripts/start.sh navigation
 ```
 
-导航会自动启动 PC2 相机，在 RViz 左下显示画面，右侧为地图。首次使用先完成 [相机配置](#5-相机)。不需要自动启动相机时加 `camera:=false`；相机启动失败不影响导航。
-
-最终速度出口会检查实时障碍、刹停距离和数据时间；控制器停止或输入过时会输出零速度。相关参数见 [配置说明](config/README.md)。
-
-RViz 中用 **2D Pose Estimate** 设置机器人实际位置，并拖动箭头指定朝向。重启后机器人不在原建图起点附近时，需要重新设置初始位姿；定位尚未确认时，地图中的机器人模型可能不显示。确认模型位置和朝向正确后，再用 **2D Goal Pose** 设置目标点。
-
-需要实机移动时，先结束上面的导航进程，让机器人处于可用行走状态，再启动：
+1. 核对 RViz 中机器人位置和朝向。若位置不正确或模型未显示，用 **2D Pose Estimate** 设置实际初始位姿，等待定位匹配。
+2. 用 **2D Goal Pose** 拖出目标位置和最终朝向。
+3. 确认定位与规划正常后，退出当前导航，再启用实机运动：
 
 ```bash
 bash scripts/start.sh navigation enable_motion:=true
 ```
 
-导航需要同一地图目录中的 `map.pcd`、`map.pgm`、`map.yaml`。算法与控制逻辑见 [设计原理](设计原理.md)，调参见 [配置说明](config/README.md)。
+目标坐标表示机器人脚下导航中心的位置，位置和朝向均满足容差才算到达。默认使用 **Smac 2D＋矩形路线复核＋MPPI Omni**，普通行进偏好前进，避障和目标附近调整允许横移、后退。
 
-导航默认独立记录测试数据。结束时按 **Ctrl+C**，等待报告生成；在项目 `logs/evaluation/本次测试目录/` 打开 `report.html`，查看目标结果、估计误差、轨迹、停顿和相机稳定性。关闭开关、CSV 和重新生成报告的方法见 [导航评价](logs/evaluation/README.md)。
+无可行路线时保留目标等待；近障卡住且近期退路、当前后方均安全时，允许一次短距离后退再规划。墙内、地图外等无效目标会报告失败。规则见 [行为树说明](config/bt/README.md)。
+
+导航默认自动启动相机；尚未配置相机时，在命令末尾加 `camera:=false`。相机设置见下一节。
 
 ## 5. 相机
 
-相机通过 USB 接在 PC2 上；PC2 的 `~/realsense_ws` 需已能正常采集图像。以下配置用于从自己的电脑远程启停相机。
+PC2 需先装好 RealSense SDK 和 ROS 2 驱动，并能从 `~/realsense_ws` 启动 D435i。前置条件和参数见 [相机配置](config/README.md#相机配置)。
 
-**首次配置：在自己的电脑执行。** 确认机器人已开机、网线已连接，然后运行：
-
-```bash
-cd ~/g1_nav
-bash scripts/start.sh camera setup
-```
-
-按提示在当前终端输入 PC2 登录密码及 sudo 密码。已完成配置的电脑跳过此步。
-
-**导航时：**运行原来的导航命令即可自动启动相机并显示画面，不用再 SSH 登录 PC2。
-
-**独立使用：在自己的电脑执行，其他项目也可使用。**
+编辑 [config/camera.yaml](config/camera.yaml)，核对 PC2 登录地址、工作空间、图像话题及电脑有线 IP，再在导航电脑执行：
 
 ```bash
-bash scripts/start.sh camera start    # 启动并等待实际图像到达
-bash scripts/start.sh camera stop     # 停止采集
+bash scripts/start.sh camera setup    # 首次配置 SSH 密钥和 PC2 服务，按提示输入密码
+bash scripts/start.sh camera start    # 独立启动并检查实际图像
+bash scripts/start.sh camera stop     # 停止 PC2 采集
 ```
 
-关闭导航或终端后相机继续采集，需要停止时执行 `camera stop`。PC2 关机后停止，下次运行导航时重新启动。
+完成后，导航会自动在 RViz 显示相机。关闭导航不会停止 PC2 采集；修改采集参数后运行 `camera restart`。状态、日志和独立订阅方法见 [操作入口](scripts/README.md)。
 
-相机由独立进程接收，导航 RViz 通过本机话题显示最新帧。修改采集或传输参数后，执行 `bash scripts/start.sh camera restart` 同步到 PC2 并应用。
+## 6. 仿真（Gazebo / MuJoCo）
 
-更多命令与独立显示方法见 [操作入口](scripts/README.md)，相机参数见 [配置说明](config/README.md#相机配置)，传输和服务原理见 [设计原理](设计原理.md#相机)。
+两种后端均支持 **120㎡普通实验室**和 **384㎡复杂实验室**。仿真无需连接 G1，默认打开 RViz；`gui:=true` 额外打开三维窗口。
 
-## 项目目录
+**Gazebo：**刚体底座导航，关节运动用于显示。
 
-| 路径 | 内容 |
-|---|---|
-| [config/](config/README.md) | 人工配置、行为树、RViz 配置及生成配置 |
-| [scripts/](scripts/README.md) | 统一入口和内部实现 |
-| [launch/](launch/README.md) | 建图、导航的节点启动组合 |
-| [maps/](maps/README.md) | 地图 |
-| [logs/](logs/README.md) | 本机导航评价数据和图表报告 |
-| [ros2_ws/](ros2_ws/README.md) | ROS 工作空间、算法源码和编译说明 |
+```bash
+bash scripts/start.sh simulation scene:=normal
+bash scripts/start.sh simulation scene:=complex
+```
+
+**MuJoCo：**29关节策略、力矩与接触动力学，同时运行导航。首次先安装独立依赖：
+
+```bash
+sudo apt install libglfw3 libgl1 libgomp1
+bash scripts/start.sh simulation setup
+```
+
+选择一条启动命令：
+
+```bash
+# 普通实验室：120㎡，1名移动行人
+bash scripts/start.sh simulation backend:=mujoco scene:=normal
+
+# 复杂实验室：384㎡，三个实验区、3名移动行人
+bash scripts/start.sh simulation backend:=mujoco scene:=complex
+
+# 普通实验室，同时打开 MuJoCo 三维窗口和 RViz
+bash scripts/start.sh simulation backend:=mujoco scene:=normal gui:=true
+
+# 复杂实验室，同时打开 MuJoCo 三维窗口和 RViz
+bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
+```
+
+进入 RViz 后用 **2D Goal Pose** 设置目标。切换场景前按 **Ctrl+C** 退出当前仿真。大场景建议先只开 RViz。
+
+仿真默认运行 FAST-LIO＋GICP；模拟传感器与实机仍有差异。仿真建图、手动控制、限额和差异见 [仿真说明](simulation/README.md)。
+
+## 7. 导航评价
+
+结束导航时按 **Ctrl+C**，等待报告生成，在 `logs/evaluation/<测试目录>/` 打开 `report.html`。报告展示目标结果、失败或结束原因、误差、轨迹、本次规划器和配置频率。
+
+```bash
+bash scripts/start.sh report                # 重新生成最近一次报告
+bash scripts/start.sh report logs/evaluation/某次测试目录
+```
+
+原始数据为 `goals.csv`、`trace.csv`。统计口径及人工补充数据见 [评价说明](logs/evaluation/README.md)。
+
+## 其他文档
+
+[配置与调参](config/README.md) · [全部操作命令](scripts/README.md) · [设计原理](设计原理.md) · [工作空间与编译](ros2_ws/README.md) · [仿真](simulation/README.md) · [地图](maps/README.md)

@@ -9,6 +9,6 @@
 | [UPSTREAM.md](UPSTREAM.md) | 官方来源、版本和 URDF 校验值 |
 | [LICENSE](LICENSE) | BSD-3-Clause 许可证 |
 
-URDF 和 35 个 STL 文件按官方模型保留。建图、导航默认加载此模型，关节反馈只用于显示；模型选择和反馈参数在 [config/robot_models.yaml](../../../config/robot_models.yaml) 中配置。
+URDF 和35个STL文件保留官方几何。建图、导航加载模型与实时关节反馈，用于RViz显示和自身回波过滤；型号及映射在 [config/robot_models.yaml](../../../config/robot_models.yaml) 中配置。
 
 编译方式见 [工作空间说明](../../README.md)。

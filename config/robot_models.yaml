@@ -1,4 +1,4 @@
-# 机器人可视化配置。profiles 中的字段由通用低状态桥读取；以后接入 H2 时无需改桥接代码。
+# 机器人模型与关节反馈配置；RViz显示和自身回波过滤共用这些映射。
 schema_version: 1
 active_profile: g1_29dof_rev_1_0
 
@@ -53,8 +53,7 @@ profiles:
       - {name: right_wrist_pitch_joint, index: 27}
       - {name: right_wrist_yaw_joint, index: 28}
 
-# H2 仍需按机器的具体 URDF、固件和雷达安装实测后加入 profiles。
-# 通用桥已支持任意关节名称/索引表和期望 mode_machine，无需复制 G1 专用节点。
+# 预留型号模板，不作为已支持配置；启用前需完成模型、固件、关节和外参核对。
 reserved_profiles:
   h2:
     family: h2

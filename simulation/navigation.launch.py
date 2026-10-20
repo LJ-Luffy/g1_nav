@@ -1,0 +1,210 @@
+"""独立 Gazebo/MuJoCo 仿真入口：不启动实机驱动、PC2 服务或宇树 SDK。"""
+import os
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+
+from launch import LaunchDescription
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
+                            RegisterEventHandler, SetEnvironmentVariable, UnsetEnvironmentVariable, EmitEvent, TimerAction)
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'simulation'))
+from prepare import prepare, SENSOR_MODEL
+from lab_scene import get_scene
+from bridge import PARTITION, DDS_URI
+sys.path.insert(0, str(ROOT/'scripts/internal'))
+from common import sensor_in_base, DDS_PROFILE_VARIABLES
+
+
+def boolean(context, name):
+    value = LaunchConfiguration(name).perform(context).lower()
+    if value not in ('true','false'):
+        raise ValueError(name+' 只能为 true/false')
+    return value == 'true'
+
+
+def setup(context):
+    from ament_index_python.packages import get_package_prefix
+    backend = LaunchConfiguration('backend').perform(context)
+    if backend not in ('gazebo','mujoco'):
+        raise ValueError('backend 只能为 gazebo/mujoco')
+    try:
+        if backend == 'gazebo': get_package_prefix('ros_gz_bridge')
+        get_package_prefix('g1_navigation')
+    except LookupError as error:
+        raise RuntimeError('请先安装 Gazebo 依赖并编译项目，参见 simulation/README.md') from error
+    if backend == 'gazebo' and not shutil.which('ign'):
+        raise RuntimeError('未安装 Gazebo Fortress；参见 simulation/README.md')
+    if backend == 'gazebo' and not (Path(get_package_prefix('g1_navigation'))/'lib/libg1_sim_visuals.so').is_file():
+        raise RuntimeError('缺少 Gazebo 外观插件，请按 README 重新编译 g1_navigation')
+    duration = float(LaunchConfiguration('duration').perform(context))
+    if not math.isfinite(duration) or not 0 <= duration <= 86400:
+        raise ValueError('duration 必须为0～86400秒；0表示不自动结束')
+    scene = get_scene(LaunchConfiguration('scene').perform(context))
+    moving_people = boolean(context, 'pedestrians')
+    localization = LaunchConfiguration('localization').perform(context)
+    task = LaunchConfiguration('task').perform(context)
+    if task == 'walking': localization = 'ground_truth'
+    map_source = LaunchConfiguration('map_source').perform(context)
+    pedestrian_behavior = LaunchConfiguration('pedestrian_behavior').perform(context)
+    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior)
+    metadata = json.loads((cache/'simulation.json').read_text())
+    (cache.parent/'active.json').write_text(json.dumps({**metadata, 'pid': os.getpid(),
+        'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
+    config = cache/'config/hardware.yaml'
+    params = str(cache/'config/generated/nav2.yaml')
+    if backend == 'mujoco':
+        from locomotion import ASSETS
+        server = ExecuteProcess(cmd=[str(ASSETS/'venv/bin/python3'),str(ROOT/'simulation/mujoco_bridge.py'),
+            '--cache',str(cache),*(['--gui'] if boolean(context,'gui') else []),
+            '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8')
+    else:
+        server = ExecuteProcess(cmd=['ign','gazebo','-s','-r','-v','2', str(cache/'lab.sdf')],
+                                output='screen', sigterm_timeout='8')
+    transport = Node(package='ros_gz_bridge', executable='parameter_bridge', name='gazebo_transport',
+        arguments=['/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
+                   '/simulation/odometry@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
+                   '/simulation/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked',
+                   '/simulation/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
+                   '/simulation/drive@geometry_msgs/msg/Twist]ignition.msgs.Twist',
+                   '/simulation/body_visual_poses@geometry_msgs/msg/PoseArray]ignition.msgs.Pose_V',
+                   *[topic for person in scene['people'] for topic in (
+                       f"/simulation/{person['name']}/cmd_vel@geometry_msgs/msg/Twist]ignition.msgs.Twist",
+                       f"/simulation/{person['name']}/odometry@nav_msgs/msg/Odometry[ignition.msgs.Odometry")
+                     if moving_people]],
+        output='screen', parameters=[{'use_sim_time': True}]) if backend == 'gazebo' else None
+    adapter = ExecuteProcess(cmd=['/usr/bin/python3', str(ROOT/'simulation/bridge.py'),
+        '--ros-args','-p','use_sim_time:=true', '-p', 'hardware_config:='+str(config),
+        '-p','localization:='+localization, '-p','task:='+task, '-p','backend:='+backend,
+        '-p','spawn_pose:='+str(metadata['initial_pose'])], output='screen')
+    safety = ExecuteProcess(cmd=['/usr/bin/python3', str(ROOT/'scripts/internal/g1_cmd_bridge.py'),
+        '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true',
+        '-p','cloud_topic:=/livox/obstacle_points'], output='screen')
+    pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/pedestrians.py'),
+        '--scene',scene['name'],'--behavior',pedestrian_behavior,'--ros-args','-p','use_sim_time:=true'],
+        output='screen',sigterm_timeout='2')
+    rotation, translation = sensor_in_base(hardware)
+    converter = Node(package='g1_navigation', executable='livox_cloud_converter',
+        name='livox_cloud_converter', output='screen', parameters=[{
+            'use_sim_time': True, 'simulation_cloud_topic': '/simulation/lidar/points',
+            'simulation_livox': True,
+            'simulation_packets_per_scan': SENSOR_MODEL['packets_per_scan'],
+            'navigation_filter': task == 'navigation', 'min_range': hardware['scan_min_range'],
+            'navigation_min_range': hardware['collision_guard']['min_range'],
+            'max_range': hardware['scan_max_range'],
+            'obstacle_min_height': hardware['obstacle_min_height'],
+            'obstacle_max_height': hardware['obstacle_max_height'],
+            'sensor_in_base_translation': translation.tolist(),
+            'sensor_in_base_rotation': rotation.reshape(-1).tolist(),
+            'max_navigation_cloud_age': float(hardware['sensor_timeout']),
+            'self_filter_footprint': [float(value) for point in hardware['body_footprint'] for value in point],
+            **geometry}])
+    model = Node(package='robot_state_publisher', executable='robot_state_publisher',
+        parameters=[{'robot_description': urdf, 'use_sim_time': True, 'publish_frequency':25.}],
+        output='screen')
+    estimation = []
+    if localization == 'lio':
+        get_package_prefix('fast_lio')
+        estimation = [
+            Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
+                 parameters=[str(cache/'config/generated/fastlio.yaml')], output='screen'),
+            ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/odom_adapter.py'),
+                '--config',str(config),'--ros-args','-p','use_sim_time:=true'], output='screen'),
+            (Node(package='g1_navigation', executable='gicp_localizer', name='gicp_localizer',
+                 parameters=[str(cache/'config/generated/gicp_localization.yaml')], output='screen')
+             if task == 'navigation' else
+             Node(package='rtabmap_slam', executable='rtabmap', name='rtabmap', namespace='rtabmap',
+                 parameters=[str(cache/'config/generated/rtabmap_mapping.yaml')],
+                 remappings=[('odom', '/odom'), ('scan_cloud', '/cloud_registered_body'),
+                             ('initialpose', '/initialpose')], output='screen'))]
+    nodes = []
+    for package, executable, remaps in [
+        ('nav2_map_server','map_server',[]),
+        ('nav2_controller','controller_server',[('cmd_vel','cmd_vel_nav')]),
+        ('nav2_velocity_smoother','velocity_smoother',
+            [('cmd_vel','cmd_vel_nav'),('cmd_vel_smoothed','cmd_vel')]),
+        ('nav2_planner','planner_server',[]),
+        ('nav2_behaviors','behavior_server',[('cmd_vel','cmd_vel_nav')]),
+        ('nav2_bt_navigator','bt_navigator',[])]:
+        nodes.append(Node(package=package,executable=executable,name=executable,
+                          parameters=[params],remappings=remaps,output='screen'))
+    nodes.append(Node(package='nav2_lifecycle_manager',executable='lifecycle_manager',
+        name='lifecycle_manager_simulation',output='screen',parameters=[{
+            'use_sim_time':True,'autostart':True,'node_names':['map_server','controller_server',
+                'planner_server','velocity_smoother','behavior_server','bt_navigator']}]))
+    if task != 'navigation':
+        nodes = []
+    actions = [*[UnsetEnvironmentVariable(key) for key in DDS_PROFILE_VARIABLES],
+        SetEnvironmentVariable('ROS_DOMAIN_ID','84'), SetEnvironmentVariable('ROS_LOCALHOST_ONLY','1'),
+        SetEnvironmentVariable('RMW_IMPLEMENTATION','rmw_cyclonedds_cpp'),
+        SetEnvironmentVariable('CYCLONEDDS_URI',DDS_URI),
+        SetEnvironmentVariable('IGN_PARTITION',PARTITION),
+        SetEnvironmentVariable('IGN_GAZEBO_SYSTEM_PLUGIN_PATH',
+            str(Path(get_package_prefix('g1_navigation'))/'lib')+':'+os.getenv('IGN_GAZEBO_SYSTEM_PLUGIN_PATH', '')),
+        SetEnvironmentVariable('OPENBLAS_NUM_THREADS','1'),
+        SetEnvironmentVariable('OMP_NUM_THREADS','1'),
+        SetEnvironmentVariable('MKL_NUM_THREADS','1'),
+        LogInfo(msg=f"{backend} {scene['label']} {scene['width']:g}×{scene['height']:g} m；"
+                    f"任务 {task}；定位 {localization}；地图 {map_source}；通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
+        server,*([transport] if transport is not None else []),adapter,
+        *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
+    if moving_people:
+        actions.extend([pedestrians, RegisterEventHandler(OnProcessExit(target_action=pedestrians,
+            on_exit=[EmitEvent(event=Shutdown(reason='仿真行人控制进程退出'))]))])
+    # A lost drive bridge / safety / adapter must not leave Gazebo holding a
+    # velocity command. Shut down the whole simulation if a core process exits.
+    for process in [server,*([transport] if transport is not None else []),adapter,converter,*estimation,*nodes,
+                    *([safety] if task == 'navigation' else [])]:
+        actions.append(RegisterEventHandler(OnProcessExit(target_action=process,
+            on_exit=[EmitEvent(event=Shutdown(reason='仿真核心进程退出'))])))
+    if backend == 'gazebo' and boolean(context,'gui'):
+        gui = ExecuteProcess(cmd=['ign','gazebo','-g','--gui-config',str(cache/'gui.config')],
+                             output='screen')
+        # Use the installed default plugin set, with the camera centered on our lab.
+        default_gui = Path('/usr/share/ignition/ignition-gazebo6/gui/gui.config').read_text()
+        default_gui = default_gui.replace('<camera_pose>-6 0 6 0 0.5 0</camera_pose>',
+                                         '<camera_pose>-4 -8 18 0 0.65 0.72</camera_pose>')
+        default_gui = default_gui.replace('name="quick_start" show_again="true"',
+                                         'name="quick_start" show_again="false"')
+        (cache/'gui.config').write_text(default_gui)
+        actions.extend([gui,RegisterEventHandler(OnProcessExit(target_action=gui,
+            on_exit=[EmitEvent(event=Shutdown(reason='Gazebo 窗口关闭'))]))])
+    if boolean(context,'rviz'):
+        viewer = Node(package='rviz2',executable='rviz2',name='rviz2',
+            parameters=[{'use_sim_time':True}],arguments=['-d',str(cache/'navigation.rviz')],output='screen')
+        actions.extend([viewer,RegisterEventHandler(OnProcessExit(target_action=viewer,
+            on_exit=[EmitEvent(event=Shutdown(reason='RViz 窗口关闭'))]))])
+    if boolean(context,'evaluation') and task == 'navigation':
+        actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/navigation_metrics.py'),
+            '--config',str(config),'--mode',backend,'--use-sim-time',
+            '--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),'--nav-config',params],
+            output='screen',sigterm_timeout='20'))
+    if duration:
+        actions.append(TimerAction(period=duration,
+            actions=[EmitEvent(event=Shutdown(reason='本次仿真达到指定的墙钟时长'))]))
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('backend',default_value='gazebo',description='gazebo 导航仿真；mujoco 真实关节策略'),
+        DeclareLaunchArgument('scene',default_value='normal',
+                             description='normal 普通 120㎡；complex 复杂 384㎡'),
+        DeclareLaunchArgument('task',default_value='navigation',description='navigation 导航；mapping 建图；walking 仅测试MuJoCo步态'),
+        DeclareLaunchArgument('map_source',default_value='scene',description='scene 场景先验；slam 读取仿真建图保存结果'),
+        DeclareLaunchArgument('duration',default_value='0',description='墙钟秒数后自动结束；0不限时，短测建议60～120'),
+        DeclareLaunchArgument('gui',default_value='false',description='打开所选后端的三维场景窗口，增加渲染负载'),
+        DeclareLaunchArgument('rviz',default_value='true',description='打开 RViz 导航窗口'),
+        DeclareLaunchArgument('evaluation',default_value='true',description='保存仿真导航评价'),
+        DeclareLaunchArgument('pedestrians',default_value='true',description='启动自动移动的实验室行人'),
+        DeclareLaunchArgument('pedestrian_behavior',default_value='yielding',description='yielding 行人近距离避免主动撞人；crossing 不让行压力测试'),
+        DeclareLaunchArgument('localization',default_value='lio',
+                             description='lio 使用实机 FAST-LIO + GICP；ground_truth 仅用于规划调试'),
+        OpaqueFunction(function=setup)])

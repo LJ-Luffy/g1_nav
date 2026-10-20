@@ -2,16 +2,16 @@
 pc2: unitree@192.168.123.164
 ssh_key: ~/.ssh/g1_camera_ed25519
 workspace: /home/unitree/realsense_ws
-ros_domain_id: 42
+ros_domain_id: 42  # 与 hardware.yaml 和 PC2 的 ROS_DOMAIN_ID 相同。
 # CycloneDDS 内置配置使用的本机有线 IPv4 地址，与 hardware.yaml 的 host_ip 一致。
 receiver_address: 192.168.123.222
 
 # 已验证的彩色原始图像话题，独立相机检查与导航 RViz 共用。
 image_topic: /camera/color/image_raw
-startup_timeout: 45
+startup_timeout: 45  # 独立 camera start 等待实际图像的上限（秒）；导航并行启动不等待此时长。
 
 # 彩色图像的宽、高、帧率。原始 ROS 图像传输，848×480 在放大面板中仍足够清晰。
-color_profile: '848,480,30'
+color_profile: '848,480,30'  # 修改采集端参数后运行 camera restart；不是改 RViz 窗口大小。
 # SENSOR_DATA 优先实时性；订阅端使用 Best Effort。
 color_qos: SENSOR_DATA
 # 启动采集前重置一次相机，避免当前 SDK 热重启后出现无帧。

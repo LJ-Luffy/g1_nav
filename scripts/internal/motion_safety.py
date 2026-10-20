@@ -1,4 +1,4 @@
-"""Geometry for the final velocity gate; no ROS or robot connection on import."""
+"""最终速度保护几何：点云运动补偿、完整轮廓与刹停扫掠检查。"""
 from bisect import bisect_left
 from collections import deque
 import math
@@ -6,7 +6,7 @@ import math
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from common import sensor_in_base
+from common import sensor_in_base, COLLISION_QUANTIZATION_MARGIN
 
 
 def pointcloud_xyz(message):
@@ -61,6 +61,21 @@ def inside_padded_polygon(points, polygon, padding):
     return result | close
 
 
+def ramp_rearmed_command(command, previous, dt, config):
+    """Resume from the last approved output; protective reductions stay immediate.
+
+    Apply this BEFORE collision checking. An upstream open-loop smoother may
+    still hold full speed while a safety stop has actually been sending zero.
+    """
+    dt=max(0.,min(.1,dt));result=[]
+    for target,last,acceleration in zip(command,previous,
+            (config['linear_acceleration'],config['lateral_acceleration'],config['angular_acceleration'])):
+        if target*last<0: result.append(0.)
+        elif abs(target)>abs(last): result.append(math.copysign(min(abs(target),abs(last)+acceleration*dt),target))
+        else: result.append(target)
+    return tuple(result)
+
+
 class MotionSafety:
     """Compensate scan motion, then check the requested stopping sweep in 2D."""
     def __init__(self, config):
@@ -78,6 +93,7 @@ class MotionSafety:
         self.points = None
         self.cloud_stamp = -math.inf
         self.blocked_until = -math.inf
+        self.observation = {}
 
     def add_odometry(self, stamp, position, rotation):
         if self.history and stamp <= self.history[-1][0]:
@@ -121,13 +137,14 @@ class MotionSafety:
         self.cloud_stamp = stamp
         self.pending = None
 
-    def _sweep_is_free(self, points, velocity, reaction, initial_velocity=None):
+    def _sweep_is_free(self, points, velocity, reaction, initial_velocity=None, padding=None):
         if not len(points):
             return True
+        padding = self.padding + COLLISION_QUANTIZATION_MARGIN if padding is None else padding
         target = np.asarray(velocity, dtype=float)
         velocity = np.asarray(velocity if initial_velocity is None else initial_velocity, dtype=float).copy()
         if not np.any(np.abs(velocity) > 1e-8) and not np.any(np.abs(target) > 1e-8):
-            return not inside_padded_polygon(points, self.footprint, self.padding + 0.015).any()
+            return not inside_padded_polygon(points, self.footprint, padding).any()
         dt = 0.025
         horizon = reaction + max(np.maximum(np.abs(velocity), np.abs(target)) / self.acceleration) + dt
         x = y = yaw = 0.0
@@ -135,7 +152,7 @@ class MotionSafety:
             cosine, sine = math.cos(yaw), math.sin(yaw)
             relative = points - [x, y]
             local = relative @ np.array([[cosine, -sine], [sine, cosine]])
-            if inside_padded_polygon(local, self.footprint, self.padding + 0.015).any():
+            if inside_padded_polygon(local, self.footprint, padding).any():
                 return False
             x += (velocity[0] * cosine - velocity[1] * sine) * dt
             y += (velocity[0] * sine + velocity[1] * cosine) * dt
@@ -147,6 +164,7 @@ class MotionSafety:
         return True
 
     def limit(self, command, measured, ros_now, monotonic_now):
+        self.observation = {}
         if self.points is None or not self.history:
             return (0.0, 0.0, 0.0), 'obstacle_geometry', 0.0
         age = ros_now - self.cloud_stamp
@@ -165,19 +183,38 @@ class MotionSafety:
         stopping_time = max(np.max(np.abs(command) / self.acceleration),
                             np.max(np.abs(measured) / self.acceleration))
         reach = np.linalg.norm(self.footprint, axis=1).max() + self.padding + 0.03 + speed * (reaction + stopping_time)
-        points = points[np.linalg.norm(points, axis=1) <= reach]
-        if len(points):
+        observed = len(points)
+        exact_points = points[np.linalg.norm(points, axis=1) <= reach]
+        points = exact_points
+        if len(exact_points):
             # Bound CPU cost without discarding a thin obstacle. Cell centres
             # move points by at most 1.42 cm; add 1.5 cm to collision padding.
             cells = np.unique(np.floor(points / 0.02).astype(np.int64), axis=0)
             points = (cells + 0.5) * 0.02
-        if not self._sweep_is_free(points, measured, reaction):
+        nearest = exact_points[np.argsort(np.linalg.norm(exact_points, axis=1))[:8]]
+        self.observation = dict(observed_points=observed, retained_points=len(exact_points),
+                                voxel_points=len(points), nearest_points=nearest.round(3).tolist(),
+                                braking_time_s=float(stopping_time), exact_recheck=False)
+
+        def sweep_is_free(velocity, initial_velocity=None):
+            if self._sweep_is_free(points, velocity, reaction, initial_velocity):
+                return True
+            # Voxel centres + their displacement margin prove a sweep FREE,
+            # but cannot prove collision: the conservative shell can overlap
+            # even when every original return is beyond the configured 6 cm.
+            # Recheck those original nearby points with the SAME configured
+            # padding. Never discard a real return or bypass a true overlap.
+            self.observation['exact_recheck'] = True
+            return self._sweep_is_free(exact_points, velocity, reaction, initial_velocity,
+                                       padding=self.padding)
+
+        if not sweep_is_free(measured):
             self.blocked_until = monotonic_now + self.release_time
             return (0.0, 0.0, 0.0), 'collision_stopping_distance', 0.0
         for scale in (1.0, 0.75, 0.5, 0.25):
             candidate = tuple(v * scale for v in command)
-            if (self._sweep_is_free(points, candidate, reaction) and
-                    self._sweep_is_free(points, candidate, reaction, initial_velocity=measured)):
+            if (sweep_is_free(candidate) and
+                    sweep_is_free(candidate, initial_velocity=measured)):
                 if monotonic_now < self.blocked_until:
                     return (0.0, 0.0, 0.0), 'collision_release_wait', 0.0
                 return candidate, None, scale

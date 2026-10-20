@@ -33,6 +33,8 @@ def setup(context):
     model_enabled = launch_boolean(context, 'enable_robot_model')
     feedback_enabled = launch_boolean(context, 'enable_joint_feedback')
     robot_profile = LaunchConfiguration('robot_profile').perform(context)
+    if enabled and not (model_enabled and feedback_enabled):
+        raise RuntimeError('实机导航需要机器人模型和实时关节反馈进行自身过滤；请保留 enable_robot_model:=true 和 enable_joint_feedback:=true')
     if enabled and not (Path(config['cyclonedds_prefix']).expanduser() / 'lib' / 'libddsc.so').exists():
         raise RuntimeError('找不到配置指定的原生 Cyclone DDS 库')
     params = str(ROOT / 'config' / 'generated' / 'nav2.yaml')
@@ -40,17 +42,19 @@ def setup(context):
         Node(package='nav2_map_server', executable='map_server', name='map_server',
              parameters=[params], output='screen'),
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
-             parameters=[params], remappings=[('cmd_vel', '/cmd_vel_nav')], output='screen'),
+             parameters=[params], output='screen', remappings=[('cmd_vel', 'cmd_vel_nav')]),
+        Node(package='nav2_velocity_smoother', executable='velocity_smoother', name='velocity_smoother',
+             parameters=[params], output='screen',
+             remappings=[('cmd_vel', 'cmd_vel_nav'), ('cmd_vel_smoothed', 'cmd_vel')]),
         Node(package='nav2_planner', executable='planner_server', name='planner_server',
              parameters=[params], output='screen'),
+        Node(package='nav2_behaviors', executable='behavior_server', name='behavior_server',
+             parameters=[params], output='screen', remappings=[('cmd_vel', 'cmd_vel_nav')]),
         Node(package='nav2_bt_navigator', executable='bt_navigator', name='bt_navigator',
              parameters=[params], output='screen'),
-        Node(package='nav2_velocity_smoother', executable='velocity_smoother', name='velocity_smoother',
-             parameters=[params], remappings=[('cmd_vel', '/cmd_vel_nav'), ('cmd_vel_smoothed', '/cmd_vel')],
-             output='screen'),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
              parameters=[{'use_sim_time': False, 'autostart': True, 'node_names': [
-                 'map_server', 'controller_server', 'planner_server', 'bt_navigator', 'velocity_smoother']}],
+                 'map_server', 'controller_server', 'planner_server', 'velocity_smoother', 'behavior_server', 'bt_navigator']}],
              output='screen'),
         python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
             ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true'),
@@ -65,6 +69,7 @@ def setup(context):
         nav_nodes.append(ExecuteProcess(
             cmd=['/usr/bin/python3', str(ROOT / 'scripts/internal/navigation_metrics.py'),
                  '--config', str(ROOT / 'config/hardware.yaml'),
+                 '--nav-config', params,
                  '--mode', 'hardware' if enabled else 'dry_run'],
             output='screen', sigterm_timeout='20', sigkill_timeout='5'))
     # Keep RViz on the same local transport as navigation. Remote camera DDS
@@ -88,7 +93,9 @@ def setup(context):
         camera_actions.append(LogInfo(msg=f'相机配置未就绪，导航继续启动：{error}'))
     nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz')),
                           env=rviz_env, remappings=[('/camera/color/image_raw', DISPLAY_TOPIC)]))
-    return (dds_launch_actions(config) + camera_actions + frontend(ROOT, config, navigation=True)
+    return (dds_launch_actions(config) + camera_actions + frontend(
+                ROOT, config, navigation=True,
+                self_filter_profile=robot_profile if model_enabled and feedback_enabled else None)
             + [localization_backend(ROOT)] + nav_nodes)
 
 
@@ -100,7 +107,7 @@ def generate_launch_description():
         DeclareLaunchArgument('evaluation', default_value='auto',
                              description='Record navigation evaluation: auto follows hardware.yaml; true/false overrides'),
         DeclareLaunchArgument('enable_motion', default_value='false',
-                             description='Connect to G1 velocity API; default false creates no G1 connection'),
+                             description='Connect to G1 velocity API; default false sends no movement commands'),
         DeclareLaunchArgument('enable_robot_model', default_value='true',
                              description='Publish the official robot model and show it in RViz'),
         DeclareLaunchArgument('enable_joint_feedback', default_value='true',

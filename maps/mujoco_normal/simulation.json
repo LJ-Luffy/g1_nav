@@ -1,0 +1,39 @@
+{
+  "scene": "normal",
+  "scene_signature": "813acae55cc4d90846a39790b6b304b56ebc2d2dc8df51957a55e726650bfb2a",
+  "task": "mapping",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_9ll4wkh0",
+  "initial_pose": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "map_source": "scene",
+  "people_included": false,
+  "backend": "mujoco",
+  "map_name": "mujoco_normal",
+  "pid": 730987,
+  "boot_id": "61c5c81d-f04b-42d9-b464-2e2d28237349",
+  "static_map": {
+    "min_height": 0.08,
+    "max_height": 1.4,
+    "observation_match_distance": 0.06,
+    "min_keyframe_observations": 4,
+    "min_occupancy_ratio": 0.5,
+    "min_observation_baseline": 0.3,
+    "clearing_confirmations": 3,
+    "resolution": 0.05,
+    "voxel_size": 0.05,
+    "noise_radius": 0.2,
+    "noise_neighbors": 3,
+    "padding": 0.5,
+    "close_cells": 1,
+    "inflate_cells": 0
+  },
+  "files_sha256": {
+    "map.pcd": "4ae60cdcb51127abddce7e02750ea962e3c715fb7202b1ad631eef7fafffacc5",
+    "map.pgm": "7e544d2711bf9521c595c54b963ca920f28abac19dce5e101554862b167f5191",
+    "map.yaml": "eb0ca8f258987dc80e3913af57b81a51cc82b3b4653324330a70119b4b076175",
+    "map.db": "5fa1df9661c1e51bee733a463fe56577f48d6779b6f1dd66e62c0f3e5721dffc"
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Receive PC2 images separately; hand only the latest raw frame to local RViz."""
+"""独立接收PC2原始图像，通过有界共享内存向本机RViz转发最新帧。"""
 import argparse
 from array import array
 import json

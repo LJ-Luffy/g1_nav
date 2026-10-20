@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Convert FAST-LIO sensor odometry and provide robot/stabilized navigation frames."""
+"""将FAST-LIO传感器里程计转换为机器人导航里程计，并发布平面与机身TF。"""
 import copy
 import math
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import TransformStamped
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
@@ -27,6 +27,7 @@ class OdomAdapter(Node):
         super().__init__('g1_odom_adapter')
         self.mount = rotation_from_rpy(config['mount_rpy_deg'])
         self.offset = np.asarray(config['imu_position_in_base'], dtype=float)
+        self.sensor_timeout = float(config['sensor_timeout'])
         self.previous = None
         self.velocity = np.zeros(3)
         self.yaw_velocity = 0.0
@@ -38,11 +39,25 @@ class OdomAdapter(Node):
             transform('odom', 'camera_init', self.offset, self.mount, stamp),
             transform('body', 'livox_frame', config['lidar_in_imu_translation'],
                       np.asarray(config['lidar_in_imu_rotation']).reshape(3, 3), stamp)])
-        self.create_subscription(Odometry, '/Odometry', self.on_odom, qos_profile_sensor_data)
+        # The simulator's FAST-LIO writer is reliable. Losing this small pose
+        # while dense clouds arrive also prevents time-aligned safety geometry
+        # from advancing. Keep real sensor QoS unchanged; old stamps are still
+        # rejected by on_odom rather than being replayed as fresh data.
+        odom_qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+                    if self.get_parameter('use_sim_time').value and config.get('simulation')
+                    else qos_profile_sensor_data)
+        self.create_subscription(Odometry, '/Odometry', self.on_odom, odom_qos)
 
     def on_odom(self, raw):
         if raw.header.frame_id != 'camera_init' or raw.child_frame_id != 'body':
             self.get_logger().error('FAST-LIO 坐标系与已核对版本不同，请检查版本及其他 TF 发布者')
+            return
+        stamp = raw.header.stamp.sec + raw.header.stamp.nanosec*1e-9
+        age = self.get_clock().now().nanoseconds*1e-9-stamp
+        if (stamp <= 0 or not -0.2 <= age <= self.sensor_timeout or
+                (self.previous is not None and stamp <= self.previous[0])):
+            self.get_logger().warning('忽略时间异常、重复或倒序的 FAST-LIO 里程计',
+                                      throttle_duration_sec=5.0)
             return
         try:
             raw_r = rotation_from_quaternion(raw.pose.pose.orientation)
@@ -52,7 +67,6 @@ class OdomAdapter(Node):
         position, rotation = base_pose(raw_p, raw_r, self.mount, self.offset)
         if not np.all(np.isfinite(position)):
             return
-        stamp = raw.header.stamp.sec + raw.header.stamp.nanosec*1e-9
         yaw = math.atan2(rotation[1, 0], rotation[0, 0])
         if self.previous is not None:
             old_stamp, old_position, old_yaw = self.previous

@@ -128,7 +128,7 @@ Visualization Manager:
       Durability Policy: Volatile
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/Path
-    Name: MPPI local path
+    Name: MPPI local reference
     Enabled: true
     Color: 255; 65; 65
     Line Style: Billboards

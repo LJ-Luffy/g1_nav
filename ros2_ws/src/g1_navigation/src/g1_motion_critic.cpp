@@ -1,3 +1,8 @@
+#ifdef G1_MPPI_ALIGNMENT
+#define XTENSOR_USE_XSIMD
+#include <xsimd/xsimd.hpp>
+#define XTENSOR_DEFAULT_ALLOCATOR(T) xsimd::aligned_allocator<T, G1_MPPI_ALIGNMENT>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -30,13 +35,12 @@ class G1MotionCritic final : public CriticFunction {
         !std::isfinite(obstacle_relax_distance_) || obstacle_relax_distance_ <= 0) {
       throw std::runtime_error("invalid G1 motion critic parameters");
     }
-    RCLCPP_INFO(logger_, "G1MotionCritic: candidate speed %.3f m/s, disabled within %.2f m of goal",
+    RCLCPP_INFO(logger_, "G1MotionCritic: useful speed %.3f m/s, goal-closing score within %.2f m",
                 minimum_speed_, near_goal_distance_);
   }
 
   void score(CriticData& data) override {
-    if (!enabled_ || data.path.x.size() == 0 ||
-        utils::withinPositionGoalTolerance(near_goal_distance_, data.state.pose.pose, data.path)) {
+    if (!enabled_ || data.path.x.size() == 0) {
       return;
     }
     const float dt = data.model_dt;
@@ -44,6 +48,37 @@ class G1MotionCritic final : public CriticFunction {
     const size_t steps = data.state.vx.shape()[1];
     if (steps < 2) return;
     const auto& pose = data.state.pose.pose;
+    if (utils::withinPositionGoalTolerance(near_goal_distance_, pose, data.path)) {
+      // Switching this critic completely off at 50 cm produced ineffective
+      // 2-3 cm/s commands outside the actual 10 cm arrival tolerance. Penalise
+      // lack of useful XY closing until a rollout reaches that tolerance.
+      // Once XY is inside, native GoalAngle/GoalChecker retain yaw control.
+      // This is a cost INSIDE MPPI, never a second velocity controller or a
+      // minimum-speed clamp; collision/constraint costs still apply in full.
+      if (!data.goal_checker || minimum_speed_ <= 0 || weight_ <= 0) return;
+      geometry_msgs::msg::Pose tolerance;
+      geometry_msgs::msg::Twist velocity_tolerance;
+      if (!data.goal_checker->getTolerances(tolerance, velocity_tolerance) ||
+          !std::isfinite(tolerance.position.x) || tolerance.position.x <= 0) return;
+      const size_t goal = data.path.x.size()-1;
+      const float gx=data.path.x(goal), gy=data.path.y(goal), radius=tolerance.position.x;
+      const float initial_distance=std::hypot(gx-pose.position.x, gy-pose.position.y);
+      if (initial_distance <= radius) return;
+      for (size_t row=0; row<data.costs.size(); ++row) {
+        float previous=std::hypot(gx-data.trajectories.x(row,0),gy-data.trajectories.y(row,0));
+        float penalty=0, weights=0;
+        for (size_t step=1; step<steps && previous>radius; ++step) {
+          const float distance=std::hypot(gx-data.trajectories.x(row,step),gy-data.trajectories.y(row,step));
+          const float useful_speed=std::max(0.f,(previous-distance)/dt);
+          const float expected_speed=std::min(minimum_speed_,(previous-radius)/dt);
+          const float weight=std::exp(-static_cast<float>(step)*dt/.5f);
+          penalty+=weight*std::max(0.f,1.f-useful_speed/std::max(expected_speed,1e-4f));
+          weights+=weight; previous=distance;
+        }
+        if (weights>0) data.costs(row)+=weight_*penalty/weights;
+      }
+      return;
+    }
     // Natural-walking preferences are soft objectives. Near a real obstacle,
     // permit a slow lateral escape instead of rewarding forward speed/turning
     // so strongly that the optimizer alternates between incompatible choices.

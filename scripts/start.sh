@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -e
+# 可从任意工作目录调用；所有路径按本脚本所在的项目目录解析。
+# config 只生成文件；navigation 默认 dry_run，只有 enable_motion:=true 才发实机速度。
 G1_START_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 g1_usage() {
   cat <<'USAGE'
@@ -8,6 +10,8 @@ g1_usage() {
   mapping      启动建图；可加 rviz:=false
   save         导出地图；可加 --offline 或 --from-pcd
   navigation   启动导航；实机运动需加 enable_motion:=true
+  simulation   Gazebo/MuJoCo仿真；scene:=normal 普通120㎡，scene:=complex 复杂384㎡
+               MuJoCo先运行 simulation setup；启动加 backend:=mujoco，三维窗口加 gui:=true
   camera       PC2 相机：setup / start / stop / restart / status / logs
   report       重新生成最近一次导航评价报告；可传入某次测试目录
 USAGE
@@ -26,9 +30,78 @@ case "$G1_START_MODE" in
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/export_map.py" "$@" ;;
   mapping|navigation)
+    # 参数原样交给 ROS launch，例如 camera:=false、rviz:=false、evaluation:=false。
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/launch/$G1_START_MODE.launch.py" "$@" ;;
+  simulation)
+    source "$G1_START_ROOT/scripts/env.sh" navigation
+    # 仿真中小矩阵计算频繁，避免 BLAS 线程抢占雷达、停车检查和渲染。
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    # 与实机域 42 隔离，不启动雷达、PC2 或宇树 SDK；仅允许本机通信。
+    export ROS_DOMAIN_ID=84 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
+    # cgroup limits apply to the whole process tree, including Gazebo's render
+    # worker. Reserve at least 2 GiB of currently available RAM for the desktop.
+    # A separate export is capped at 2 GiB, simulation at 5 GiB. OOM kills only
+    # that scope; CPUQuota leaves cores available for the user's applications.
+    g1_simulation_limited_exec() {
+      local g1_sim_cap_mib="$1" g1_sim_cpu_quota="$2"
+      shift 2
+      local g1_sim_available_mib g1_sim_budget_mib g1_sim_cpu_list
+      g1_sim_available_mib=$(/usr/bin/python3 -c 'from pathlib import Path; print(int(next(x.split()[1] for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:")))//1024)')
+      g1_sim_budget_mib=$((g1_sim_available_mib - 2048))
+      ((g1_sim_budget_mib > g1_sim_cap_mib)) && g1_sim_budget_mib="$g1_sim_cap_mib"
+      if ((g1_sim_budget_mib < 1536)); then
+        echo '可用内存不足，未启动仿真/导出。请先关闭占内存的程序。' >&2
+        exit 1
+      fi
+      if ! command -v systemd-run >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
+        echo '无法启用仿真资源限制：需要可用的 systemd 用户会话。未启动仿真。' >&2
+        exit 1
+      fi
+      # Some Ubuntu user slices do not delegate the CPU cgroup controller.
+      # Affinity still enforces a limit in that case; prefer distinct cores.
+      g1_sim_cpu_list=$(/usr/bin/python3 - "$((g1_sim_cpu_quota/100))" <<'PY'
+import os, sys
+from pathlib import Path
+chosen, cores = [], set()
+for cpu in sorted(os.sched_getaffinity(0)):
+    base = Path('/sys/devices/system/cpu') / f'cpu{cpu}/topology'
+    key = tuple((base/name).read_text().strip() for name in ('physical_package_id','core_id'))
+    if key not in cores:
+        chosen.append(cpu);cores.add(key)
+    if len(chosen) >= int(sys.argv[1]): break
+print(','.join(map(str, chosen)))
+PY
+      )
+      echo "仿真资源上限：内存 ${g1_sim_budget_mib} MiB，CPU 集合 ${g1_sim_cpu_list}。"
+      exec systemd-run --user --scope --quiet --collect \
+        --unit="g1-nav-sim-${UID}-${BASHPID}" \
+        --property="MemoryMax=${g1_sim_budget_mib}M" \
+        --property="MemoryHigh=$((g1_sim_budget_mib*4/5))M" \
+        --property="CPUQuota=${g1_sim_cpu_quota}%" \
+        --property=CPUWeight=50 taskset --cpu-list "$g1_sim_cpu_list" "$@"
+    }
+    if [[ "${1:-}" == setup ]]; then
+      shift
+      mkdir -p "$HOME/.cache/g1_nav/simulation"
+      exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
+      flock -n 9 || { echo '请先退出仿真，再安装或更新步态依赖。' >&2; exit 1; }
+      g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/locomotion.py" "$@"
+    fi
+    if [[ "${1:-}" == obstacle || "${1:-}" == drive || "${1:-}" == save ]]; then
+      if [[ "$1" == save ]]; then
+        g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/bridge.py" "$@"
+      fi
+      exec /usr/bin/python3 "$G1_START_ROOT/simulation/bridge.py" "$@"
+    fi
+    # 同一用户只运行一套仿真，避免两组 Nav2 使用同一仿真通信域。
+    mkdir -p "$HOME/.cache/g1_nav/simulation"
+    exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
+    flock -n 9 || { echo '仿真已经运行，请先关闭上一套。' >&2; exit 1; }
+    g1_simulation_limited_exec 5120 400 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/simulation/navigation.launch.py" "$@" ;;
   camera)
+    # 独立相机入口：PC2 服务与导航分开管理，退出导航不等于停止 PC2 相机。
     source /opt/ros/humble/setup.bash
     exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/camera_control.py" "$@" ;;
   report)

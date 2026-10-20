@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read Unitree low state and publish ROS JointState without sending commands."""
+"""只读宇树低状态，发布关节角供机器人显示和自身回波过滤。"""
 import argparse
 import math
 import threading

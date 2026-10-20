@@ -1,18 +1,17 @@
-# 点云、定位与行走控制
+# 点云、定位与导航插件
 
-本项目的 ROS 2 C++ 软件包，包含两个节点和两个导航插件：
-
-| 节点或插件 | 用途 |
+| 实现 | 职责 |
 |---|---|
-| `livox_cloud_converter` | 保留原始点云；导航时过滤站立轮廓回波，拟合地面并分别发布障碍标记点和扫空点 |
-| `gicp_localizer` | 将当前点云与 `map.pcd` 匹配，发布定位位姿和 `map → odom` TF |
-| `G1MotionCritic` | 减少无效低速和无必要的横移，允许有效转身；目标附近保留微调 |
-| `G1HeadingController` | 大角度先对齐路线；检查转动轮廓和减速位移，正常行走及绕障由 MPPI 负责 |
+| `livox_cloud_converter` | 点云转换、地面分类、自身回波过滤、障碍标记与扫空射线 |
+| `gicp_localizer` | 三维地图匹配、定位质量检查及 `map → odom` |
+| `G1RoutePlanner` | 包装原生Smac 2D/NavFn，复核行进路段矩形扫掠并搜索绕路 |
+| `G1HeadingController` | 原生MPPI/RPP的路线朝向辅助与安全转身检查 |
+| `G1MotionCritic` | MPPI的前进偏好、低速响应及近目标接近评分 |
+| `g1_navigation_bt` | 静态目标检查、保留目标等待及受保护的原生BackUp |
+| `ReliableSimulationObstacleLayer` | 仿真使用的标准障碍层，仅调整点云订阅QoS |
 
-实现文件见 [src/](src/README.md)，编译方式见 [工作空间说明](../../README.md)。点云转换节点在建图、导航时启动；GICP 定位节点在导航时启动。
+实机默认使用原生ObstacleLayer。文件中的 `ConfirmedObstacleLayer` 是可选实现，当前生成配置不加载它。活动配置以 `config/generated/nav2.yaml` 为准。
 
-参数从 [config/hardware.yaml](../../../config/hardware.yaml) 生成。日常通过 [项目运行入口](../../../scripts/README.md) 启动，无需分别运行这些节点。
+源码职责见 [src/README.md](src/README.md)，参数与组合见 [配置说明](../../../config/README.md)，编译见 [工作空间](../../README.md)。
 
-`critics.xml` 注册 MPPI 评分插件，`controllers.xml` 注册朝向控制器。`navigation.natural_walking: false` 恢复原来的全向行走偏好；插件均随本包编译安装。
-
-导航标记话题为 `/livox/obstacle_marking_points`，地面扫空和看门狗使用 `/livox/obstacle_points`。高度相对当前帧在 `base_link` 中拟合的地面判断；缺少测量时刻的 TF 或可靠地面时，暂停导航点云更新，命令桥按超时停车。原始话题 `/livox/points` 和 FAST-LIO 输入保持原有流程。
+检测到Gazebo开发库时，随包编译 [gazebo_visuals.cpp](../../../simulation/gazebo_visuals.cpp)；该插件只用于仿真外观，不接管实机步态。

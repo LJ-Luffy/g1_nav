@@ -6,6 +6,7 @@ source "$G1_PROJECT_ROOT/ros2_ws/install/setup.bash"
 G1_ROS_SETTINGS="$(/usr/bin/python3 "$G1_PROJECT_ROOT/scripts/internal/common.py" \
   --dds-environment "${1:-navigation}")" || return $?
 mapfile -t G1_ROS_VALUES <<< "$G1_ROS_SETTINGS"
+# 清除先前终端的其他 DDS XML，避免配置文件与所选中间件混用。
 export ROS_DOMAIN_ID="${G1_ROS_VALUES[0]}"
 export RMW_IMPLEMENTATION="${G1_ROS_VALUES[1]}"
 unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML

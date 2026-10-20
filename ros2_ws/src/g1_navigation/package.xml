@@ -2,7 +2,7 @@
 <package format="3">
   <name>g1_navigation</name>
   <version>0.1.0</version>
-  <description>Timestamp-preserving Livox costmap cloud and PCD GICP localization for G1.</description>
+  <description>Livox obstacle filtering, GICP localization, footprint-aware route checks and navigation control for G1.</description>
   <maintainer email="luffy@example.com">luffy</maintainer>
   <license>MIT</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -10,15 +10,26 @@
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>nav2_msgs</depend>
+  <depend>angles</depend>
+  <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>livox_ros_driver2</depend>
   <depend>pcl_conversions</depend>
   <depend>nav2_mppi_controller</depend>
+  <depend>nav2_smac_planner</depend>
+  <exec_depend>nav2_navfn_planner</exec_depend>
+  <exec_depend>nav2_regulated_pure_pursuit_controller</exec_depend>
+  <exec_depend>nav2_behaviors</exec_depend>
   <depend>nav2_core</depend>
   <depend>nav2_costmap_2d</depend>
   <depend>nav2_util</depend>
+  <depend>behaviortree_cpp_v3</depend>
   <depend>pluginlib</depend>
+  <depend>nlohmann-json-dev</depend>
   <depend>libpcl-all-dev</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>

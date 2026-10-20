@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Actual floating-base G1 physics and joint policy, isolated to ROS domain 84.
+
+JointState/IMU/lidar are measured from this model. No analytic joint animation,
+base velocity setter, balance tether, pose correction or Unitree SDK is used.
+"""
+import argparse
+import json
+import math
+import multiprocessing
+import os
+import sys
+import time
+from pathlib import Path
+import mujoco
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
+from rosgraph_msgs.msg import Clock
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu, JointState, PointCloud2, PointField
+from std_msgs.msg import String
+from scipy.spatial.transform import Rotation
+import yaml
+
+from locomotion import JointPolicy, ROOT
+from prepare import SENSOR_MODEL
+from lab_scene import get_scene
+sys.path.insert(0, str(ROOT/'scripts/internal'))
+from common import sensor_in_base, rotation_from_rpy
+from unitree_joint_state_bridge import load_profile
+
+
+def stamp(seconds):
+    from builtin_interfaces.msg import Time
+    ns=round(seconds*1e9)
+    return Time(sec=ns//1000000000,nanosec=ns%1000000000)
+
+
+def render_scene(cache, state, state_lock, stopped):
+    """Render measured snapshots in a separate process, never block physics.
+
+    MuJoCo's passive viewer can wait for OpenGL/vsync. Independent model/data
+    keep those waits outside control/IMU/lidar updates and prevent the viewer
+    from applying forces to the robot.
+    """
+    from mujoco import viewer
+    model=mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+    data=mujoco.MjData(model)
+    flags=mujoco.mjtState.mjSTATE_INTEGRATION
+    with state_lock: initial=np.array(state[:])
+    mujoco.mj_setState(model,data,initial,flags);mujoco.mj_forward(model,data)
+    try:
+        with viewer.launch_passive(model,data) as window:
+            window.cam.lookat[:]=[*data.qpos[:2],.8];window.cam.distance=4.
+            while not stopped.is_set() and window.is_running():
+                started=time.monotonic()
+                with state_lock: snapshot=np.array(state[:])
+                with window.lock():
+                    mujoco.mj_setState(model,data,snapshot,flags)
+                    mujoco.mj_forward(model,data)
+                window.sync()
+                stopped.wait(max(0.,1/30-(time.monotonic()-started)))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stopped.set()
+
+
+class Simulation(Node):
+    def __init__(self, cache):
+        super().__init__('g1_mujoco_simulation')
+        if os.getenv('ROS_DOMAIN_ID')!='84' or not self.get_parameter('use_sim_time').value:
+            raise RuntimeError('MuJoCo只允许通信域84和仿真时钟，不连接实机')
+        self.hardware=yaml.safe_load((cache/'config/hardware.yaml').read_text())
+        self.metadata=json.loads((cache/'simulation.json').read_text())
+        self.scene=get_scene(self.metadata['scene'])
+        self.profile=load_profile(ROOT/'config/robot_models.yaml','g1_29dof_rev_1_0')
+        self.names=[joint['name'] for joint in self.profile['joints']]
+        self.model=mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+        self.data=mujoco.MjData(self.model)
+        # The published joystick policy switches its phase off below norm .1.
+        # Nav2 legitimately requests smaller final corrections. Interpolate
+        # this observation continuously instead of increasing approved speeds
+        # or alternating between full walking and standing at that threshold.
+        self.policy=JointPolicy(self.model,self.data,self.names,smooth_gait=True)
+        self.data.qpos[:3]=[*self.scene['start'][:2],self.profile['base_to_root_xyz'][2]+.01]
+        yaw=self.scene['start'][2];self.data.qpos[3:7]=[math.cos(yaw/2),0,0,math.sin(yaw/2)]
+        mujoco.mj_forward(self.model,self.data)
+        self.sdk_order=np.argsort(self.policy.ids)
+        self.command=np.zeros(3);self.command_at=-math.inf
+        self.create_subscription(Twist,'/simulation/drive',self.on_command,1)
+        self.clock_pub=self.create_publisher(Clock,'/clock',1)
+        self.odom_pub=self.create_publisher(Odometry,'/simulation/odometry',1)
+        self.joint_pub=self.create_publisher(JointState,'/simulation/joint_states',1)
+        self.imu_pub=self.create_publisher(Imu,'/simulation/imu',5)
+        self.cloud_pub=self.create_publisher(PointCloud2,'/simulation/lidar/points',1)
+        self.status_pub=self.create_publisher(String,'/simulation/locomotion_status',1)
+        self.rng=np.random.default_rng(42)
+        self.feet=[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,side+'_ankle_roll_link') for side in ('left','right')]
+        self.lidar_rotation,self.lidar_position=sensor_in_base(self.hardware)
+        self.lidar_position-=self.profile['base_to_root_xyz']
+        h=np.linspace(-math.pi,math.pi,SENSOR_MODEL['horizontal_samples'])
+        v=np.linspace(math.radians(SENSOR_MODEL['vertical_min_deg']),math.radians(SENSOR_MODEL['vertical_max_deg']),SENSOR_MODEL['vertical_samples'])
+        hh,vv=np.meshgrid(h,v)
+        self.rays=np.ascontiguousarray(np.stack([np.cos(vv)*np.cos(hh),np.cos(vv)*np.sin(hh),np.sin(vv)],axis=-1).reshape(-1,3))
+        self.distances=np.empty(len(self.rays));self.geom_ids=np.empty(len(self.rays),dtype=np.int32)
+        # The optical origin lies inside the URDF head's closed convex collision
+        # proxy. Physics ray casting would otherwise hit that proxy in EVERY
+        # direction at 2.5--7.8 cm and return no environmental scan. Mask only
+        # that housing from lidar rays; retain its physical collision and all
+        # other robot/body returns. Visual head geometry remains unchanged.
+        for gid in range(self.model.ngeom):
+            name=mujoco.mj_id2name(self.model,mujoco.mjtObj.mjOBJ_GEOM,gid) or ''
+            if name=='head_collision' or name.startswith('head_link_collision_'): self.model.geom_group[gid]=3
+        self.ray_groups=np.array([1,1,0,0,0,0],dtype=np.uint8)
+        raw=yaml.safe_load((cache/'config/generated/fastlio.yaml').read_text())
+        self.raw_range=float(raw['/**']['ros__parameters']['mapping']['det_range'])
+        self.gyro=self.model.sensor_adr[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_SENSOR,'simulation_gyro')]
+        self.accel=self.model.sensor_adr[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_SENSOR,'simulation_accel')]
+        self.people={}
+        for person in self.scene['people']:
+            body=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,person['name'])
+            if body<0: continue  # Quiet mapping omits people entirely.
+            item=dict(mocap=int(self.model.body_mocapid[body]),command=np.zeros(2),received=-math.inf)
+            item['publisher']=self.create_publisher(Odometry,'/simulation/'+person['name']+'/odometry',1)
+            self.create_subscription(Twist,'/simulation/'+person['name']+'/cmd_vel',
+                lambda msg,p=item:self.on_person(p,msg),1)
+            self.people[person['name']]=item
+        self.declare_parameter('obstacle_pose','')
+        self.add_on_set_parameters_callback(self.on_parameters)
+        self.wall_start=time.monotonic();self.last_warn=self.wall_start
+        self.last_status_sim=-math.inf
+        self.get_logger().info('MuJoCo：真实29关节策略；物理1000 Hz、策略50 Hz；无机身速度驱动、无动画关节；不连接实机')
+
+    def on_command(self,msg):
+        command=np.array([msg.linear.x,msg.linear.y,msg.angular.z])
+        if np.all(np.isfinite(command)):
+            self.command=command;self.command_at=time.monotonic()
+
+    @staticmethod
+    def on_person(person,msg):
+        values=np.array([msg.linear.x,msg.linear.y])
+        if np.all(np.isfinite(values)) and np.linalg.norm(values)<1.5:
+            person['command']=values;person['received']=time.monotonic()
+
+    def on_parameters(self,params):
+        for parameter in params:
+            if parameter.name!='obstacle_pose': continue
+            try:
+                info=json.loads(parameter.value)
+                if info['name'] not in ('chair','person_1','person_2','person_3'): raise ValueError('只允许移动测试障碍')
+                body=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,info['name'])
+                if body<0: raise ValueError('当前场景没有此障碍')
+                mid=int(self.model.body_mocapid[body])
+                if mid<0: raise ValueError('此物体不能移动')
+                xy=np.array([info['x'],info['y']],dtype=float)
+                if not np.all(np.isfinite(xy)) or not np.all(np.abs(xy)<=30): raise ValueError('坐标无效')
+                self.data.mocap_pos[mid,:2]=xy;mujoco.mj_forward(self.model,self.data)
+            except (KeyError,TypeError,ValueError) as error:
+                return SetParametersResult(successful=False,reason=str(error))
+        return SetParametersResult(successful=True)
+
+    def publish_imu(self):
+        msg=Imu();msg.header.stamp=stamp(self.data.time);msg.header.frame_id='body'
+        gyro=self.data.sensordata[self.gyro:self.gyro+3]+self.rng.normal(0,SENSOR_MODEL['gyro_sigma_rps'],3)
+        accel=self.data.sensordata[self.accel:self.accel+3]+self.rng.normal(0,SENSOR_MODEL['accel_sigma_mps2'],3)
+        msg.angular_velocity.x,msg.angular_velocity.y,msg.angular_velocity.z=map(float,gyro)
+        msg.linear_acceleration.x,msg.linear_acceleration.y,msg.linear_acceleration.z=map(float,accel)
+        msg.orientation_covariance[0]=-1.
+        for i in (0,4,8):
+            msg.angular_velocity_covariance[i]=SENSOR_MODEL['gyro_sigma_rps']**2
+            msg.linear_acceleration_covariance[i]=SENSOR_MODEL['accel_sigma_mps2']**2
+        self.imu_pub.publish(msg)
+
+    def publish_cloud(self):
+        q=self.data.qpos[3:7];rotation=Rotation.from_quat([q[1],q[2],q[3],q[0]]).as_matrix()
+        lidar_rotation=rotation@self.lidar_rotation
+        origin=np.ascontiguousarray(self.data.qpos[:3]+rotation@self.lidar_position)
+        vectors=np.ascontiguousarray(self.rays@lidar_rotation.T).ravel()
+        mujoco.mj_multiRay(self.model,self.data,origin,vectors,self.ray_groups,1,-1,
+                          self.geom_ids,self.distances,len(self.rays),self.raw_range)
+        distances=self.distances+self.rng.normal(0,SENSOR_MODEL['range_sigma_m'],len(self.rays))
+        valid=(self.distances>=.1)&(self.distances<=self.raw_range)
+        points=(self.rays*distances[:,None]).astype('<f4');points[~valid]=np.nan
+        cloud=PointCloud2();cloud.header.frame_id='livox_frame';cloud.header.stamp=stamp(self.data.time)
+        cloud.height=SENSOR_MODEL['vertical_samples'];cloud.width=SENSOR_MODEL['horizontal_samples']
+        cloud.fields=[PointField(name=name,offset=i*4,datatype=PointField.FLOAT32,count=1) for i,name in enumerate(('x','y','z'))]
+        cloud.point_step=12;cloud.row_step=12*cloud.width;cloud.is_dense=False;cloud.data=points.tobytes()
+        self.cloud_pub.publish(cloud)
+
+    def publish_state(self):
+        d=self.data;q=d.qpos[3:7];rotation=Rotation.from_quat([q[1],q[2],q[3],q[0]])
+        offset=-np.array(self.profile['base_to_root_xyz']);world_offset=rotation.apply(offset)
+        position=d.qpos[:3]+world_offset
+        # MuJoCo free-joint linear velocity is world expressed; angular velocity
+        # is body expressed. Include the nominal base-origin lever arm.
+        linear=rotation.inv().apply(d.qvel[:3])+np.cross(d.qvel[3:6],offset)
+        odom=Odometry();odom.header.stamp=stamp(d.time);odom.header.frame_id='world';odom.child_frame_id='base_link'
+        odom.pose.pose.position.x,odom.pose.pose.position.y,odom.pose.pose.position.z=map(float,position)
+        odom.pose.pose.orientation.w,odom.pose.pose.orientation.x,odom.pose.pose.orientation.y,odom.pose.pose.orientation.z=map(float,q)
+        odom.twist.twist.linear.x,odom.twist.twist.linear.y,odom.twist.twist.linear.z=map(float,linear)
+        odom.twist.twist.angular.x,odom.twist.twist.angular.y,odom.twist.twist.angular.z=map(float,d.qvel[3:6])
+        self.odom_pub.publish(odom)
+        joints=JointState();joints.header=odom.header;joints.name=self.names
+        joints.position=d.qpos[self.policy.qidx][self.sdk_order].tolist()
+        joints.velocity=d.qvel[self.policy.vidx][self.sdk_order].tolist()
+        joints.effort=d.qfrc_actuator[self.policy.vidx][self.sdk_order].tolist()
+        self.joint_pub.publish(joints)
+        obstacle_contacts={}
+        for contact in d.contact[:d.ncon]:
+            for gid in (contact.geom1,contact.geom2):
+                if self.model.geom_group[gid]!=0: continue
+                name=mujoco.mj_id2name(self.model,mujoco.mjtObj.mjOBJ_GEOM,int(gid)) or ''
+                if not name.startswith('floor_') and contact.dist<0:
+                    obstacle_contacts[name]=obstacle_contacts.get(name,0)+1
+        # Diagnostics need 10 Hz, while actual joint/pose feedback remains
+        # 50 Hz and contact failure is checked on EVERY state update.
+        if obstacle_contacts or d.time-self.last_status_sim>=.099:
+            self.status_pub.publish(String(data=json.dumps(dict(ready=d.time>=2.,source='Unitree G1-29DOF velocity policy',
+                policy_steps=self.policy.steps,pelvis_z=float(d.qpos[2]),motor_torque_max_nm=float(np.max(np.abs(d.ctrl))),
+                contacts=int(d.ncon),foot_body_height_m=[float(d.xpos[foot,2]) for foot in self.feet],
+                obstacle_contacts=obstacle_contacts,
+                real_time_factor=d.time/max(.001,time.monotonic()-self.wall_start)))))
+            self.last_status_sim=d.time
+        if d.time>=2. and any(name.startswith('person_') for name in obstacle_contacts):
+            # A mocap person has prescribed motion/infinite effective mass.
+            # Record contact as a failed trial before it pushes the G1 away;
+            # never pause/teleport the person and count that as avoidance.
+            raise RuntimeError('仿真机器人与行人发生接触，本轮失败并停止：'+str(obstacle_contacts))
+        for person in self.people.values():
+            msg=Odometry();msg.header=odom.header;msg.child_frame_id='person'
+            msg.pose.pose.position.x,msg.pose.pose.position.y,msg.pose.pose.position.z=map(float,d.mocap_pos[person['mocap']])
+            msg.pose.pose.orientation.w=1.;person['publisher'].publish(msg)
+
+    def simulate(self,gui):
+        renderer=None
+        if gui:
+            context=multiprocessing.get_context('spawn')
+            flags=mujoco.mjtState.mjSTATE_INTEGRATION
+            snapshot=np.empty(mujoco.mj_stateSize(self.model,flags))
+            state=context.RawArray('d',len(snapshot));state_lock=context.Lock();stopped=context.Event()
+            mujoco.mj_getState(self.model,self.data,snapshot,flags);state[:]=snapshot
+            renderer=context.Process(target=render_scene,
+                args=(Path(self.metadata['cache']),state,state_lock,stopped),daemon=True)
+            renderer.start()
+        step=0;next_wall=time.monotonic();last_snapshot=-math.inf
+        try:
+            while rclpy.ok() and (renderer is None or (renderer.is_alive() and not stopped.is_set())):
+                if step%5==0:
+                    for _ in range(5): rclpy.spin_once(self,timeout_sec=0.)
+                command=self.command if time.monotonic()-self.command_at<=.25 and self.data.time>=2. else np.zeros(3)
+                if step%20==0: self.policy.step(self.data,command)
+                self.policy.torque(self.data)
+                for person in self.people.values():
+                    if time.monotonic()-person['received']<=.3:
+                        self.data.mocap_pos[person['mocap'],:2]+=person['command']*.001
+                mujoco.mj_step(self.model,self.data)
+                # 100 Hz /clock is enough for the 10/20/50 Hz consumers;
+                # acquisition stamps and the 200 Hz IMU remain unchanged.
+                if step%10==0:
+                    self.clock_pub.publish(Clock(clock=stamp(self.data.time)))
+                if step%5==0:
+                    if self.data.time>=2. and self.metadata['task']!='walking': self.publish_imu()
+                if step%20==0:
+                    self.publish_state()
+                    if self.data.time>=2. and self.metadata['task']!='walking': self.publish_cloud()
+                wall=time.monotonic()
+                if renderer and wall-last_snapshot>=1/30 and state_lock.acquire(False):
+                    try:
+                        mujoco.mj_getState(self.model,self.data,snapshot,flags);state[:]=snapshot
+                        last_snapshot=wall
+                    finally: state_lock.release()
+                q=self.data.qpos[3:7]
+                gravity_z=Rotation.from_quat([q[1],q[2],q[3],q[0]]).inv().apply([0.,0.,-1.])[2]
+                if self.data.time>.1 and (self.data.qpos[2]<.45 or gravity_z>-math.cos(.8) or not np.all(np.isfinite(self.data.qvel))):
+                    self.status_pub.publish(String(data='{"ready":false,"failed":true}'))
+                    raise RuntimeError('MuJoCo发生跌倒/状态异常，本轮停止，不重置机身伪装恢复')
+                step+=1;next_wall+=.001
+                delay=next_wall-time.monotonic()
+                if delay>0: time.sleep(delay)
+                elif delay<-.25:
+                    next_wall=time.monotonic()  # Never burn unlimited CPU trying to catch up.
+        finally:
+            if renderer:
+                stopped.set();renderer.join(timeout=3)
+                if renderer.is_alive(): renderer.terminate();renderer.join(timeout=2)
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument('--cache',type=Path,required=True);parser.add_argument('--gui',action='store_true')
+    args,ros_args=parser.parse_known_args();rclpy.init(args=ros_args)
+    node=Simulation(args.cache)
+    try: node.simulate(args.gui)
+    except KeyboardInterrupt: pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()
+
+
+if __name__=='__main__': main()

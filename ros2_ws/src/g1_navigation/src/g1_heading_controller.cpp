@@ -17,7 +17,7 @@
 
 namespace g1_navigation {
 
-// MPPI still chooses every translating command. This shim only aligns the body
+// The selected native controller chooses every translating command. This shim aligns the body
 // with a forward point on the path when the heading error is large and rotation
 // is safe. It does not replace the goal checker or the final requested heading.
 class G1HeadingController final : public nav2_core::Controller {
@@ -60,7 +60,14 @@ class G1HeadingController final : public nav2_core::Controller {
                 enter_angle_ * 180 / M_PI, exit_angle_ * 180 / M_PI, goal_distance_);
     // Load the native controller through pluginlib. Linking its exported plugin
     // class into this library would interfere with factory ownership on reload.
-    primary_ = primary_loader_.createUniqueInstance("nav2_mppi_controller::MPPIController");
+    nav2_util::declare_parameter_if_not_declared(node, name + ".primary_controller",
+        rclcpp::ParameterValue(std::string("nav2_mppi_controller::MPPIController")));
+    const auto type = node->get_parameter(name + ".primary_controller").as_string();
+    if (type != "nav2_mppi_controller::MPPIController" &&
+        type != "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController") {
+      throw std::runtime_error("Unsupported G1 local controller");
+    }
+    primary_ = primary_loader_.createUniqueInstance(type);
     primary_->configure(parent, name, tf, costmap);
   }
 

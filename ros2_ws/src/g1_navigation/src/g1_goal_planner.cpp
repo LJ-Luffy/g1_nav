@@ -1,0 +1,108 @@
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nav2_core/global_planner.hpp>
+#include <nav2_costmap_2d/footprint.hpp>
+#include <nav2_util/node_utils.hpp>
+#include <pluginlib/class_loader.hpp>
+#include <pluginlib/class_list_macros.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include "navigation_recovery_geometry.hpp"
+
+namespace g1_navigation {
+// Native Smac2D/NavFn still chooses the route. Before sending it to MPPI,
+// check the padded rectangular body, not only the smaller inscribed circle.
+// A failed transit reference is excluded ONLY for this search: no live
+// obstacle layer, static map, goal or velocity command is modified.
+class G1RoutePlanner final : public nav2_core::GlobalPlanner {
+ public:
+  void configure(const rclcpp_lifecycle::LifecycleNode::WeakPtr& parent,std::string name,
+      std::shared_ptr<tf2_ros::Buffer> tf,std::shared_ptr<nav2_costmap_2d::Costmap2DROS> map) override {
+    auto node=parent.lock();map_=map;clock_=node->get_clock();logger_=node->get_logger();
+    nav2_util::declare_parameter_if_not_declared(node,name+".primary_planner",
+        rclcpp::ParameterValue(std::string("nav2_smac_planner/SmacPlanner2D")));
+    const auto type=node->get_parameter(name+".primary_planner").as_string();
+    if(type!="nav2_smac_planner/SmacPlanner2D"&&type!="nav2_navfn_planner/NavfnPlanner")
+      throw std::runtime_error("Unsupported G1 route search");
+    // This is the actual local planner footprint, including planning padding.
+    for(const auto& p:map_->getRobotFootprint())body_.emplace_back(p.x,p.y);
+    if(body_.size()<3)throw std::runtime_error("G1 route footprint is missing");
+    loader_=std::make_unique<pluginlib::ClassLoader<nav2_core::GlobalPlanner>>("nav2_core","nav2_core::GlobalPlanner");
+    primary_=loader_->createUniqueInstance(type);primary_->configure(parent,name,tf,map);
+    RCLCPP_INFO(logger_,"G1 rectangular transit check with native %s; at most four detour searches",type.c_str());
+  }
+  void activate() override {primary_->activate();}
+  void deactivate() override {primary_->deactivate();}
+  void cleanup() override {primary_->cleanup();primary_.reset();loader_.reset();}
+
+  nav_msgs::msg::Path createPlan(const geometry_msgs::msg::PoseStamped& start,
+      const geometry_msgs::msg::PoseStamped& goal) override {
+    auto* map=map_->getCostmap();
+    // Upstream also holds this recursive map mutex during search. Restore
+    // every temporary cell BEFORE releasing it, even if search throws. Thus
+    // costmap publishers/updates never see our search exclusions.
+    std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*map->getMutex());
+    Restore restore{map,{}};
+    recovery::Grid grid;grid.width=map->getSizeInCellsX();grid.height=map->getSizeInCellsY();
+    grid.resolution=map->getResolution();grid.x=map->getOriginX();grid.y=map->getOriginY();
+    grid.occupied=254;grid.unknown=255;
+    grid.cells.assign(map->getCharMap(),map->getCharMap()+size_t(grid.width)*grid.height);
+    nav_msgs::msg::Path empty;empty.header=goal.header;
+    if(!grid.valid())return empty;
+    const auto began=std::chrono::steady_clock::now();
+    for(unsigned attempt=0;attempt<5;++attempt) {
+      auto plan=primary_->createPlan(start,goal);
+      if(plan.poses.empty())return plan;
+      std::vector<recovery::Point> points;points.reserve(plan.poses.size());
+      for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
+      const auto blocked=recovery::blockedTransit(grid,body_,points);
+      if(blocked.empty()) {
+        if(attempt)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
+            "Rectangular transit rejected a narrow shortcut; found detour after %u searches",attempt);
+        return plan;
+      }
+      if(attempt==4||std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()>.5)break;
+      bool changed=false;
+      for(const auto& p:blocked) {
+        const auto [gx,gy]=grid.local(p.first,p.second);
+        const int reach=int(std::ceil(.20/grid.resolution));
+        for(int y=std::max(0,int(gy)-reach);y<=std::min(int(grid.height)-1,int(gy)+reach);++y)
+          for(int x=std::max(0,int(gx)-reach);x<=std::min(int(grid.width)-1,int(gx)+reach);++x) {
+            const double wx=grid.x+(x+.5)*grid.resolution,wy=grid.y+(y+.5)*grid.resolution;
+            if(std::hypot(wx-p.first,wy-p.second)>.20||
+               std::hypot(wx-start.pose.position.x,wy-start.pose.position.y)<.40||
+               std::hypot(wx-goal.pose.position.x,wy-goal.pose.position.y)<.40)continue;
+            const unsigned index=unsigned(y)*grid.width+unsigned(x);
+            if(map->getCost(x,y)>=253)continue;
+            restore.cells.emplace_back(index,map->getCost(x,y));map->setCost(x,y,254);changed=true;
+          }
+      }
+      if(!changed)break;
+    }
+    // Never send the known untrackable shortcut back as a successful route.
+    // Waiting/retry stays in the existing BT; there is no independent recovery
+    // controller here and no persistent 'fake obstacle' to clear afterwards.
+    RCLCPP_WARN_THROTTLE(logger_,*clock_,2000,"No checked rectangular transit route yet; retaining original goal for retry");
+    return empty;
+  }
+ private:
+  struct Restore {
+    nav2_costmap_2d::Costmap2D* map;
+    std::vector<std::pair<unsigned,unsigned char>> cells;
+    ~Restore(){for(auto it=cells.rbegin();it!=cells.rend();++it)map->getCharMap()[it->first]=it->second;}
+  };
+  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> map_;rclcpp::Clock::SharedPtr clock_;
+  rclcpp::Logger logger_{rclcpp::get_logger("g1_route_planner")};
+  std::unique_ptr<pluginlib::ClassLoader<nav2_core::GlobalPlanner>> loader_;
+  pluginlib::UniquePtr<nav2_core::GlobalPlanner> primary_;
+  std::vector<recovery::Point> body_;
+};
+}
+PLUGINLIB_EXPORT_CLASS(g1_navigation::G1RoutePlanner,nav2_core::GlobalPlanner)

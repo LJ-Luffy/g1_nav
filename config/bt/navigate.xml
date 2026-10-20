@@ -1,23 +1,18 @@
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="1" name="NavigationWithOneRecovery">
+    <!-- Temporary blockage keeps this task active. BackUp is a separate,
+         checked branch after FollowPath has been halted. -->
+    <G1NavigationSupervisor>
       <PipelineSequence name="PlanAndFollow">
-        <RateController hz="2.0">
-          <Fallback name="KeepValidRoute">
-            <ReactiveSequence>
-              <Inverter><GlobalUpdatedGoal/></Inverter>
-              <IsPathValid path="{path}" server_timeout="100"/>
-            </ReactiveSequence>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-          </Fallback>
+        <RateController hz="1.0">
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
       </PipelineSequence>
-      <Sequence name="RefreshObstacleObservations">
-        <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap" server_timeout="1000"/>
-        <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap" server_timeout="1000"/>
-        <Delay delay_msec="1000"><AlwaysSuccess/></Delay>
+      <Sequence name="OneCheckedBacktrack">
+        <G1CanBacktrack/>
+        <BackUp backup_dist="0.20" backup_speed="0.12" time_allowance="6.0" server_timeout="500"/>
       </Sequence>
-    </RecoveryNode>
+    </G1NavigationSupervisor>
   </BehaviorTree>
 </root>

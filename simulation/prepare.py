@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""只生成仿真缓存；不改实机配置、地图或上游 G1 模型。"""
+import math
+import hashlib
+import json
+import shutil
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import sys
+
+import numpy as np
+import yaml
+from ament_index_python.packages import get_package_share_directory
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts/internal'))
+from common import rotation_from_rpy, sensor_in_base, validate_config
+from generate_config import generate
+from unitree_joint_state_bridge import load_profile
+import lab_scene
+
+PROFILE = 'g1_29dof_rev_1_0'
+
+# MID-360 nominal geometry/rate, not an optical non-repetitive scan emulator.
+# 5 real-time GPU packets form one Livox scan; no invented per-point timestamps.
+SENSOR_MODEL = dict(horizontal_samples=256, vertical_samples=16, packet_rate=50,
+                    packets_per_scan=5, vertical_min_deg=-7., vertical_max_deg=52.,
+                    imu_rate=200, range_sigma_m=.01,
+                    gyro_sigma_rps=.001, accel_sigma_mps2=.01)
+
+
+def child(parent, tag, text=None, **attrs):
+    result = ET.SubElement(parent, tag, attrs)
+    if text is not None:
+        result.text = str(text)
+    return result
+
+
+def pose_matrix(text):
+    values = np.fromstring(text or '0 0 0 0 0 0', sep=' ')
+    if len(values) != 6:
+        raise ValueError('仿真场景 pose 需有 x y z roll pitch yaw 六个数')
+    result = np.eye(4)
+    result[:3, :3] = rotation_from_rpy(np.rad2deg(values[3:]))
+    result[:3, 3] = values[:3]
+    return result
+
+
+def matrix_pose(matrix):
+    r = matrix[:3, :3]
+    # All our URDF origins have ordinary, non-singular RPY rotations.
+    return ' '.join(f'{x:.10g}' for x in [*matrix[:3, 3],
+        math.atan2(r[2, 1], r[2, 2]), math.asin(float(np.clip(-r[2, 0], -1, 1))),
+        math.atan2(r[1, 0], r[0, 0])])
+
+
+def make_robot(world, hardware, profile, urdf, share, scene, raw_range):
+    """矩形刚体负责底座物理；外观网格由显示插件按关节正运动学更新。"""
+    model = child(world, 'model', name='g1')
+    child(model, 'pose', '{} {} 0 0 0 {}'.format(*scene['start']))
+    child(model, 'self_collide', 'false')
+    link = child(model, 'link', name='base_footprint')
+    child(link, 'gravity', 'false')
+    inertial = child(link, 'inertial')
+    child(inertial, 'pose', '0 0 0.7 0 0 0')
+    child(inertial, 'mass', 35)
+    inertia = child(inertial, 'inertia')
+    for key, value in dict(ixx=5, iyy=5, izz=2, ixy=0, ixz=0, iyz=0).items():
+        child(inertia, key, value)
+    collision = child(link, 'collision', name='walking_body')
+    child(collision, 'pose', '0 0 0.7 0 0 0')
+    child(child(child(collision, 'geometry'), 'box'), 'size',
+          f'{hardware["robot_length"]} {hardware["robot_width"]} 1.35')
+    # Flatten the verified URDF at zero joint positions. The TF model uses the
+    # same transforms. No joint effort controllers / biped balance are simulated.
+    tree = ET.fromstring(urdf)
+    colors = {m.get('name'): m.find('color').get('rgba') for m in tree.findall('material')
+              if m.find('color') is not None}
+    frames = {profile['root_frame']: pose_matrix(' '.join(map(str, [
+        *profile['base_to_root_xyz'], *np.deg2rad(profile['base_to_root_rpy_deg'])])))}
+    pending = list(tree.findall('joint'))
+    while pending:
+        progress = False
+        for joint in pending[:]:
+            parent = joint.find('parent').get('link')
+            if parent not in frames:
+                continue
+            origin = joint.find('origin')
+            xyz = origin.get('xyz', '0 0 0') if origin is not None else '0 0 0'
+            rpy = origin.get('rpy', '0 0 0') if origin is not None else '0 0 0'
+            frames[joint.find('child').get('link')] = frames[parent] @ pose_matrix(xyz+' '+rpy)
+            pending.remove(joint)
+            progress = True
+        if not progress:
+            raise ValueError('G1 URDF 关节树不连通')
+    for part in tree.findall('link'):
+        for index, visual in enumerate(part.findall('visual')):
+            mesh = visual.find('geometry/mesh')
+            if mesh is None:
+                continue
+            origin = visual.find('origin')
+            local = pose_matrix((origin.get('xyz', '0 0 0')+' '+origin.get('rpy', '0 0 0'))
+                                if origin is not None else None)
+            vis = child(link, 'visual', name=part.get('name')+f'_{index}')
+            # The Gazebo meshes are display-only and updated asynchronously
+            # through a transport topic. Exclude ONLY these own meshes from
+            # GPU rays, rather than treating delayed animated legs as obstacles
+            # or clearing a blind area around the robot. External visuals keep
+            # their normal flags and remain detectable at every distance.
+            child(vis, 'visibility_flags', 2)
+            child(vis, 'pose', matrix_pose(frames[part.get('name')] @ local))
+            geometry = child(child(vis, 'geometry'), 'mesh')
+            filename = mesh.get('filename')
+            if filename.startswith('package://'):
+                package, relative = filename[10:].split('/', 1)
+                path = Path(get_package_share_directory(package)) / relative
+            else:
+                path = share / filename
+            child(geometry, 'uri', path.resolve().as_uri())
+            child(geometry, 'scale', mesh.get('scale', '1 1 1'))
+            material = child(vis, 'material')
+            color = visual.find('material/color')
+            reference = visual.find('material')
+            rgba = color.get('rgba') if color is not None else colors.get(
+                reference.get('name') if reference is not None else '', '0.55 0.57 0.59 1')
+            child(material, 'ambient', rgba)
+            child(material, 'diffuse', rgba)
+    walking = child(model, 'plugin', filename='libg1_sim_visuals.so', name='g1_simulation::WalkingVisuals')
+    for visual in link.findall('visual'):
+        child(walking, 'visual_name', visual.get('name'))
+    rotation, translation = sensor_in_base(hardware)
+    sensor = child(link, 'sensor', name='lidar', type='gpu_lidar')
+    transform = np.eye(4)
+    transform[:3, :3], transform[:3, 3] = rotation, translation
+    child(sensor, 'pose', matrix_pose(transform))
+    child(sensor, 'always_on', 'true')
+    child(sensor, 'update_rate', SENSOR_MODEL['packet_rate'])
+    child(sensor, 'topic', '/simulation/lidar')
+    child(sensor, 'visualize', 'false')
+    lidar = child(sensor, 'lidar')
+    child(lidar, 'visibility_mask', 4294967293)  # All bits except own-mesh bit 2.
+    scan = child(lidar, 'scan')
+    # Each packet stays below 200 KiB. 256*16*50 ~= 200,000 rays/s.
+    # The physical mounting rotation is already applied above: do not flip FOV.
+    for axis, samples, low, high in [
+            ('horizontal', SENSOR_MODEL['horizontal_samples'], -math.pi, math.pi),
+            ('vertical', SENSOR_MODEL['vertical_samples'],
+             math.radians(SENSOR_MODEL['vertical_min_deg']), math.radians(SENSOR_MODEL['vertical_max_deg']))]:
+        section = child(scan, axis)
+        for key, value in dict(samples=samples, resolution=1, min_angle=low, max_angle=high).items():
+            child(section, key, value)
+    ranges = child(lidar, 'range')
+    # FAST-LIO receives the raw device stream on hardware, before Nav2's
+    # 12 m filtering. Do not silently shorten its simulated scan to that range.
+    for key, value in dict(min=0.1, max=raw_range, resolution=0.01).items():
+        child(ranges, key, value)
+    noise = child(lidar, 'noise')
+    child(noise, 'type', 'gaussian')
+    child(noise, 'mean', 0.)
+    child(noise, 'stddev', SENSOR_MODEL['range_sigma_m'])
+    imu = child(link, 'sensor', name='mid360_imu', type='imu')
+    child(imu, 'pose', ' '.join(map(str, [*hardware['imu_position_in_base'],
+                                        *np.deg2rad(hardware['mount_rpy_deg'])])))
+    child(imu, 'always_on', 'true')
+    child(imu, 'update_rate', SENSOR_MODEL['imu_rate'])
+    child(imu, 'topic', '/simulation/imu')
+    settings = child(imu, 'imu')
+    # These noise values are explicit simulation assumptions, not G1 calibration.
+    for name, sigma in [('angular_velocity', SENSOR_MODEL['gyro_sigma_rps']),
+                        ('linear_acceleration', SENSOR_MODEL['accel_sigma_mps2'])]:
+        group = child(settings, name)
+        for axis in ('x', 'y', 'z'):
+            noise = child(child(group, axis), 'noise', type='gaussian')
+            child(noise, 'mean', 0.)
+            child(noise, 'stddev', sigma)
+    velocity = child(model, 'plugin', filename='ignition-gazebo-velocity-control-system',
+                     name='gz::sim::systems::VelocityControl')
+    child(velocity, 'topic', '/simulation/drive')
+    odometry = child(model, 'plugin', filename='ignition-gazebo-odometry-publisher-system',
+                     name='gz::sim::systems::OdometryPublisher')
+    for key, value in dict(odom_topic='/simulation/odometry', odom_frame='odom',
+                           robot_base_frame='base_link', dimensions=3, odom_publish_frequency=50).items():
+        child(odometry, key, value)
+
+
+def make_map(world, folder, scene, hardware):
+    """由静态场景碰撞几何生成已知地图；动态椅子和行人只通过真实仿真雷达感知。"""
+    settings = hardware['static_map']
+    resolution = float(settings['resolution'])
+    padding = max(.15, float(settings['padding']))
+    origin = [-padding, -padding, 0.]
+    width = math.ceil((scene['width']+2*padding)/resolution)
+    height = math.ceil((scene['height']+2*padding)/resolution)
+    xx, yy = np.meshgrid(origin[0]+(np.arange(width)+.5)*resolution,
+                         origin[1]+(np.arange(height)+.5)*resolution)
+    points = np.stack([xx.ravel(), yy.ravel(), np.zeros(xx.size), np.ones(xx.size)])
+    occupied = np.zeros(xx.size, dtype=bool)
+    for model in world.findall('model'):
+        if model.findtext('static', 'false') != 'true' or model.get('name') == 'floor':
+            continue
+        model_pose = pose_matrix(model.findtext('pose'))
+        for link in model.findall('link'):
+            link_pose = model_pose @ pose_matrix(link.findtext('pose'))
+            for collision in link.findall('collision'):
+                transform = link_pose @ pose_matrix(collision.findtext('pose'))
+                if abs(transform[2, 2]-1.) > 1e-6:
+                    raise ValueError('地图生成目前支持直立 box/cylinder，不支持倾斜场景碰撞体')
+                geometry = collision.find('geometry')
+                box, cylinder = geometry.find('box'), geometry.find('cylinder')
+                if box is not None:
+                    sx, sy, sz = np.fromstring(box.findtext('size'), sep=' ')
+                elif cylinder is not None:
+                    sz = float(cylinder.findtext('length'))
+                else:
+                    raise ValueError('静态场景地图仅支持 box/cylinder')
+                if (transform[2, 3]+sz/2 < settings['min_height'] or
+                        transform[2, 3]-sz/2 > settings['max_height']):
+                    continue
+                # 水平刚体只需二维变换，避免每件家具都分配 4 x 全地图矩阵。
+                dx, dy = points[0]-transform[0, 3], points[1]-transform[1, 3]
+                local_x = transform[0, 0]*dx+transform[1, 0]*dy
+                local_y = transform[0, 1]*dx+transform[1, 1]*dy
+                if box is not None:
+                    occupied |= (np.abs(local_x) <= sx/2) & (np.abs(local_y) <= sy/2)
+                else:
+                    occupied |= local_x**2+local_y**2 <= float(cylinder.findtext('radius'))**2
+    image = np.where(occupied.reshape(height, width)[::-1], 0, 254).astype('u1')
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder/'map.pgm').write_bytes(f'P5\n{width} {height}\n255\n'.encode()+image.tobytes())
+    (folder/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm', resolution=resolution,
+        origin=origin, negate=0, occupied_thresh=.65, free_thresh=.196)))
+
+
+def make_localization_map(world, folder, hardware):
+    """Sample static CAD surfaces as a PCD prior; no dynamic person/chair truth.
+
+    GICP runs against simulated sensor measurements. This prior is still ideal
+    geometry, not a SLAM reconstruction, so its map errors differ from hardware.
+    """
+    spacing = .08
+    clouds = []
+    def grid(a, b):
+        u, v = np.meshgrid(a, b, indexing='ij')
+        return u.ravel(), v.ravel()
+    for model in world.findall('model'):
+        if model.findtext('static', 'false') != 'true':
+            continue
+        model_pose = pose_matrix(model.findtext('pose'))
+        for link in model.findall('link'):
+            link_pose = model_pose @ pose_matrix(link.findtext('pose'))
+            for collision in link.findall('collision'):
+                transform = link_pose @ pose_matrix(collision.findtext('pose'))
+                shape = collision.find('geometry')
+                box, cylinder = shape.find('box'), shape.find('cylinder')
+                parts = []
+                if box is not None:
+                    size = np.fromstring(box.findtext('size'), sep=' ')
+                    axes = [np.linspace(-d/2, d/2, max(2, math.ceil(d/spacing)+1)) for d in size]
+                    for fixed in range(3):
+                        free = [i for i in range(3) if i != fixed]
+                        a, b = grid(axes[free[0]], axes[free[1]])
+                        for sign in (-1., 1.):
+                            points = np.empty((len(a), 3))
+                            points[:, free[0]], points[:, free[1]] = a, b
+                            points[:, fixed] = sign*size[fixed]/2
+                            parts.append(points)
+                elif cylinder is not None:
+                    r, height = float(cylinder.findtext('radius')), float(cylinder.findtext('length'))
+                    angle, z = grid(np.linspace(0, 2*math.pi, max(12, math.ceil(2*math.pi*r/spacing)), endpoint=False),
+                                    np.linspace(-height/2, height/2, max(2, math.ceil(height/spacing)+1)))
+                    parts.append(np.column_stack([r*np.cos(angle), r*np.sin(angle), z]))
+                    a, b = grid(np.linspace(-r, r, max(2, math.ceil(2*r/spacing)+1)),
+                                np.linspace(-r, r, max(2, math.ceil(2*r/spacing)+1)))
+                    mask = a*a+b*b <= r*r
+                    for sign in (-1., 1.):
+                        parts.append(np.column_stack([a[mask], b[mask], np.full(mask.sum(), sign*height/2)]))
+                if parts:
+                    points = np.concatenate(parts) @ transform[:3, :3].T + transform[:3, 3]
+                    # Keep high fixed structures in the prior, with the same
+                    # scan-height selection applied later by real GICP code.
+                    points = points[(points[:, 2] >= .08) &
+                                    (points[:, 2] <= max(3., hardware['gicp']['max_height']))]
+                    if len(points): clouds.append(points)
+    if not clouds:
+        raise ValueError('仿真静态场景没有可用于 GICP 的三维表面')
+    points = np.concatenate(clouds)
+    _, indices = np.unique(np.round(points/.02).astype('i4'), axis=0, return_index=True)
+    points = points[indices].astype('<f4')
+    header = (f'# static scene prior; not a SLAM map\nVERSION .7\nFIELDS x y z\nSIZE 4 4 4\n'
+              f'TYPE F F F\nCOUNT 1 1 1\nWIDTH {len(points)}\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n'
+              f'POINTS {len(points)}\nDATA binary\n')
+    (folder/'map.pcd').write_bytes(header.encode()+points.tobytes())
+
+
+def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='scene', backend='gazebo', pedestrian_behavior='yielding'):
+    if pedestrian_behavior not in ('crossing', 'yielding'):
+        raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
+    if backend not in ('gazebo', 'mujoco'):
+        raise ValueError('backend 只能为 gazebo/mujoco')
+    if localization not in ('lio', 'ground_truth'):
+        raise ValueError('localization 只能为 lio 或 ground_truth')
+    if task not in ('navigation', 'mapping', 'walking') or map_source not in ('scene', 'slam'):
+        raise ValueError('task 只能为 navigation/mapping/walking，map_source 只能为 scene/slam')
+    if task == 'walking' and (backend != 'mujoco' or localization != 'ground_truth'):
+        raise ValueError('walking 是 MuJoCo 关节策略测试，使用 backend:=mujoco 和真值显示')
+    if task == 'mapping' and localization != 'lio':
+        raise ValueError('建图必须使用 localization:=lio，不能用真值替代里程计')
+    if map_source == 'slam' and localization == 'ground_truth':
+        raise ValueError('SLAM地图使用自己的地图坐标，请保持 localization:=lio')
+    selected = lab_scene.get_scene(scene_name)
+    if backend == 'mujoco':
+        selected = dict(selected, map_name='mujoco_'+scene_name)
+    cache_root = Path.home()/'.cache/g1_nav/simulation'
+    cache_root.mkdir(parents=True, exist_ok=True)
+    cache = Path(tempfile.mkdtemp(prefix='run_', dir=cache_root))
+    hardware = yaml.safe_load((ROOT/'config/hardware.yaml').read_text())
+    if hardware.get('ros_domain_id') == 84:
+        raise ValueError('84 为仿真专用通信域，请为实机 hardware.yaml 选择其他域编号')
+    hardware.update(ros_domain_id=84, map_name=selected['map_name'])
+    include_people = task != 'mapping' or pedestrians
+    hardware['simulation'] = {'localization': localization, 'task': task, 'map_source': map_source, 'backend': backend,
+                              'people_included': include_people, 'pedestrian_behavior': pedestrian_behavior}
+    if backend == 'mujoco':
+        from locomotion import policy_assets, UNITREE_COMMIT
+        _, policy = policy_assets()
+        hardware['simulation']['joint_policy'] = dict(source='unitreerobotics/unitree_rl_mjlab',
+            commit=UNITREE_COMMIT, sha256=json.loads((ROOT/'simulation/policy_assets.json').read_text())['policy.onnx']['sha256'],
+            gait_phase='proportional below command norm 0.1; zero command remains standing')
+        ranges = policy['commands']['base_velocity']['ranges']
+        # Respect the policy's supported command range in the planner as well
+        # as the actuator; hardware configuration remains untouched. The
+        # chosen mjlab policy covers the project's 0.5 rad/s yaw limit.
+        hardware['max_yaw_speed'] = min(hardware['max_yaw_speed'], ranges['ang_vel_z'][1], -ranges['ang_vel_z'][0])
+    hardware['dds'] = dict(navigation='cyclonedds', camera='cyclonedds')
+    validate_config(hardware)
+    (cache/'config').mkdir()
+    (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware, allow_unicode=True))
+    (cache/'config/bt').symlink_to(ROOT/'config/bt', target_is_directory=True)
+    scene = ET.parse(ROOT/'simulation/lab.sdf')
+    # SDFormat 1.9 adds lidar visibility_mask; Fortress uses sdformat12.
+    scene.getroot().set('version', '1.9')
+    world = scene.getroot().find('world')
+    # Gazebo物理周期匹配200 Hz IMU，支持50 Hz雷达子扫描。
+    world.find('physics/max_step_size').text = str(1/SENSOR_MODEL['imu_rate'])
+    child(world, 'plugin', filename='ignition-gazebo-imu-system', name='gz::sim::systems::Imu')
+    # 地板、世界边界和地图必须共同改变，不能只缩放外观。
+    floor = world.find("model[@name='floor']")
+    floor.find('pose').text = f"{selected['width']/2} {selected['height']/2} -0.055 0 0 0"
+    for size in floor.findall('.//box/size'):
+        size.text = f"{selected['width']+2} {selected['height']+2} .1"
+    # A quiet mapping session must not bake a stationary synthetic person
+    # into the static map. Navigation's pedestrians=false still parks people.
+    lab_scene.add_lab(world, selected, pedestrians, include_people)
+    signature = hashlib.sha256(''.join(ET.tostring(m, encoding='unicode') for m in world.findall('model')
+        if m.findtext('static', 'false') == 'true').encode()).hexdigest()
+    make_map(world, cache/'maps'/selected['map_name'], selected, hardware)
+    make_localization_map(world, cache/'maps'/selected['map_name'], hardware)
+    initial_pose = list(selected['start'])
+    if task == 'navigation' and map_source == 'slam':
+        saved = ROOT/'maps'/selected['map_name']
+        metadata = json.loads((saved/'simulation.json').read_text()) if (saved/'simulation.json').is_file() else {}
+        if metadata.get('scene_signature') != signature:
+            raise ValueError('没有本场景的有效 SLAM 地图。先运行 simulation task:=mapping，建图中执行 simulation save。')
+        if metadata.get('static_map') != hardware['static_map']:
+            raise ValueError('二维地图导出参数已改变，请重新导出仿真 SLAM 地图后再导航')
+        for name in ['map.pgm', 'map.yaml', 'map.pcd']:
+            digest = hashlib.sha256((saved/name).read_bytes()).hexdigest()
+            if digest != metadata.get('files_sha256', {}).get(name):
+                raise ValueError('仿真地图文件不完整或已改变，请重新保存地图：'+name)
+            shutil.copy2(saved/name, cache/'maps'/selected['map_name']/name)
+        initial_pose = metadata['initial_pose']
+    metadata = dict(scene=selected['name'], scene_signature=signature, task=task, cache=str(cache),
+                    initial_pose=[0., 0., 0.] if task == 'mapping' else initial_pose,
+                    map_source=map_source, people_included=include_people, backend=backend, map_name=selected['map_name'],
+                    pedestrian_behavior=pedestrian_behavior)
+    (cache/'simulation.json').write_text(json.dumps(metadata, indent=2))
+    profile = load_profile(ROOT/'config/robot_models.yaml', PROFILE)
+    share = Path(get_package_share_directory(profile['description_package']))
+    urdf = (share/profile['urdf_relative_path']).read_text()
+    # Verify upstream hash and geometry through the existing project helper.
+    from launch_common import self_filter_geometry
+    geometry = self_filter_geometry(ROOT, PROFILE)
+    template = Path(get_package_share_directory('nav2_bringup'))/'params/nav2_params.yaml'
+    generate(cache, template, ROOT/'ros2_ws/src')
+    fastlio = yaml.safe_load((cache/'config/generated/fastlio.yaml').read_text())
+    raw_range = float(fastlio['/**']['ros__parameters']['mapping']['det_range'])
+    make_robot(world, hardware, profile, urdf, share, selected, raw_range)
+    scene.write(cache/'lab.sdf', encoding='unicode', xml_declaration=True)
+    if backend == 'mujoco':
+        from locomotion import ASSETS
+        import subprocess
+        subprocess.run([str(ASSETS/'venv/bin/python3'), str(ROOT/'simulation/locomotion.py'),
+                        '--prepare', str(cache)], check=True, timeout=45)
+    params = cache/'config/generated/nav2.yaml'
+    nav = yaml.safe_load(params.read_text())
+    for role in ('local_costmap', 'global_costmap'):
+        nav[role][role]['ros__parameters']['obstacle_layer']['plugin'] = 'g1_navigation::ReliableSimulationObstacleLayer'
+    def simulation_time(value):
+        if isinstance(value, dict):
+            for key in value:
+                if key == 'use_sim_time': value[key] = True
+                else: simulation_time(value[key])
+        elif isinstance(value, list):
+            for item in value: simulation_time(item)
+    simulation_time(nav)
+    # BT action-client helper nodes are created internally by Nav2; named
+    # server parameters alone do not reach them. They must share /clock too.
+    nav.setdefault('/**', {}).setdefault('ros__parameters', {})['use_sim_time'] = True
+    params.write_text(yaml.safe_dump(nav, sort_keys=False))
+    for name in ['fastlio.yaml', 'gicp_localization.yaml', 'rtabmap_mapping.yaml']:
+        path = cache/'config/generated'/name
+        data = yaml.safe_load(path.read_text())
+        for section in data.values(): section['ros__parameters']['use_sim_time'] = True
+        path.write_text(yaml.safe_dump(data, sort_keys=False))
+    # Only /clock, map/database paths and simulation isolation differ in these
+    # algorithm files. Persist the exact source values for a reviewable audit.
+    comparison = {'task': task, 'map_source': map_source, 'static_map': hardware['static_map'],
+        'sensors': dict(SENSOR_MODEL, raw_ray_limit_m=raw_range,
+                        navigation_range_m=hardware['scan_max_range']),
+        'sensor_translation_m': sensor_in_base(hardware)[1].tolist(),
+        'sensor_rotation': sensor_in_base(hardware)[0].tolist(),
+        'algorithm_configuration_source': 'scripts/internal/generate_config.py',
+        'localization_source': localization, 'backend': backend,
+        'differences': ['ROS 域84、仅本机、仿真时钟',
+            ('CPU规则射线，非真实非重复扫描' if backend == 'mujoco' else 'GPU规则射线，非真实非重复扫描'),
+            ('保留物理身体回波及自身过滤' if backend == 'mujoco' else
+             'GPU雷达排除自身显示网格；不验证实机自身遮挡，外部障碍仍保留'),
+            '场景先验地图' if map_source == 'scene' else '仿真传感器经实机建图算法导出',
+            ('MuJoCo 29关节动力学与公开RL策略，不是宇树内置SDK步态；碰撞体采用策略原配胶囊近似' if backend == 'mujoco' else '底座为刚体，关节仅运动显示，不含平衡控制'),
+            ('物理1000 Hz、策略50 Hz、真实关节反馈50 Hz、RViz目标30 FPS' if backend == 'mujoco' else '物理200 Hz、模型关节25 Hz、RViz目标30 FPS'),
+            '仿真使用回环UDP和可靠的过滤点云QoS；实机保留原通信配置',
+            '仿真用速度适配器代替SDK，未标定实机步态响应和执行延迟']}
+    (cache/'configuration_check.json').write_text(json.dumps(comparison, ensure_ascii=False, indent=2))
+    rviz = yaml.safe_load((ROOT/'config/rviz/navigation.rviz').read_text())
+    rviz['Visualization Manager']['Displays'] = [d for d in rviz['Visualization Manager']['Displays']
+                                                 if d.get('Class') != 'rviz_default_plugins/Image']
+    # Keep all navigation/sensor rates. Only reduce optional display work and
+    # discard queued visual messages instead of rendering stale clouds.
+    rviz['Visualization Manager']['Global Options']['Frame Rate'] = 30
+    for display in rviz['Visualization Manager']['Displays']:
+        if display.get('Class') == 'rviz_default_plugins/PointCloud2':
+            display['Enabled'] = False
+            display['Topic']['Depth'] = 1
+            display['Selectable'] = False
+        if display.get('Class') == 'rviz_default_plugins/RobotModel':
+            display['Update Interval'] = .05
+    if localization == 'ground_truth':
+        rviz['Visualization Manager']['Tools'] = [t for t in rviz['Visualization Manager']['Tools']
+                                                 if t.get('Class') != 'rviz_default_plugins/SetInitialPose']
+    if task == 'mapping':
+        for display in rviz['Visualization Manager']['Displays']:
+            if display.get('Name') == 'Saved map':
+                display['Name'] = 'SLAM map'
+                display['Topic']['Value'] = '/rtabmap/map'
+            elif display.get('Name') == 'Live obstacle returns':
+                display['Enabled'] = True
+                display['Topic']['Value'] = '/cloud_registered'
+            elif display.get('Name') not in ('Grid', 'Unitree G1'):
+                display['Enabled'] = False
+    if task == 'walking':
+        for display in rviz['Visualization Manager']['Displays']:
+            display['Enabled'] = display.get('Name') in ('Grid','Unitree G1')
+    # A compact single dock leaves about 3/4 of RViz for the map.
+    rviz['Panels'] = [dict(Class='rviz_common/Displays', Name='Displays')]
+    view = rviz['Visualization Manager']['Views']['Current']
+    view.update(Distance=16. if scene_name == 'normal' else 25., Pitch=1.2, Yaw=3.14)
+    rviz['Window Geometry'] = dict(Height=850, Width=1400, **{'Hide Right Dock': True,
+        'QMainWindow State': '000000ff00000000fd00000001000000000000014000000352fc0200000001fb'
+        '000000100044006900730070006c0061007900730100000000000003520000001700ffffff00000432'
+        '0000035200000004000000040000000800000008fc00000000'})
+    (cache/'navigation.rviz').write_text(yaml.safe_dump(rviz, sort_keys=False))
+    urdf = urdf.replace('filename="meshes/', f'filename="package://{profile["description_package"]}/meshes/')
+    return cache, hardware, profile, urdf, geometry
+
+
+if __name__ == '__main__':
+    print(prepare()[0])

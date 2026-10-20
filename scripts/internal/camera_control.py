@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control the on-demand PC2 camera service from the navigation computer."""
+"""从导航电脑管理PC2相机服务，检查原始图像是否实际到达。"""
 import argparse
 import ipaddress
 import os

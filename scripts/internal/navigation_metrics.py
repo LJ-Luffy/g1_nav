@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Passive navigation evaluation. Recording never sends goals, velocities or services."""
+"""只读导航评价：记录目标、配置与运行状态，异步保存CSV并生成离线报告。"""
 import argparse
 import base64
+import bisect
 from collections import Counter, deque
 import csv
 from datetime import datetime
@@ -20,14 +21,190 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / 'logs/evaluation'
 RESULTS = {4: 'succeeded', 5: 'canceled', 6: 'failed'}
-RESULT_NAMES = dict(succeeded='成功', canceled='取消', replaced='换目标', failed='失败', interrupted='中断')
-MODE_NAMES = dict(hardware='实机导航', dry_run='拟发送速度', simulation='离线模拟')
+RESULT_NAMES = dict(succeeded='成功', inconsistent_success='成功状态异常（未到达）',
+                    canceled='取消', replaced='换目标', failed='失败', interrupted='中断')
+MODE_NAMES = dict(hardware='实机导航', dry_run='拟发送速度', simulation='离线模拟', gazebo='Gazebo仿真', mujoco='MuJoCo步态仿真')
+TERMINAL_REASONS = dict(
+    invalid_goal='目标信息无效', goal_outside_map='目标位于地图外',
+    goal_unknown='目标位于未建图区，无法确认通路',
+    goal_in_static_obstacle='目标位于静态墙体或障碍物内',
+    goal_cannot_fit='目标附近没有容纳机器人轮廓的安全站位',
+    statically_disconnected='静态墙体隔开了当前位置与目标，没有连通路线',
+    sdk_error='机器人运动接口报错', blocked_timeout='等待通路超过设置的时限')
+
+
+def log_failure_clue(text):
+    """Translate explicit navigation logs, without inventing their root cause."""
+    if not re.search(r'(controller_server|planner_server|bt_navigator|behavior_server)', text):
+        return None
+    for pattern, reason in [
+        (r'Failed to make progress', '控制器报告持续无进展'),
+        (r'Optimizer fail to compute path|No valid trajectories', '局部控制器未找到可执行的运动轨迹'),
+        (r'failed to generate a valid path|failed to create plan|No checked rectangular transit route',
+         '全局规划器未找到可通过的路线'),
+        (r'Failed to obtain robot pose|Timed out waiting for transform|Lookup would require extrapolation',
+         '所需的机器人位姿或坐标变换不可用')]:
+        if re.search(pattern, text, re.I):
+            return '结束前日志：'+reason+'；具体成因未确认'
+    return None
+
+
+def goal_end_reason(goal, config):
+    """Outcome explanation, separate from observations that do not prove cause."""
+    result = goal.get('result')
+    if result == 'succeeded':
+        return '', ''
+    if result == 'inconsistent_success':
+        nav = config.get('navigation', {})
+        parts = []
+        for value, limit, label, scale, unit in [
+            (number(goal.get('position_error_m')), nav.get('xy_goal_tolerance', .1), '位置', 100, 'cm'),
+            (number(goal.get('yaw_error_deg')), math.degrees(nav.get('yaw_goal_tolerance', .15)), '朝向', 1, '°')]:
+            if value is not None and value > limit:
+                parts.append(f'{label}误差 {value*scale:.1f}{unit}，超过 {limit*scale:.1f}{unit}')
+        return '系统返回成功，但'+('；'.join(parts) or '结束位置或朝向未满足到达要求'), 'arrival_check'
+    if result == 'canceled':
+        return '任务被用户或客户端取消', 'action_status'
+    if result == 'replaced':
+        return '切换到新的目标，原任务结束', 'action_status'
+    if result == 'interrupted':
+        reason = '记录结束时任务尚未完成'
+        if goal.get('_last_recovery') in ('waiting_route', 'waiting_sensors', 'waiting_map', 'waiting_transform'):
+            reason += '，当时仍在等待通路或导航数据恢复'
+        return reason, 'recording_end'
+    if result == 'failed':
+        if goal.get('failure_reason'):
+            return goal['failure_reason'], goal.get('failure_source') or 'recorded'
+        return '导航返回失败，但本次未记录明确原因', 'unknown'
+    return '尚未记录任务结束结果', 'unknown'
+
+
+def navigation_setup(config, nav, recorded_at=None):
+    """Save effective settings now, so future reports never read today's YAML."""
+    def params(name):
+        item = nav.get(name, {})
+        return item.get(name, item).get('ros__parameters', {})
+    planner = params('planner_server')
+    controller = params('controller_server')
+    p = planner.get((planner.get('planner_plugins') or ['GridBased'])[0], {})
+    c = controller.get((controller.get('controller_plugins') or ['FollowPath'])[0], {})
+    nav_hardware = config.get('navigation', {})
+    result = dict(
+        global_planner=p.get('primary_planner') or p.get('plugin') or nav_hardware.get('global_planner'),
+        local_planner=c.get('primary_controller') or c.get('plugin') or nav_hardware.get('local_planner'),
+        rectangular_route_check=p.get('plugin') == 'g1_navigation::G1RoutePlanner' if p else None,
+        motion_model=c.get('motion_model'),
+        source='runtime_yaml' if nav else 'hardware_only',
+        frequencies=dict(controller=controller.get('controller_frequency', nav_hardware.get('controller_frequency')),
+                         smoother=params('velocity_smoother').get('smoothing_frequency')))
+    # The heading wrapper delegates to MPPI unless another primary is set.
+    if result['local_planner'] == 'g1_navigation::G1HeadingController':
+        result['local_planner'] = 'nav2_mppi_controller::MPPIController'
+    for role in ('local', 'global'):
+        cost = params(role+'_costmap')
+        for key in ('update_frequency', 'publish_frequency'):
+            result['frequencies'][role+'_'+key] = cost.get(key)
+    # expected_planner_frequency is a warning threshold, NOT a replan timer.
+    paths = [params('bt_navigator').get(key) for key in
+             ('default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml')]
+    for kind, path in zip(('single', 'multiple'), paths):
+        rate = None
+        if path:
+            try:
+                if recorded_at is not None and Path(path).stat().st_mtime > recorded_at:
+                    continue  # Old XML may have been replaced after this test.
+                values = {number(e.get('hz')) for e in ET.parse(path).iter('RateController')}
+                if len(values) == 1:
+                    rate = values.pop()
+            except (OSError, ET.ParseError):
+                pass
+        result['frequencies']['replan_'+kind] = rate
+    return result
+
+
+def report_setup(context):
+    if isinstance(context.get('navigation_setup'), dict):
+        return context['navigation_setup']
+    # For older sessions, a matching SHA-256 proves these YAML values belong
+    # to that run. Never fill historical settings from an unmatched live file.
+    image = Path(context.get('map', {}).get('image') or '.')
+    candidates = [ROOT/'config/generated/nav2.yaml']
+    if len(image.parents) >= 3:
+        candidates.insert(0, image.parents[2]/'config/generated/nav2.yaml')
+    saved_hash = context.get('generated_nav_sha256')
+    for path in candidates:
+        if saved_hash and digest(path) == saved_hash:
+            try:
+                result = navigation_setup(context.get('hardware', {}), yaml.safe_load(path.read_text()) or {},
+                                          recorded_at=number(context.get('started_unix_s')) or 0)
+                result['source'] = 'verified_historical_yaml'
+                return result
+            except (OSError, yaml.YAMLError):
+                pass
+    return navigation_setup(context.get('hardware', {}), {})
+
+
+def add_failure_evidence(goals, directory, context):
+    """Read full CSV for causes; chart downsampling must not erase an error."""
+    by_id = {g['goal_id']: g for g in goals}
+    ordered = sorted(goals, key=lambda g: number(g.get('start_s')) or 0)
+    starts = [number(g.get('start_s')) or 0 for g in ordered]
+    def goal_at(t, goal_id=''):
+        if goal_id in by_id:
+            return by_id[goal_id]
+        index = bisect.bisect_right(starts, t)-1
+        if index >= 0:
+            goal = ordered[index]
+            end = number(goal.get('end_s'))
+            if end is not None and t <= end+.5:
+                return goal
+        return None
+    def observe(goal, t, state='', event=''):
+        if not goal:
+            return
+        end = number(goal.get('end_s'))
+        if end is None or not (max(number(goal.get('start_s')) or 0, end-3) <= t <= end+.5):
+            return
+        if state:
+            goal['_last_recovery'] = state
+        if state in TERMINAL_REASONS:
+            goal['_confirmed_reason'] = TERMINAL_REASONS[state]
+        clue = log_failure_clue(event)
+        if clue:
+            goal['_log_clue'] = clue
+    path = Path(directory)/'trace.csv'
+    if path.is_file():
+        with path.open(encoding='utf-8-sig', errors='replace', newline='') as stream:
+            for row in csv.DictReader(stream):
+                t = number(row.get('t_s'))
+                if t is not None:
+                    observe(goal_at(t, row.get('goal_id')), t, row.get('recovery_state'), row.get('event') or '')
+    for entry in context.get('navigation_warnings', []):
+        t = number(entry.get('t_s'))
+        if t is not None:
+            observe(goal_at(t), t, event=entry.get('text', ''))
+    for goal in goals:
+        if goal.get('result') == 'failed' and (not goal.get('failure_reason') or
+                goal.get('failure_source') in ('unknown', 'log_clue')):
+            if goal.get('_confirmed_reason'):
+                goal.update(failure_reason=goal['_confirmed_reason'], failure_source='recovery_status')
+            elif goal.get('_log_clue'):
+                goal.update(failure_reason=goal['_log_clue'], failure_source='log_clue')
+
+
+def session_name(started, mode, map_name):
+    """日期_时-分-秒_中文测试类型_地图；去掉难辨认的紧凑时间和微秒。"""
+    label = re.sub(r'[^\w.-]+', '-', str(map_name)).strip('._-') or '未知地图'
+    return started.strftime('%Y-%m-%d_%H-%M-%S')+'_'+MODE_NAMES.get(mode, '未知模式')+'_'+label
+
+
 GOAL_FIELDS = '''goal_id action mode partial result action_status target_source start_s end_s duration_s
 target_x_m target_y_m target_yaw_rad end_x_m end_y_m end_yaw_rad position_error_m
 yaw_error_deg measurement first_motion_s distance_m velocity_distance_m mean_speed_mps
@@ -36,14 +213,22 @@ pause_time_s longest_pause_s pause_reasons planning_attempts replans recoveries
 guard_stop_count guard_slow_time_s requested_without_motion_s data_missing_time_s
 camera_stall_count camera_max_gap_s camera_mean_receive_fps camera_unknown_time_s
 manual_position_error_cm manual_yaw_error_deg manual_collision_count manual_takeover_count
-manual_note first_plan last_plan'''.split()
+manual_note failure_reason failure_source first_plan last_plan'''.split()
 TRACE_FIELDS = '''t_s sample_gap_s goal_id x_m y_m yaw_rad pose_valid odom_x_m odom_y_m vx_mps vy_mps wz_rps
 request_vx_mps request_vy_mps request_wz_rps output_vx_mps output_vy_mps output_wz_rps
-state blocked guard_scale cmd_age_s controller_age_s odom_age_s cloud_age_s marking_age_s
+state blocked recovery_state recovery_reason route_wait_s route_attempts
+guard_scale guard_observed_points guard_retained_points guard_nearest_m guard_braking_time_s
+cmd_age_s controller_age_s odom_age_s cloud_age_s marking_age_s
 localization_age_s cmd_hz controller_hz odom_hz cloud_hz marking_hz localization_hz
 cmd_status_age_s camera_state camera_receive_fps camera_display_fps camera_age_s
 camera_source_age_s camera_received_frames camera_last_stall_s camera_stall_count
-cpu_pct memory_pct recorder_cpu_pct fitness_m2 inlier_ratio event'''.split()
+cpu_pct memory_pct recorder_cpu_pct fitness_m2 inlier_ratio
+controller_compute_p99_ms controller_compute_max_ms controller_compute_overruns
+local_obstacle_layer_peak_ms global_obstacle_layer_peak_ms
+local_obstacle_active_cells global_obstacle_active_cells
+local_near_retained_cells global_near_retained_cells
+local_ray_cleared_bands global_ray_cleared_bands
+local_expired_bands global_expired_bands event'''.split()
 
 
 def number(value):
@@ -52,6 +237,61 @@ def number(value):
         return result if math.isfinite(result) else None
     except (TypeError, ValueError):
         return None
+
+
+def validate_arrival_result(goal, config):
+    """Keep raw Action status, but do not score a contradicted success as arrival."""
+    if goal.get('result') != 'succeeded' or not goal.get('target_source'):
+        return
+    distance, yaw = number(goal.get('position_error_m')), number(goal.get('yaw_error_deg'))
+    navigation = config.get('navigation', {})
+    if ((distance is not None and distance > navigation.get('xy_goal_tolerance', 0.10)) or
+            (yaw is not None and yaw > math.degrees(navigation.get('yaw_goal_tolerance', 0.15)))):
+        goal['result'] = 'inconsistent_success'
+
+
+def command_snapshot(data, age, rates):
+    """Keep source ages at the bridge's observation time, not the report time.
+
+    The bridge samples at 20 Hz but reports at 2 Hz. Extrapolating source ages
+    between reports invents dropouts while those sources keep arriving. Only
+    the bridge's actual blocking decisions are evidence of a source timeout.
+    """
+    row = dict(cmd_status_age_s=age)
+    if not 0 <= age <= 1.5:
+        row.update(state='status_missing', blocked='status_observation_timeout')
+        return row
+    row.update(state=data.get('state', ''), blocked='|'.join(data.get('blocked', [])),
+               guard_scale=data.get('collision_guard_scale'),
+               _no_motion_s=data.get('requested_without_motion_s', 0))
+    observation = data.get('collision_observation', {})
+    nearest = observation.get('nearest_points', [])
+    row.update(guard_observed_points=observation.get('observed_points'),
+               guard_retained_points=observation.get('retained_points'),
+               guard_braking_time_s=observation.get('braking_time_s'),
+               guard_nearest_m=min((math.hypot(*p) for p in nearest), default=None))
+    for key, prefix in [('input', 'request'), ('output', 'output')]:
+        values = data.get(key, [])
+        if isinstance(values, list) and len(values) == 3:
+            row.update(zip([prefix+'_vx_mps', prefix+'_vy_mps', prefix+'_wz_rps'], values))
+    for name in ['cmd', 'controller', 'odom', 'cloud', 'marking', 'localization']:
+        info = data.get('input_metrics', {}).get(name, {})
+        row[name+'_age_s'] = number(info.get('age_s', data.get('last_valid_age_s', {}).get(name)))
+        row[name+'_hz'] = rates.get(name)
+    return row
+
+
+def navigation_fault(row, source):
+    # This also repairs charts rebuilt from older CSVs whose ages were
+    # extrapolated. Stale status is unknown, never a source timeout diagnosis.
+    if row.get('state') in ('', 'status_missing'):
+        return False
+    # The supervisor deliberately halts FollowPath while waiting. Its absent
+    # commands are expected; actual lidar/odometry/localization faults remain.
+    if source in ('cmd', 'controller') and row.get('recovery_state') in (
+            'waiting_route', 'waiting_sensors', 'waiting_map', 'waiting_transform'):
+        return False
+    return source in row.get('blocked', '').split('|')
 
 
 def stamp_seconds(stamp):
@@ -79,8 +319,17 @@ def digest(path):
 class SessionWriter:
     """Bounded, asynchronous CSV writer. Disk failure disables recording only."""
     def __init__(self, directory, limit=100*1024*1024):
-        self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=False)
+        base = Path(directory)
+        base.parent.mkdir(parents=True, exist_ok=True)
+        sequence = 1
+        while True:
+            self.directory = base if sequence == 1 else base.with_name(base.name+f'_{sequence:02d}')
+            try:
+                # Atomic creation also protects concurrent starts in one second.
+                self.directory.mkdir()
+                break
+            except FileExistsError:
+                sequence += 1
         self.trace = queue.Queue(maxsize=256)
         self.goals = queue.Queue(maxsize=64)
         self.stop = threading.Event()
@@ -147,6 +396,8 @@ class Metrics:
         self.config, self.mode, self.writer = config, mode, writer
         self.start_ros = start_ros
         self.start_mono = time.monotonic() if start_mono is None else start_mono
+        self.clock_pairs = deque([(self.start_mono, start_ros)], maxlen=1024)
+        self.last_ros = start_ros
         self.goals = {}
         self.targets = deque(maxlen=32)
         self.planners = deque(maxlen=4096)
@@ -159,9 +410,47 @@ class Metrics:
         self.max_sample_gap_s = 0.0
         self.gap_limit = max(0.6, 2.5/config.get('evaluation', {}).get('sample_rate', 5.0))
 
+    def observe_clock(self, now, ros_now):
+        self.last_ros = ros_now
+        if ros_now > self.clock_pairs[-1][1]:
+            self.clock_pairs.append((now, ros_now))
+
+    def wall_time(self, ros_stamp):
+        # /clock may run slower than wall time. Never add wall seconds to a
+        # ROS epoch to identify preemption or backdate an Action's acceptance.
+        pairs = self.clock_pairs
+        for i in range(len(pairs)-1, 0, -1):
+            a, b = pairs[i-1], pairs[i]
+            if ros_stamp >= a[1]:
+                fraction = min(1., max(0., (ros_stamp-a[1])/(b[1]-a[1])))
+                return a[0]+fraction*(b[0]-a[0])
+        return pairs[0][0]
+
     def active(self):
         candidates = [g for g in self.goals.values() if not g.get('_ended')]
         return max(candidates, key=lambda g: g['_start_ros']) if candidates else None
+
+    def diagnostic_goal(self, now):
+        goal = self.active()
+        if goal:
+            return goal
+        recent = [g for g in self.goals.values() if g['_ended'] and not g['_written']
+                  and 0 <= now-g['_end_mono'] <= .5]
+        return max(recent, key=lambda g: g['_end_mono']) if recent else None
+
+    def recovery(self, data, now):
+        goal = self.diagnostic_goal(now)
+        if goal:
+            state = data.get('state', '')
+            goal['_last_recovery'] = state
+            if state in TERMINAL_REASONS:
+                goal['_terminal_reason'] = TERMINAL_REASONS[state], now
+
+    def diagnostic(self, source, message, now):
+        goal = self.diagnostic_goal(now)
+        clue = log_failure_clue(source+': '+message)
+        if goal and clue:
+            goal['_failure_clue'] = clue, now
 
     def target(self, pose, ros_time):
         # A PoseStamped does not contain the Action UUID. Match by its request time.
@@ -183,20 +472,21 @@ class Metrics:
             g['target_source'] = 'goal_pose'
 
     def ensure_goal(self, goal_id, action, accepted_ros, now, ros_now, acceptance_known=True):
+        self.observe_clock(now, ros_now)
+        accepted_wall = self.wall_time(accepted_ros)
         if goal_id in self.goals:
             g = self.goals[goal_id]
             if acceptance_known and not g['_acceptance_known']:
                 g.update(_acceptance_known=True, _start_ros=accepted_ros,
-                         _start_mono=now-max(0, ros_now-accepted_ros),
-                         start_s=accepted_ros-self.start_ros, partial=int(accepted_ros < self.start_ros-0.2))
+                         _start_mono=accepted_wall,
+                         start_s=accepted_wall-self.start_mono, partial=int(accepted_ros < self.start_ros-0.2))
                 self.attach_target(g)
             return g
         if len(self.goals) >= 5000:
             raise RuntimeError('单次记录超过 5000 个目标，请结束本轮评价后重新开始')
-        age = max(0.0, ros_now-accepted_ros)
         g = dict.fromkeys(GOAL_FIELDS, '')
         g.update(goal_id=goal_id, action=action, mode=self.mode,
-                 partial=int(accepted_ros < self.start_ros-0.2), start_s=accepted_ros-self.start_ros,
+                 partial=int(accepted_ros < self.start_ros-0.2), start_s=accepted_wall-self.start_mono,
                  planning_attempts=0, replans=0, recoveries=0, pause_count=0,
                  distance_m=0.0, velocity_distance_m=0.0, max_speed_mps=0.0,
                  reverse_m=0.0, lateral_m=0.0, turn_time_s=0.0,
@@ -205,7 +495,7 @@ class Metrics:
                  camera_stall_count=0, camera_max_gap_s=0.0, _camera_baseline=None,
                  camera_unknown_time_s=0.0,
                  _camera_fps_sum=0.0, _camera_fps_count=0, _camera_seen=False,
-                 _start_ros=accepted_ros, _start_mono=now-age, _last_sample=None,
+                 _start_ros=accepted_ros, _start_mono=accepted_wall, _last_sample=None, _last_sample_ros=None,
                  _previous_odom=None, _pause_start=None, _pause_reasons=Counter(),
                  _pause_why=set(), _guard_stopped=False, _planner_ids=set(),
                  _ended=False, _written=False, _settle=[], _terminal_pose=None,
@@ -233,7 +523,7 @@ class Metrics:
                 g['recoveries'] = max(g['recoveries'], int(recoveries.get(goal_id, 0)))
             if not g['_ended'] and state in RESULTS:
                 g['action_status'] = state
-                self.end_goal(g, RESULTS[state], now, terminal_pose)
+                self.end_goal(g, RESULTS[state], now, terminal_pose, ros_now)
 
     def replaced(self, g):
         return (g['result'] == 'failed' and any(abs(stamp-g['_end_ros']) < 1.0 for stamp in self.preemptions)
@@ -248,7 +538,6 @@ class Metrics:
         if goal_id not in g['_planner_ids']:
             g['_planner_ids'].add(goal_id)
             g['planning_attempts'] = len(g['_planner_ids'])
-            g['replans'] = max(0, g['planning_attempts']-1)
 
     def planner(self, goal_id, accepted_ros):
         if goal_id in self.seen_planners or accepted_ros < self.start_ros-0.2:
@@ -263,12 +552,16 @@ class Metrics:
         if candidates:
             self.attach_planner(max(candidates, key=lambda g: g['_start_ros']), goal_id, accepted_ros)
 
-    def plan(self, points):
+    def plan(self, points, signature=None):
         g = self.active()
         if g and points:
             encoded = json.dumps(points, separators=(',', ':'), allow_nan=False)
+            signature = signature or encoded
             if not g['first_plan']:
                 g['first_plan'] = encoded
+            elif signature != g.get('_last_plan_signature'):
+                g['replans'] += 1
+            g['_last_plan_signature'] = signature
             g['last_plan'] = encoded
 
     def close_pause(self, g, now):
@@ -283,13 +576,13 @@ class Metrics:
         g['_pause_start'] = None
         g['_pause_why'] = set()
 
-    def end_goal(self, g, result, now, pose):
+    def end_goal(self, g, result, now, pose, ros_now=None):
         if g['_ended']:
             return
         self.close_pause(g, now)
         g.update(result=result, end_s=now-self.start_mono,
                  duration_s=max(0, now-g['_start_mono']), _ended=True,
-                 _end_ros=self.start_ros+(now-self.start_mono), _end_mono=now,
+                 _end_ros=self.last_ros if ros_now is None else ros_now, _end_mono=now,
                  _terminal_pose=pose)
         if result not in ('succeeded', 'failed'):
             self.write_goal(g, pose, 'terminal_snapshot' if pose else 'missing_pose')
@@ -303,7 +596,15 @@ class Metrics:
             if g['target_source']:
                 g['position_error_m'] = math.hypot(pose[0]-g['target_x_m'], pose[1]-g['target_y_m'])
                 g['yaw_error_deg'] = math.degrees(angle_distance(pose[2], g['target_yaw_rad']))
-        g['mean_speed_mps'] = g['velocity_distance_m']/max(g['duration_s'], 1e-6)
+        validate_arrival_result(g, self.config)
+        if g['result'] == 'failed':
+            for key, source in [('_terminal_reason', 'recovery_status'), ('_failure_clue', 'log_clue')]:
+                if key in g and -3 <= g[key][1]-g['_end_mono'] <= .5:
+                    g['failure_reason'], g['failure_source'] = g[key][0], source
+                    break
+        if g['result'] in ('failed', 'inconsistent_success'):
+            g['failure_reason'], g['failure_source'] = goal_end_reason(g, self.config)
+        g['mean_speed_mps'] = g['velocity_distance_m']/max(g['_end_ros']-g['_start_ros'], 1e-6)
         if g['_camera_fps_count']:
             g['camera_mean_receive_fps'] = g['_camera_fps_sum']/g['_camera_fps_count']
         if not g['_camera_seen']:
@@ -317,7 +618,9 @@ class Metrics:
         self.writer.put('goal', row)
         g['_written'] = True
 
-    def sample(self, row, now, pose, odom):
+    def sample(self, row, now, pose, odom, ros_now=None):
+        ros_now = self.start_ros+now-self.start_mono if ros_now is None else ros_now
+        self.observe_clock(now, ros_now)
         self.samples += 1
         gap = 0 if self.previous_sample is None else max(0, now-self.previous_sample)
         self.previous_sample = now
@@ -334,6 +637,8 @@ class Metrics:
             last = g['_last_sample']
             dt = 0 if last is None else max(0, now-last)
             g['_last_sample'] = now
+            motion_dt = 0 if g['_last_sample_ros'] is None else max(0., ros_now-g['_last_sample_ros'])
+            g['_last_sample_ros'] = ros_now
             valid = odom is not None and dt <= self.gap_limit
             if not valid:
                 g['data_missing_time_s'] += dt
@@ -346,9 +651,9 @@ class Metrics:
                 if moving and g['first_motion_s'] == '':
                     g['first_motion_s'] = now-g['_start_mono']
                 if speed >= 0.02:
-                    g['velocity_distance_m'] += speed*dt
-                    g['reverse_m'] += max(-vx, 0)*dt
-                    g['lateral_m'] += abs(vy)*dt
+                    g['velocity_distance_m'] += speed*motion_dt
+                    g['reverse_m'] += max(-vx, 0)*motion_dt
+                    g['lateral_m'] += abs(vy)*motion_dt
                 g['max_speed_mps'] = max(g['max_speed_mps'], speed)
                 if speed < 0.02 and abs(wz) >= 0.03:
                     g['turn_time_s'] += dt
@@ -366,8 +671,11 @@ class Metrics:
                 if not moving and g['first_motion_s'] != '' and not near_goal:
                     if g['_pause_start'] is None:
                         g['_pause_start'] = now-dt
-                    g['_pause_why'].update(filter(None, row.get('blocked', '').split('|')))
-                    if not row.get('blocked'):
+                    reasons = [r for r in row.get('blocked', '').split('|') if r and navigation_fault(row, r)]
+                    g['_pause_why'].update(reasons)
+                    if row.get('recovery_state', '').startswith('waiting_'):
+                        g['_pause_why'].add(row['recovery_state'])
+                    elif not reasons:
                         g['_pause_why'].add(row.get('state') or 'unknown')
                 else:
                     self.close_pause(g, now)
@@ -427,10 +735,10 @@ class Metrics:
                 self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose')
         self.writer.put('trace', row)
 
-    def close(self, now, pose):
+    def close(self, now, pose, ros_now=None):
         for g in self.goals.values():
             if not g['_ended']:
-                self.end_goal(g, 'interrupted', now, pose)
+                self.end_goal(g, 'interrupted', now, pose, ros_now)
             if not g['_written']:
                 if self.replaced(g):
                     g['result'] = 'replaced'
@@ -458,6 +766,29 @@ def context_from_report(path):
     return json.loads(match.group(1)) if match else {}
 
 
+def session_sort_key(directory):
+    """按真实测试开始时间选最近一轮，兼容旧目录和用户自行改过的目录名。"""
+    directory = Path(directory)
+    try:
+        context = context_from_report(directory / 'report.html')
+        stamp = context.get('started_unix_s')
+        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+            stamp = datetime.fromisoformat(context['started_at']).timestamp()
+        if math.isfinite(stamp):
+            return stamp, directory.name
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    for pattern, fmt in [(r'^\d{8}_\d{6}', '%Y%m%d_%H%M%S'),
+                         (r'^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}', '%Y-%m-%d_%H-%M-%S')]:
+        match = re.match(pattern, directory.name)
+        if match:
+            try:
+                return datetime.strptime(match.group(), fmt).timestamp(), directory.name
+            except ValueError:
+                pass
+    return directory.stat().st_mtime, directory.name
+
+
 def basic_report(directory, context, message='记录进行中；结束导航后自动生成图表。'):
     payload = json.dumps(context, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
     (Path(directory) / 'report.html').write_text(
@@ -472,8 +803,14 @@ def build_report(directory, context=None):
     directory = Path(directory).resolve()
     context = context or context_from_report(directory / 'report.html')
     goals = load_csv(directory / 'goals.csv')
+    # Apply the same audit when regenerating an old report. Original CSV status
+    # codes remain evidence; this never rewrites historical measurements.
+    for goal in goals:
+        validate_arrival_result(goal, context.get('hardware', {}))
+    add_failure_evidence(goals, directory, context)
     trace = load_csv(directory / 'trace.csv', limit=6000)
-    eligible = [g for g in goals if g.get('partial') != '1' and g.get('result') in ('succeeded', 'failed')]
+    eligible = [g for g in goals if g.get('partial') != '1'
+                and g.get('result') in ('succeeded', 'failed', 'inconsistent_success')]
     success = [g for g in eligible if g['result'] == 'succeeded']
     errors = [number(g.get('position_error_m')) for g in success]
     errors = [value*100 for value in errors if value is not None]
@@ -481,6 +818,8 @@ def build_report(directory, context=None):
     manual_errors = [value for value in manual_errors if value is not None and value >= 0]
     fmt = lambda value, digits=2: '—' if number(value) is None else f'{float(value):.{digits}f}'
     figures, warnings = [], list(context.get('warnings', []))
+    if context.get('source_age_basis') != 'bridge_snapshot':
+        warnings.append('旧版 CSV 的输入年龄含状态上报等待时间；本报告时间线已改用速度出口实际保护状态，原始 CSV 保留。')
     try:
         import matplotlib
         matplotlib.use('Agg')
@@ -534,19 +873,29 @@ def build_report(directory, context=None):
             x, y = series('x_m'), series('y_m')
             x[~valid], y[~valid] = np.nan, np.nan
             ax.plot(x, y, color='#146b84', linewidth=2, label='实际定位轨迹')
+            shown_route, shown_results = False, set()
             for index, goal in enumerate(goals):
                 try:
                     route = np.array(json.loads(goal.get('first_plan') or '[]'))
                     if len(route):
-                        ax.plot(route[:, 0], route[:, 1], '--', alpha=0.5, label='初始规划路径' if index == 0 else None)
+                        ax.plot(route[:, 0], route[:, 1], '--', color='#8494a0', alpha=0.45,
+                                label='首次规划路径' if not shown_route else None)
+                        shown_route = True
                 except (ValueError, TypeError, IndexError):
                     pass
                 gx, gy = number(goal.get('target_x_m')), number(goal.get('target_y_m'))
                 if gx is not None and gy is not None:
-                    ax.scatter([gx], [gy], marker='*', s=100, color='#d97918')
+                    result = goal.get('result')
+                    if result == 'succeeded':
+                        color, marker, label = '#258461', '*', '成功目标'
+                    elif result in ('failed', 'inconsistent_success'):
+                        color, marker, label = '#bf5144', 'X', '未到达目标'
+                    else:
+                        color, marker, label = '#b78027', 'D', '取消/中断等其他目标'
+                    ax.scatter([gx], [gy], marker=marker, s=95, color=color,
+                               label=label if label not in shown_results else None, zorder=5)
+                    shown_results.add(label)
                     ax.annotate(str(index+1), (gx, gy), xytext=(5, 5), textcoords='offset points')
-            paused = valid & (np.hypot(series('vx_mps'), series('vy_mps')) < 0.02)
-            ax.scatter(x[paused], y[paused], s=8, color='#c75f54', label='低速/停顿采样')
             ax.set(xlabel='地图 x / m', ylabel='地图 y / m', title='规划路径与实际轨迹')
             plot_x = list(x[np.isfinite(x)])
             plot_y = list(y[np.isfinite(y)])
@@ -562,7 +911,7 @@ def build_report(directory, context=None):
             ax.set_aspect('equal', adjustable='box')
             ax.legend(loc='best')
             ax.grid(alpha=0.15)
-            save(fig, '地图轨迹：星号为目标；红点包含正常停车，需结合时间线判断。')
+            save(fig, '实线为定位轨迹，虚线为首次规划；目标旁的编号与结果表对应，颜色区分结束结果。')
 
             fig, axes = plt.subplots(2, 1, figsize=(10, 5), sharex=True)
             for key, label, style in [('request_vx_mps', '规划/平滑后请求 vx', '--'),
@@ -581,14 +930,14 @@ def build_report(directory, context=None):
             save(fig, '速度对照：指令被接受不代表机器人已经执行，实际响应以里程计为参考。')
 
             fig, axes = plt.subplots(2, 1, figsize=(10, 5), sharex=True)
-            limits = context['hardware']
             events = [('相机停帧', lambda r: r.get('camera_state') == 'stale'),
                       ('障碍保护', lambda r: 'collision_' in r.get('blocked', '')),
                       ('状态观测中断', lambda r: r.get('state') == 'status_missing'),
-                      ('点云过时', lambda r: (number(r.get('cloud_age_s')) or 0) > limits['sensor_timeout']),
-                      ('里程计过时', lambda r: (number(r.get('odom_age_s')) or 0) > limits['sensor_timeout']),
-                      ('控制指令过时', lambda r: (number(r.get('controller_age_s')) or 0) > limits['command_timeout']),
-                      ('定位过时', lambda r: (number(r.get('localization_age_s')) or 0) > limits['localization_timeout'])]
+                      ('点云无效/过时', lambda r: navigation_fault(r, 'cloud') or navigation_fault(r, 'marking')),
+                      ('里程计无效/过时', lambda r: navigation_fault(r, 'odom')),
+                      ('控制等待/超时', lambda r: navigation_fault(r, 'controller') or navigation_fault(r, 'cmd')),
+                      ('定位异常', lambda r: navigation_fault(r, 'localization_health') or
+                       navigation_fault(r, 'localization'))]
             for index, (name, predicate) in enumerate(events):
                 active = np.array([predicate(row) and (index == 0 or bool(row.get('goal_id'))) for row in trace])
                 axes[0].scatter(t[active], np.full(active.sum(), index), marker='|', s=45)
@@ -598,7 +947,7 @@ def build_report(directory, context=None):
             axes[1].plot(t, series('camera_display_fps'), label='本机图像发布帧率')
             axes[1].set(xlabel='本轮时间 / s', ylabel='帧率 / FPS')
             axes[1].legend(loc='best')
-            save(fig, '导航异常只标记活动目标时段，相机统计覆盖全程；这里的帧率不是 RViz 渲染帧率。')
+            save(fig, '导航异常依据速度出口实际保护状态，只标记活动目标时段；控制超时也可能发生在规划失败后的正常停车。状态上报间隔不计作传感器超时，相机帧率不是 RViz 渲染帧率。')
 
             fig, ax = plt.subplots(figsize=(10, 3))
             recorder_label = ('记录进程 CPU（整机口径）' if context.get('recorder_cpu_basis') == 'system'
@@ -615,72 +964,130 @@ def build_report(directory, context=None):
     def esc(value):
         return html.escape(str(value))
 
+    setup = report_setup(context)
+    # Persist a verified old snapshot too: later cache cleanup must not change
+    # this report's settings. Unknown historical values stay unknown.
+    context['navigation_setup'] = setup
+    planner_names = {'smac_2d': 'Smac 2D', 'navfn': 'NavFn', 'mppi': 'MPPI', 'rpp': 'RPP',
+        'nav2_smac_planner/SmacPlanner2D': 'Smac 2D', 'nav2_smac_planner::SmacPlanner2D': 'Smac 2D',
+        'nav2_navfn_planner/NavfnPlanner': 'NavFn', 'nav2_navfn_planner::NavfnPlanner': 'NavFn',
+        'nav2_mppi_controller::MPPIController': 'MPPI',
+        'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController': 'RPP'}
+    global_name = planner_names.get(setup.get('global_planner'), setup.get('global_planner') or '未记录')
+    if setup.get('rectangular_route_check'):
+        global_name += ' · 含矩形路线复核'
+    local_name = planner_names.get(setup.get('local_planner'), setup.get('local_planner') or '未记录')
+    if setup.get('motion_model') == 'Omni':
+        local_name += ' · 全向'
+    frequencies = setup.get('frequencies', {})
+    def hz(key):
+        value = number(frequencies.get(key))
+        return f'{value:g} Hz' if value is not None else '未记录'
+    single, multiple = hz('replan_single'), hz('replan_multiple')
+    replan = single if single == multiple else f'单点 {single} / 多点 {multiple}'
+    frequency_rows = [('路线重规划', replan), ('局部控制', hz('controller')),
+        ('速度平滑', hz('smoother')),
+        ('局部地图', '更新 '+hz('local_update_frequency')+' / 发布 '+hz('local_publish_frequency')),
+        ('全局地图', '更新 '+hz('global_update_frequency')+' / 发布 '+hz('global_publish_frequency'))]
+    setup_html = '<section><h2>本次导航设置</h2><div class="planners"><div><span>全局规划器 · 找路</span><strong>'+esc(global_name)+'</strong></div><div><span>局部规划器 · 跟踪与避障</span><strong>'+esc(local_name)+'</strong></div></div>'
+    setup_html += '<div class="frequency-grid">'+''.join('<div><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>' for k,v in frequency_rows)+'</div>'
+    setup_html += '<p class="muted">以上为本轮保存的配置值，不是实测运行频率；地图更新是计算，地图发布是向 RViz 等发送结果。'
+    if setup.get('source') == 'hardware_only':
+        setup_html += '旧记录未保存完整运行配置，缺失项标为“未记录”。'
+    elif setup.get('source') == 'verified_historical_yaml':
+        setup_html += '旧记录已用配置文件校验值核对，无法核对的项仍留空。'
+    setup_html += '</p></section>'
+
     rows, details = [], []
+    reason_labels = dict(recovery_status='状态记录', log_clue='日志线索，非根因结论',
+                         unknown='原因未确认', arrival_check='到达核验')
     for index, goal in enumerate(goals, 1):
+        result = goal.get('result', '')
+        reason, source = goal_end_reason(goal, context.get('hardware', {}))
+        label = RESULT_NAMES.get(result, result or '未记录')
+        if result == 'inconsistent_success':
+            label = '未到达（系统报成功）'
+        badge = 'good' if result == 'succeeded' else ('bad' if result in ('failed', 'inconsistent_success') else 'neutral')
+        gx, gy = number(goal.get('target_x_m')), number(goal.get('target_y_m'))
+        target = f'({gx:.2f}, {gy:.2f}) m' if gx is not None and gy is not None else ('多点任务' if goal.get('action') == 'navigate_through_poses' else '坐标未记录')
+        if goal.get('partial') == '1':
+            target += ' · 中途加入记录'
         error = number(goal.get('position_error_m'))
-        rows.append('<tr>'+''.join('<td>'+esc(cell)+'</td>' for cell in [index,
-            RESULT_NAMES.get(goal.get('result'), goal.get('result')),
-            fmt(error*100 if error is not None else None) if goal.get('result') == 'succeeded' else '未到达',
-            fmt(goal.get('yaw_error_deg'), 1), fmt(goal.get('duration_s'), 1),
-            f'{goal.get("pause_count", "0")} 次 / {fmt(goal.get("pause_time_s"), 1)} s',
-            goal.get('replans', '0'), fmt(goal.get('distance_m'))])+'</tr>')
-        extra = dict(目标编号=goal['goal_id'], 导航接口=goal['action'],
-                     Action原始状态码=goal.get('action_status'), 结束时距目标米=goal.get('position_error_m'),
-                     起步等待秒=goal.get('first_motion_s'), 最长停顿秒=goal.get('longest_pause_s'),
-                     停车原因=goal.get('pause_reasons'), 横移里程占比百分比=goal.get('lateral_pct'),
-                     后退里程占比百分比=goal.get('reverse_pct'), 原地转向秒=goal.get('turn_time_s'),
-                     规划尝试次数=goal.get('planning_attempts'), 恢复次数=goal.get('recoveries'),
-                     保护停车次数=goal.get('guard_stop_count'), 保护减速秒=goal.get('guard_slow_time_s'),
-                     请求后无运动最长秒=goal.get('requested_without_motion_s'), 数据缺失秒=goal.get('data_missing_time_s'),
-                     相机已观测停帧次数=goal.get('camera_stall_count'), 相机最长已观测停帧秒=goal.get('camera_max_gap_s'),
-                     相机状态未知或等待秒=goal.get('camera_unknown_time_s'),
-                     相机平均接纳帧率=goal.get('camera_mean_receive_fps'),
-                     终点测量方法=goal.get('measurement'), 目标坐标来源=goal.get('target_source') or '未捕获，误差留空',
-                     记录中途加入=goal.get('partial'), 人工实测位置误差厘米=goal.get('manual_position_error_cm'),
-                     人工实测朝向误差度=goal.get('manual_yaw_error_deg'), 人工碰撞次数=goal.get('manual_collision_count'),
-                     人工接管次数=goal.get('manual_takeover_count'), 人工备注=goal.get('manual_note'))
-        details.append('<details><summary>目标 '+str(index)+'：完整指标</summary><dl>'+''.join(
-            '<dt>'+esc(key)+'</dt><dd>'+esc(value if value not in ('', None) else '—')+'</dd>' for key, value in extra.items())+'</dl></details>')
+        position = (fmt(error*100 if error is not None else None, 1) if result in ('succeeded','inconsistent_success')
+                    else ('未到达' if result == 'failed' else '—'))
+        yaw = fmt(goal.get('yaw_error_deg'), 1) if result in ('succeeded','inconsistent_success') else '—'
+        reason_html = esc(reason or '—')
+        if reason and source in reason_labels:
+            reason_html += '<small>'+esc(reason_labels[source])+'</small>'
+        cells = ['<strong>目标 '+str(index)+'</strong><small>'+esc(target)+'</small>',
+                 '<span class="badge '+badge+'">'+esc(label)+'</span>', esc(fmt(goal.get('duration_s'), 1)),
+                 esc(position), esc(yaw), esc(fmt(goal.get('distance_m'), 1)),
+                 esc(str(goal.get('pause_count') or '0')+' 次 / '+fmt(goal.get('pause_time_s'),1)+' s'),
+                 reason_html]
+        rows.append('<tr>'+''.join('<td'+(' class="reason"' if k == 7 else '')+'>'+value+'</td>' for k,value in enumerate(cells))+'</tr>')
+        extra = dict(结束说明=reason or '到达目标', 行走距离米=goal.get('distance_m'),
+                     最长停顿秒=goal.get('longest_pause_s'), 起步等待秒=goal.get('first_motion_s'),
+                     横移里程占比百分比=goal.get('lateral_pct'), 后退里程占比百分比=goal.get('reverse_pct'),
+                     规划请求次数=goal.get('planning_attempts'), 路径更新次数=goal.get('replans'),
+                     恢复次数=goal.get('recoveries'), 保护停车次数=goal.get('guard_stop_count'),
+                     人工实测位置误差厘米=goal.get('manual_position_error_cm'),
+                     人工实测朝向误差度=goal.get('manual_yaw_error_deg'),
+                     人工碰撞次数=goal.get('manual_collision_count'), 人工接管次数=goal.get('manual_takeover_count'),
+                     人工备注=goal.get('manual_note'))
+        details.append('<details class="goal-detail"><summary>目标 '+str(index)+'：补充数据</summary><dl>'+''.join(
+            '<dt>'+esc(key)+'</dt><dd>'+esc(value if value not in ('', None) else '—')+'</dd>'
+            for key,value in extra.items())+'</dl></details>')
     rate = f'{100*len(success)/len(eligible):.1f}%' if eligible else '—'
-    cards = [f'目标 {len(goals)} 个', f'成功 {len(success)} / 完成 {len(eligible)}（{rate}）',
-             '平均估计位置误差 '+fmt(statistics.mean(errors) if errors else None)+f' cm（n={len(errors)}）',
-             '最大估计位置误差 '+fmt(max(errors) if errors else None)+' cm']
+    failed = sum(g['result'] != 'succeeded' for g in eligible)
+    other = len(goals)-len(eligible)
+    cards = [('导航成功率', rate, f'成功 {len(success)} / 已完成 {len(eligible)} 个'),
+             ('未到达', str(failed)+' 个', f'另有取消、换目标、中断或部分记录 {other} 个，不计成功率'),
+             ('平均到达位置误差', fmt(statistics.mean(errors) if errors else None,1)+' cm', f'定位估计 · {len(errors)} 个有效误差样本'),
+             ('最大到达位置误差', fmt(max(errors) if errors else None,1)+' cm', '只统计成功到达的目标')]
     if manual_errors:
-        cards.append(f'人工实测平均/最大误差 {fmt(statistics.mean(manual_errors))} / '
-                     f'{fmt(max(manual_errors))} cm（n={len(manual_errors)}）')
+        cards.append(('人工实测平均误差', fmt(statistics.mean(manual_errors),1)+' cm', f'人工填写 · {len(manual_errors)} 个目标'))
     mode = MODE_NAMES.get(context.get('mode'), context.get('mode', '未知模式'))
-    warning_html = ''.join('<li>'+esc(warning)+'</li>' for warning in warnings)
-    pictures = ''.join('<figure><img alt="'+esc(title)+'" src="data:image/png;base64,'+data+'"><figcaption>'+esc(title)+'</figcaption></figure>' for title, data in figures)
     payload = json.dumps(context, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
     page = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>G1 导航评价报告</title><style>
-body{font:15px/1.65 system-ui,sans-serif;color:#20333e;background:#f1f5f7;margin:0}main{max-width:1120px;margin:auto;padding:28px}
-h1{margin:0}header,p,section,figure,details{margin-bottom:20px}header small{color:#55717e}.cards{display:flex;flex-wrap:wrap;gap:12px}.card,section,figure,details{background:white;border-radius:12px;padding:18px;box-shadow:0 2px 10px #20333e0b}.card{flex:1;min-width:170px;font-weight:650}.notice{background:#fff3d7;padding:14px;border-radius:10px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:10px;text-align:left;border-bottom:1px solid #e0e8ec}th{color:#47616e}figure{margin:0 0 20px}img{width:100%;height:auto}figcaption,small{color:#55717e}summary{cursor:pointer;font-weight:600}dl{display:grid;grid-template-columns:minmax(160px,1fr) 3fr;gap:8px}dd{margin:0;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#146b84}
+*{box-sizing:border-box}body{font:15px/1.65 system-ui,sans-serif;color:#253b48;background:#f2f5f7;margin:0}main{max-width:1240px;margin:auto;padding:30px 24px}h1{margin:0;font-size:28px}h2{font-size:19px;margin:0 0 16px}header{margin-bottom:22px}header p{margin:4px 0;color:#607480}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:22px}.card,section,figure,details.panel{background:#fff;border:1px solid #e3e9ed;border-radius:12px;padding:20px}.card span,.card small{display:block;color:#607480}.card strong{display:block;font-size:28px;margin:5px 0}.card small{font-size:12px}.notice{border-left:3px solid #dc9e28;padding:10px 14px;background:#fff7e6;margin:14px 0}.muted,small,figcaption{color:#617783;font-size:13px}.muted{margin-bottom:0}section,figure,details.panel{margin:0 0 20px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:12px 9px;text-align:left;vertical-align:top;border-bottom:1px solid #e8eef1;white-space:nowrap}th{font-size:12px;color:#617783;background:#f7fafb}td small{display:block;font-size:12px}.reason{white-space:normal;min-width:210px;max-width:330px;overflow-wrap:anywhere}.badge{display:inline-block;border-radius:5px;padding:2px 8px;font-size:13px}.good{color:#18714e;background:#e9f5ef}.bad{color:#a53c35;background:#fceeea}.neutral{color:#6d6554;background:#f3f0e9}.planners{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding-bottom:16px;border-bottom:1px solid #e8eef1}.planners span,.frequency-grid span{display:block;color:#617783;font-size:12px}.planners strong{font-size:17px}.frequency-grid{display:flex;flex-wrap:wrap;gap:16px 30px;margin-top:16px}.frequency-grid strong{font-size:14px;font-weight:600}figure{padding:12px}img{width:100%;height:auto}figcaption{padding:2px 8px}summary{cursor:pointer;font-weight:600}.panel>summary{font-size:17px}.panel[open]>summary{margin-bottom:16px}.goal-detail{padding:12px 0;border-bottom:1px solid #e8eef1}.goal-detail summary{font-size:14px}dl{display:grid;grid-template-columns:minmax(170px,1fr) 3fr;gap:8px}dd{margin:0;overflow-wrap:anywhere}a{color:#176a82;text-decoration:none}a:hover{text-decoration:underline}.data-links{font-size:13px;margin-bottom:0}.data-links a{margin-right:16px}@media(max-width:780px){main{padding:18px 12px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.planners{grid-template-columns:1fr}.card strong{font-size:23px}dl{grid-template-columns:1fr 1fr}}@media print{body{background:white}main{max-width:none;padding:0}.card,section,figure{break-inside:avoid}.scroll{overflow:visible}table{font-size:11px}th,td{padding:7px 4px}}
 </style></head><body><main>'''
-    page += '<header><h1>G1 导航评价报告</h1><small>'+esc(context.get('started_at', ''))+' · '+esc(mode)+' · 地图 '+esc(context.get('map_name', ''))+'</small></header>'
-    page += '<p class="notice">位置与朝向误差来自定位估计，不能替代卷尺实测；取消、中断和中途加入的任务不计入成功率分母。缺失数据用“—”显示。'
-    if not context.get('finished_at'):
-        page += '本轮记录尚未结束，当前报告是已保存数据的快照。'
-    if context.get('recording_error') or context.get('dropped_samples'):
-        page += '本轮记录不完整，汇总仅基于已保存结果，请结合完整性说明查看。'
+    started_label = context.get('started_at', '')
+    try:
+        started_label = datetime.fromisoformat(started_label).strftime('%Y-%m-%d %H:%M:%S')
+    except (ValueError, TypeError):
+        pass
+    page += '<header><h1>G1 导航评价报告</h1><p>'+esc(started_label)+' · '+esc(mode)+' · 地图 '+esc(context.get('map_name', ''))+'</p>'
+    page += '<small>位置与朝向误差来自定位估计；真实作业精度需独立实测。'
     if context.get('mode') != 'hardware':
-        page += '本轮为'+esc(mode)+'，结果不代表真实机器人性能。'
-    page += '</p><div class="cards">'+''.join('<div class="card">'+esc(card)+'</div>' for card in cards)+'</div>'
-    page += '<section><h2>每个目标的成绩</h2><div class="scroll"><table><thead><tr>'+''.join('<th>'+name+'</th>' for name in ['目标', '结果', '估计位置误差/cm', '估计朝向误差/°', '耗时/s', '停顿', '重规划', '路程/m'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>'
+        page += '本轮为'+esc(mode)+'，不能当作实机测试成绩。'
+    page += '</small></header>'
+    if not context.get('finished_at'):
+        page += '<p class="notice">记录尚未结束，当前为已保存数据的快照。</p>'
+    if context.get('recording_error') or context.get('dropped_samples') or context.get('trace_limit_reached'):
+        page += '<p class="notice">本轮记录不完整，汇总仅基于已保存数据。请查看末尾的数据说明。</p>'
+    page += '<div class="cards">'+''.join('<div class="card"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></div>' for title,value,note in cards)+'</div>'
+    page += setup_html
+    page += '<section><h2>各目标的结果</h2><div class="scroll"><table><thead><tr>'+''.join('<th>'+name+'</th>' for name in ['目标位置', '结果', '用时 / s', '位置误差 / cm', '朝向误差 / °', '路程 / m', '停顿', '失败原因 / 结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>'
     if not goals:
-        page += '<p>本轮未捕获已接受的导航目标。只打开导航但没有设置目标时，不会生成虚假的成绩。</p>'
-    page += '<p><a href="goals.csv">下载每个目标的数据</a> · <a href="trace.csv">下载过程数据</a></p></section>'
-    page += pictures+''.join(details)
-    page += '<section><h2>统计口径与完整性</h2><p>停顿：开始运动后，平移低于 0.02 m/s 且转向低于 0.03 rad/s 持续至少 1 s；排除已知目标 0.30 m 内的调整。路程由连续有效里程计计算；横移/后退占比按机身速度积分。重规划按规划 Action 的不同 UUID 计数。终点优先使用站稳后的 0.8 s 平均；未能等待时使用完成时刻快照并标注。数据中断、目标未捕获时，不推算精度。</p>'
-    page += '<p>原始数据以 CSV 为准，长测试图表会抽稀。相机时间间隔由本机单调时钟统计，不冒充跨电脑端到端延迟；相机已接纳帧率、本机发布帧率与 RViz 渲染帧率不同。</p>'
-    page += '<p>测试结束后可在 goals.csv 的 manual_* 列补填真实误差、碰撞和接管次数，再执行 <code>bash scripts/start.sh report '+esc(str(directory.relative_to(ROOT)) if directory.is_relative_to(ROOT) else str(directory))+'</code> 重新生成报告。</p>'
+        page += '<p>本轮未记录到已接受的导航目标。</p>'
+    page += '<p class="muted">取消、换目标、中断及中途加入记录的任务不计入成功率。“日志线索”说明结束前发生了什么，不等于已经确认根因。</p>'
+    if any(g.get('result') == 'succeeded' and not g.get('target_source') for g in goals):
+        page += '<p class="muted">部分目标未记录原始坐标，无法核验误差；这些目标的结果按导航系统返回状态显示。</p>'
+    page += '<p class="data-links"><a href="goals.csv">下载目标数据 CSV</a><a href="trace.csv">下载过程数据 CSV</a></p></section>'
+    def picture(item):
+        title,data = item
+        return '<figure><img alt="'+esc(title)+'" src="data:image/png;base64,'+data+'"><figcaption>'+esc(title)+'</figcaption></figure>'
+    if figures:
+        page += '<section><h2>本次行走轨迹</h2>'+picture(figures[0])+'</section>'
+    if len(figures)>1:
+        page += '<details class="panel"><summary>速度、异常与资源曲线（排查问题时展开）</summary>'+''.join(picture(item) for item in figures[1:])+'</details>'
+    if details:
+        page += '<details class="panel"><summary>各目标补充数据</summary><p class="muted">规划请求和路径更新包含正常的周期重规划，并非失败次数。</p>'+''.join(details)+'</details>'
+    page += '<details class="panel"><summary>数据说明与记录完整性</summary><ul><li>成功率只统计完整记录且已结束为成功或失败的任务。等待通路的任务仍在执行；退出记录时未完成，记为中断。</li><li>到达同时检查位置与朝向。系统返回成功却超出容差时，标为“未到达（系统报成功）”。未捕获原始目标时不推算误差。</li><li>终点优先取站稳后0.8秒的平均定位；无法等待时使用结束快照。定位缺失时显示“—”。</li><li>停顿指开始运动后平移与转向均很小，持续至少1秒；排除已知目标30 cm内的调整。</li><li>地图轨迹来自定位估计。相机图表是接收和发布帧率，不是RViz帧率或端到端延迟。</li><li>长测试图表会抽稀，失败说明仍检查完整过程数据。未知原因明确标注，不把一般警告当作失败原因。</li></ul>'
     if warnings:
-        page += '<ul>'+warning_html+'</ul>'
-    display_context = dict(context)
-    if 'map' in context:
-        display_context['map'] = {key: value if key != 'snapshot_png' else '地图快照已内嵌到本报告'
-                                  for key, value in context['map'].items()}
-    page += '<details><summary>配置、版本和运行统计</summary><pre>'+esc(json.dumps(display_context, ensure_ascii=False, indent=2))+'</pre></details></section>'
+        page += '<ul>'+''.join('<li>'+esc(warning)+'</li>' for warning in warnings)+'</ul>'
+    page += '<p class="muted">人工实测误差、碰撞、接管次数及备注可补填到目标CSV，再重新生成报告。版本和原始配置保存在报告的内嵌记录中，原始过程保留在CSV。</p></details>'
     page += '<script id="evaluation-context" type="application/json">'+payload+'</script></main></body></html>'
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
                                      prefix='.report-', suffix='.tmp', delete=False) as stream:
@@ -720,19 +1127,38 @@ class LoadGauge:
         return self.values
 
 
-def session_context(config, mode, started, config_path):
+def session_context(config, mode, started, config_path, map_yaml=None, nav_config=None):
     def git(*args):
         try:
             return subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True,
                                   text=True, timeout=2, check=True).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return 'unknown'
-    context = dict(schema_version=1, started_at=started.isoformat(timespec='seconds'), mode=mode,
+    context = dict(schema_version=2, source_age_basis='bridge_snapshot',
+                   started_at=started.isoformat(timespec='seconds'), started_unix_s=started.timestamp(), mode=mode,
                    map_name=config['map_name'], hardware=config, hardware_sha256=digest(config_path),
                    recorder_cpu_basis='system', logical_cpu_count=os.cpu_count(),
                    code_commit=git('rev-parse', 'HEAD'), working_tree=git('status', '--short'),
-                   generated_nav_sha256=digest(ROOT / 'config/generated/nav2.yaml'), warnings=[])
-    map_yaml = ROOT / 'maps' / config['map_name'] / 'map.yaml'
+                   generated_nav_sha256=digest(nav_config or ROOT / 'config/generated/nav2.yaml'), warnings=[])
+    try:
+        nav = yaml.safe_load(Path(nav_config or ROOT/'config/generated/nav2.yaml').read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        nav = {}
+    context['navigation_setup'] = navigation_setup(config, nav)
+    if mode in ('gazebo','mujoco'):
+        source = config.get('simulation', {}).get('localization', 'ground_truth')
+        context['localization_source'] = source
+        context['map_source'] = config.get('simulation', {}).get('map_source', 'scene')
+        if source == 'lio':
+            map_description = ('仿真传感器经实机建图链导出的地图' if context['map_source'] == 'slam'
+                               else '场景几何先验地图')
+            gait = ('关节来自公开策略和MuJoCo接触动力学，不是实机SDK步态' if mode == 'mujoco'
+                    else '关节为运动显示动画，不是双足动力学')
+            context['warnings'].append(MODE_NAMES[mode]+'使用模拟雷达/IMU与 FAST-LIO + GICP，使用'+map_description+
+                '；'+gait+'，不代表实机精度。')
+        else:
+            context['warnings'].append(MODE_NAMES[mode]+'使用真值定位；本报告不代表实机定位精度或原厂步态表现。')
+    map_yaml = Path(map_yaml) if map_yaml else ROOT / 'maps' / config['map_name'] / 'map.yaml'
     if map_yaml.is_file():
         info = yaml.safe_load(map_yaml.read_text())
         image = (map_yaml.parent / info['image']).resolve()
@@ -741,18 +1167,20 @@ def session_context(config, mode, started, config_path):
     return context
 
 
-def record(config_path, mode, output_dir):
+def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav_config=None):
     from common import validate_config, dds_settings, dds_environment, require_dds
     config = yaml.safe_load(Path(config_path).read_text())
     validate_config(config)
     choice = dds_settings(config)['navigation']
     require_dds(choice)
-    environment = dds_environment(choice, domain=config['ros_domain_id'])
+    environment = dds_environment(choice, domain=config['ros_domain_id'],
+        cyclone_uri=os.environ.get('CYCLONEDDS_URI') if mode in ('gazebo','mujoco') else None)
     os.environ.clear()
     os.environ.update(environment)
     os.nice(10)
     import rclpy
     from rclpy.node import Node
+    from rclpy.parameter import Parameter
     from rclpy.duration import Duration
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.time import Time
@@ -768,9 +1196,10 @@ def record(config_path, mode, output_dir):
     from tf2_msgs.msg import TFMessage
 
     started = datetime.now().astimezone()
-    directory = Path(output_dir) / (started.strftime('%Y%m%d_%H%M%S_%f')+'_'+mode)
-    context = session_context(config, mode, started, config_path)
+    directory = Path(output_dir) / session_name(started, mode, config['map_name'])
+    context = session_context(config, mode, started, config_path, map_yaml, nav_config)
     writer = SessionWriter(directory)
+    directory = writer.directory  # Same-second starts may have a numbered suffix.
     basic_report(directory, context)
     stop_requested = False
 
@@ -787,7 +1216,8 @@ def record(config_path, mode, output_dir):
 
     class Recorder(Node):
         def __init__(self):
-            super().__init__('g1_navigation_metrics')
+            super().__init__('g1_navigation_metrics', parameter_overrides=[
+                Parameter('use_sim_time', value=use_sim_time)])
             self.metrics = Metrics(config, mode, self.get_clock().now().nanoseconds*1e-9, writer)
             self.buffer = Buffer(cache_time=Duration(seconds=5))
             # Late subscribers need reliable transient-local delivery of latched static TF.
@@ -797,8 +1227,11 @@ def record(config_path, mode, output_dir):
             self.odom = None
             self.loc = None
             self.command = None
+            self.recovery = None
             self.camera = None
             self.camera_summary = {}
+            self.controller_timing = None
+            self.obstacle_status = {}
             self.quality = None
             self.events = deque(maxlen=32)
             self.warnings = deque(maxlen=100)
@@ -812,9 +1245,15 @@ def record(config_path, mode, output_dir):
             self.create_subscription(Odometry, '/odom', self.on_odom, best)
             self.create_subscription(PoseWithCovarianceStamped, '/localization_pose', self.on_localization, best)
             self.create_subscription(PoseStamped, '/goal_pose', self.on_target, best)
-            self.create_subscription(NavPath, '/plan', self.on_plan, QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+            # Native planner publishes reliable/volatile Path; the restored
+            # controller no longer exposes a separate active-path publisher.
+            self.create_subscription(NavPath, '/plan', self.on_plan,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
             self.create_subscription(String, '/g1_cmd_status', self.on_command, best)
+            self.create_subscription(String, '/g1_navigation/recovery_status', self.on_recovery, best)
             self.create_subscription(String, '/g1_camera/status', self.on_camera, best)
+            self.create_subscription(String, '/g1_navigation/controller_timing', self.on_controller_timing, best)
+            self.create_subscription(String, '/g1_navigation/obstacle_status', self.on_obstacle_status, best)
             self.create_subscription(String, '/localization_status', self.on_quality, best)
             self.create_subscription(Log, '/rosout', self.on_log, best)
             for name, action in [('navigate_to_pose', NavigateToPose), ('navigate_through_poses', NavigateThroughPoses)]:
@@ -865,6 +1304,8 @@ def record(config_path, mode, output_dir):
 
         def pose(self):
             now = time.monotonic()
+            if self.quality and self.quality[0].get('healthy') is False:
+                return None
             if (self.fresh_odom(now) is None or self.loc is None
                     or now-self.loc[1] > config['localization_timeout']
                     or not -0.2 <= self.ros_time()-self.loc[0] <= config['localization_timeout']):
@@ -921,7 +1362,9 @@ def record(config_path, mode, output_dir):
                 stride = max(1, math.ceil(len(message.poses)/300))
                 points = [[pose.pose.position.x, pose.pose.position.y] for pose in message.poses[::stride]]
                 if points and all(number(value) is not None for point in points for value in point):
-                    self.metrics.plan(points)
+                    signature = json.dumps([[p.pose.position.x,p.pose.position.y,heading(p.pose.orientation)]
+                                            for p in message.poses],separators=(',', ':'))
+                    self.metrics.plan(points, signature)
 
         def decode(self, message):
             if len(message.data) > 64000:
@@ -949,6 +1392,12 @@ def record(config_path, mode, output_dir):
                 summary = self.source_stats.setdefault(name, dict(max_gap_s=0.0))
                 summary['max_gap_s'] = max(summary['max_gap_s'], number(metric.get('max_gap_s')) or 0)
 
+        def on_recovery(self, message):
+            value = self.decode(message)
+            if value is not None:
+                self.recovery = value, time.monotonic()
+                self.metrics.recovery(value, self.recovery[1])
+
         def on_camera(self, message):
             value = self.decode(message)
             if value is not None:
@@ -963,12 +1412,32 @@ def record(config_path, mode, output_dir):
 
         def on_log(self, message):
             if message.name.endswith('bt_navigator') and 'Received goal preemption request' in message.msg:
-                self.metrics.preemptions.append(stamp_seconds(message.stamp))
+                # /rosout stamps use the logging system clock, including when
+                # Actions use /clock. Correlate this observed event in the
+                # Action clock, still requiring a separate new Action UUID.
+                self.metrics.preemptions.append(self.ros_time())
             if message.level >= 30 and message.name != self.get_name():
+                self.metrics.diagnostic(message.name, message.msg, time.monotonic())
                 text = message.name+': '+message.msg[:350]
                 if not self.warnings or self.warnings[-1]['text'] != text:
                     self.warnings.append(dict(t_s=round(time.monotonic()-self.metrics.start_mono, 3), text=text))
                     self.events.append(text)
+
+        def on_controller_timing(self, message):
+            try:
+                data = json.loads(message.data)
+                if isinstance(data, dict):
+                    self.controller_timing = data, time.monotonic()
+            except (ValueError, TypeError):
+                pass
+
+        def on_obstacle_status(self, message):
+            try:
+                data = json.loads(message.data)
+                if isinstance(data, dict) and data.get('costmap') in ('local', 'global'):
+                    self.obstacle_status[data['costmap']] = data, time.monotonic()
+            except (ValueError, TypeError):
+                pass
 
         def tick(self):
             now = time.monotonic()
@@ -980,22 +1449,11 @@ def record(config_path, mode, output_dir):
             if self.command:
                 data, received = self.command
                 age = now-received
-                row['cmd_status_age_s'] = age
-                if age <= 1.5:
-                    row.update(state=data.get('state', ''), blocked='|'.join(data.get('blocked', [])),
-                               guard_scale=data.get('collision_guard_scale'),
-                               _no_motion_s=data.get('requested_without_motion_s', 0))
-                    for key, prefix in [('input', 'request'), ('output', 'output')]:
-                        values = data.get(key, [])
-                        if isinstance(values, list) and len(values) == 3:
-                            row.update(zip([prefix+'_vx_mps', prefix+'_vy_mps', prefix+'_wz_rps'], values))
-                    for name in ['cmd', 'controller', 'odom', 'cloud', 'marking', 'localization']:
-                        info = data.get('input_metrics', {}).get(name, {})
-                        value = number(info.get('age_s', data.get('last_valid_age_s', {}).get(name)))
-                        row[name+'_age_s'] = value+age if value is not None else None
-                        row[name+'_hz'] = self.rates.get(name)
-                else:
-                    row.update(state='status_missing', blocked='status_observation_timeout')
+                row.update(command_snapshot(data, age, self.rates))
+            if self.recovery and now-self.recovery[1] <= 1.5:
+                data = self.recovery[0]
+                row.update(recovery_state=data.get('state'), recovery_reason=data.get('reason'),
+                           route_wait_s=data.get('waiting_s'), route_attempts=data.get('attempts'))
             if self.loc:
                 row['localization_age_s'] = self.ros_time()-self.loc[0]
             if self.camera:
@@ -1010,9 +1468,21 @@ def record(config_path, mode, output_dir):
                            camera_stall_count=data.get('receive_stall_count'))
             if self.quality and now-self.quality[1] <= config['localization_timeout']:
                 row.update(fitness_m2=self.quality[0].get('fitness_m2'), inlier_ratio=self.quality[0].get('inlier_ratio'))
+            if self.controller_timing and now-self.controller_timing[1] <= 2.0:
+                data = self.controller_timing[0]
+                row.update(controller_compute_p99_ms=data.get('compute_p99_ms'),
+                           controller_compute_max_ms=data.get('compute_max_ms'),
+                           controller_compute_overruns=data.get('overruns'))
+            for role, (data, received) in self.obstacle_status.items():
+                if now-received <= 2.0:
+                    row.update({role+'_'+field: data.get(source) for field, source in [
+                        ('obstacle_layer_peak_ms', 'layer_peak_ms'),
+                        ('obstacle_active_cells', 'active_cells'),
+                        ('near_retained_cells', 'near_retained_cells'),
+                        ('ray_cleared_bands', 'ray_cleared_bands'), ('expired_bands', 'expired_bands')]})
             row['event'] = ' | '.join(self.events)
             self.events.clear()
-            self.metrics.sample(row, now, pose, odom)
+            self.metrics.sample(row, now, pose, odom, self.ros_time())
             problem = writer.error or ('轨迹达到 100 MiB 上限，停止增加过程数据，目标结果继续保存' if writer.limit_reached else None)
             if problem and problem != self.last_disk_warning:
                 self.get_logger().warning('评价记录受限：'+problem+'；导航不受记录进程控制')
@@ -1027,7 +1497,7 @@ def record(config_path, mode, output_dir):
             executor.spin_once(timeout_sec=0.05)
     finally:
         if node:
-            node.metrics.close(time.monotonic(), node.pose())
+            node.metrics.close(time.monotonic(), node.pose(), node.ros_time())
             context.update(first_localization_s=node.metrics.first_localization_s,
                            recorded_samples=node.metrics.samples, source_metrics=node.source_stats,
                            recorder_max_sample_gap_s=node.metrics.max_sample_gap_s,
@@ -1061,6 +1531,9 @@ def main():
     parser.add_argument('--config', type=Path, default=ROOT / 'config/hardware.yaml')
     parser.add_argument('--mode', choices=list(MODE_NAMES), default='dry_run')
     parser.add_argument('--output-dir', type=Path, default=OUTPUT)
+    parser.add_argument('--use-sim-time', action='store_true', help='使用仿真时钟；实机不使用')
+    parser.add_argument('--map-yaml', type=Path, help='本次测试地图；默认读取当前地图配置')
+    parser.add_argument('--nav-config', type=Path, help='本次运行的Nav2配置，用于记录规划器和频率快照')
     parser.add_argument('--report', nargs='?', const='latest', metavar='测试目录')
     args = parser.parse_args()
     if args.report is not None:
@@ -1068,12 +1541,12 @@ def main():
             candidates = [path.parent for path in OUTPUT.glob('*/goals.csv')]
             if not candidates:
                 parser.error('项目 logs/evaluation/ 中还没有测试记录')
-            directory = max(candidates, key=lambda path: path.name)
+            directory = max(candidates, key=session_sort_key)
         else:
             directory = Path(args.report).expanduser()
         print('导航评价报告：'+str(build_report(directory)))
     else:
-        record(args.config, args.mode, args.output_dir)
+        record(args.config, args.mode, args.output_dir, args.use_sim_time, args.map_yaml, args.nav_config)
 
 
 if __name__ == '__main__':

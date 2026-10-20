@@ -14,7 +14,7 @@ bash scripts/start.sh navigation
 
 导航默认只显示拟发送速度。实机移动使用 `navigation enable_motion:=true`，完整操作步骤见 [项目 README](../README.md)。
 
-两个启动文件都支持 `rviz:=false`、`enable_robot_model:=false` 和 `enable_joint_feedback:=false`。机器人模型由 `robot_profile` 选择，默认 `g1_29dof_rev_1_0`。
+两个启动文件都支持 `rviz:=false`。模型与关节反馈可在建图或拟输出检查时通过 `enable_robot_model:=false`、`enable_joint_feedback:=false` 关闭；实机导航需要两者开启，用于过滤摆动肢体的自身回波。机器人模型由 `robot_profile` 选择，默认 `g1_29dof_rev_1_0`。
 
 导航默认并行启动 PC2 相机，在 RViz 左下显示画面；`camera:=false` 跳过自动启动，`rviz:=false` 时也跳过。相机启动失败不终止导航，关闭导航不停止 PC2 相机服务。独立启停命令见 [操作入口](../scripts/README.md)。
 

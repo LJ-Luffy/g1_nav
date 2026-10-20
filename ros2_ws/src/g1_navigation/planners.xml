@@ -1,0 +1,5 @@
+<library path="g1_goal_planner">
+  <class type="g1_navigation::G1RoutePlanner" base_class_type="nav2_core::GlobalPlanner">
+    <description>Native Smac 2D / NavFn search with rectangular transit verification and bounded detour search.</description>
+  </class>
+</library>

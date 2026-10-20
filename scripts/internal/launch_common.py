@@ -1,17 +1,21 @@
-"""Launch helpers. Hardware validation runs only during actual launch, not --show-args."""
+"""建图与导航共用启动组件；实际启动时检查硬件，--show-args仅显示参数。"""
 import json
 import hashlib
+import math
 import os
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import numpy as np
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess, LogInfo, SetEnvironmentVariable, UnsetEnvironmentVariable
 from launch_ros.actions import Node
 from common import (config_digest, validate_config, sensor_in_base, dds_settings,
-                    dds_rmw, require_dds, DDS_PROFILE_VARIABLES)
+                    dds_rmw, require_dds, DDS_PROFILE_VARIABLES, saved_map_resolution)
 from unitree_joint_state_bridge import load_profile
+from common import rotation_from_rpy
 
 
 def ready_config(root):
@@ -19,9 +23,24 @@ def ready_config(root):
     config = yaml.safe_load(config_path.read_text())
     validate_config(config, require_verified=True)
     require_dds(dds_settings(config)['navigation'])
-    state = json.loads((root / 'config' / 'generated' / 'generated_state.json').read_text())
-    if state['project_root'] != str(root) or state['hardware_sha256'] != config_digest(config_path):
-        raise RuntimeError('配置文件尚未生成或已修改，请运行 bash scripts/start.sh config')
+    generated = root / 'config' / 'generated'
+    try:
+        state = json.loads((generated / 'generated_state.json').read_text())
+        outputs = {'fastlio.yaml', 'MID360_config.json', 'rtabmap_mapping.yaml',
+                   'gicp_localization.yaml', 'nav2.yaml'}
+        valid = (state['version'] == 2 and state['project_root'] == str(root) and
+                 state['hardware_sha256'] == config_digest(config_path) and
+                 math.isclose(state['map_resolution'], saved_map_resolution(root, config),
+                              rel_tol=1e-7, abs_tol=1e-9) and
+                 bool(state['inputs_sha256']) and
+                 all(config_digest(path) == value for path, value in state['inputs_sha256'].items()) and
+                 set(state['outputs_sha256']) == outputs and
+                 all(config_digest(generated / name) == value
+                     for name, value in state['outputs_sha256'].items()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise RuntimeError('运行配置缺失、已修改或与地图分辨率不一致，请运行 bash scripts/start.sh config')
     # 只读检查：不修改网卡，不建立 G1 连接。
     if not (Path('/sys/class/net') / config['network_interface']).is_dir():
         raise RuntimeError('hardware.yaml 中的有线网卡在本机不存在')
@@ -49,8 +68,12 @@ def sdk_environment(config):
 
 
 def python_process(root, name, config_file, ros_args=None, env=None):
+    # Small 3x3 transforms/point-cloud batches do not benefit from BLAS thread
+    # pools. Match simulation: avoid oversubscribing CPU while Nav2 is solving.
+    numerical_env = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1'}
     return ExecuteProcess(cmd=['/usr/bin/python3', str(root / 'scripts' / 'internal' / name),
-        '--config', str(config_file)] + (ros_args or []), output='screen', additional_env=env or {})
+        '--config', str(config_file)] + (ros_args or []), output='screen',
+        additional_env={**numerical_env, **(env or {})})
 
 
 def robot_visualization(root, hardware, profile_name, connect_feedback):
@@ -88,10 +111,66 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
         bridge]
 
 
-def frontend(root, config, navigation=False):
+def self_filter_geometry(root, profile_name):
+    """Small per-link bounds of the verified visual meshes, never a walking-column mask.
+
+    Foot collision geometries in the upstream URDF are contact spheres rather
+    than the complete shoe, so use the visual mesh bounds for self returns.
+    Bounds stay in each link's own frame and follow measured joints in C++.
+    """
+    profile = load_profile(root / 'config/robot_models.yaml', profile_name)
+    share = Path(get_package_share_directory(profile['description_package']))
+    urdf = share / profile['urdf_relative_path']
+    raw = urdf.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != profile['upstream_urdf_sha256']:
+        raise RuntimeError(f'自身过滤模型校验失败：{urdf}')
+    links, lows, highs = [], [], []
+    for link in ET.fromstring(raw).findall('link'):
+        chunks = []
+        for visual in link.findall('visual'):
+            mesh = visual.find('geometry/mesh')
+            if mesh is None:
+                continue
+            filename = mesh.attrib['filename']
+            if filename.startswith('package://'):
+                package, relative = filename[len('package://'):].split('/', 1)
+                path = Path(get_package_share_directory(package)) / relative
+            else:
+                path = urdf.parent / filename
+                if not path.is_file():
+                    path = share / filename
+            data = path.read_bytes()
+            count = int.from_bytes(data[80:84], 'little')
+            if count <= 0 or len(data) != 84 + count*50:
+                raise ValueError(f'自身过滤需要有效的二进制 STL：{path}')
+            facets = np.frombuffer(data, dtype=np.dtype([
+                ('normal', '<f4', (3,)), ('vertices', '<f4', (3, 3)), ('attribute', '<u2')]), offset=84)
+            points = facets['vertices'].reshape(-1, 3).astype(float)
+            scale = np.fromstring(mesh.get('scale', '1 1 1'), sep=' ')
+            origin = visual.find('origin')
+            xyz = np.fromstring(origin.get('xyz', '0 0 0') if origin is not None else '0 0 0', sep=' ')
+            rpy = np.fromstring(origin.get('rpy', '0 0 0') if origin is not None else '0 0 0', sep=' ')
+            if (any(len(v) != 3 or not np.isfinite(v).all() for v in (scale, xyz, rpy))
+                    or np.any(scale <= 0) or not np.isfinite(points).all()):
+                raise ValueError(f'自身过滤网格外参无效：{link.attrib["name"]}')
+            chunks.append((points*scale) @ rotation_from_rpy(np.rad2deg(rpy)).T + xyz)
+        if chunks:
+            points = np.concatenate(chunks)
+            links.append(link.attrib['name'])
+            lows.extend(points.min(axis=0).tolist())
+            highs.extend(points.max(axis=0).tolist())
+    # Standing captures place shoulder returns up to 1.7 cm outside the visual
+    # mesh bounds; cover that measured model/range uncertainty per part only.
+    return dict(self_filter_links=links, self_filter_min=lows, self_filter_max=highs,
+                self_filter_sensor_frame='mid360_link', self_filter_padding=0.02,
+                self_filter_joint_count=profile['expected_joint_count'])
+
+
+def frontend(root, config, navigation=False, self_filter_profile=None):
     folder = root / 'config'
     generated = folder / 'generated'
     sensor_rotation, sensor_translation = sensor_in_base(config)
+    self_geometry = self_filter_geometry(root, self_filter_profile) if self_filter_profile else {}
     return [
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
              name='livox_lidar_publisher', output='screen', parameters=[{
@@ -105,6 +184,7 @@ def frontend(root, config, navigation=False):
         Node(package='g1_navigation', executable='livox_cloud_converter',
              name='livox_cloud_converter', output='screen', parameters=[{
                  'min_range': config['scan_min_range'],
+                 'navigation_min_range': config.get('collision_guard', {}).get('min_range', 0.20),
                  'max_range': config['scan_max_range'],
                  'navigation_filter': navigation,
                  'obstacle_min_height': config['obstacle_min_height'],
@@ -112,7 +192,8 @@ def frontend(root, config, navigation=False):
                  'sensor_in_base_translation': sensor_translation.tolist(),
                  'sensor_in_base_rotation': sensor_rotation.reshape(-1).tolist(),
                  'max_navigation_cloud_age': float(config['sensor_timeout']),
-                 'self_filter_footprint': [float(value) for point in config['footprint'] for value in point]}])]
+                 'self_filter_footprint': [float(value) for point in config.get('body_footprint', config['footprint']) for value in point],
+                 **self_geometry}])]
 
 
 def mapping_backend(root):
