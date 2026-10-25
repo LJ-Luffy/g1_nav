@@ -220,7 +220,9 @@ pause_time_s longest_pause_s pause_reasons planning_attempts replans recoveries
 guard_stop_count guard_slow_time_s requested_without_motion_s data_missing_time_s
 camera_stall_count camera_max_gap_s camera_mean_receive_fps camera_unknown_time_s
 manual_position_error_cm manual_yaw_error_deg manual_collision_count manual_takeover_count
-manual_note failure_reason failure_source first_plan last_plan'''.split()
+manual_note failure_reason failure_source first_plan last_plan
+truth_end_x_m truth_end_y_m truth_end_yaw_rad truth_position_error_m truth_yaw_error_deg
+truth_measurement truth_arrival_ok end_localization_error_m'''.split()
 TRACE_FIELDS = '''t_s sample_gap_s goal_id x_m y_m yaw_rad pose_valid odom_x_m odom_y_m vx_mps vy_mps wz_rps
 request_vx_mps request_vy_mps request_wz_rps output_vx_mps output_vy_mps output_wz_rps
 state blocked recovery_state recovery_reason route_wait_s route_attempts
@@ -235,7 +237,49 @@ local_obstacle_layer_peak_ms global_obstacle_layer_peak_ms
 local_obstacle_active_cells global_obstacle_active_cells
 local_near_retained_cells global_near_retained_cells
 local_ray_cleared_bands global_ray_cleared_bands
-local_expired_bands global_expired_bands event'''.split()
+local_expired_bands global_expired_bands
+speed_mps truth_pose_valid truth_x_m truth_y_m truth_yaw_rad
+truth_vx_mps truth_vy_mps truth_wz_rps truth_speed_mps
+localization_error_m localization_yaw_error_deg event'''.split()
+
+
+class GroundTruthSamples:
+    """Read-only timestamp association; never extrapolate or fit away drift."""
+    def __init__(self):
+        self.samples=deque(maxlen=300)
+
+    def add(self, stamp, pose, velocity):
+        if (number(stamp) is None or not all(number(v) is not None for v in (*pose,*velocity))
+                or (self.samples and stamp<=self.samples[-1]['stamp'])):
+            return
+        self.samples.append(dict(stamp=stamp,pose=tuple(pose),velocity=tuple(velocity)))
+
+    def at(self, stamp):
+        if not self.samples or stamp is None:
+            return None
+        values=list(self.samples);i=bisect.bisect_left([p['stamp'] for p in values],stamp)
+        if i<len(values) and abs(values[i]['stamp']-stamp)<1e-7:
+            return values[i]
+        if i==0 or i==len(values):
+            return None
+        a,b=values[i-1],values[i];dt=b['stamp']-a['stamp']
+        if dt>.10:
+            return None
+        f=(stamp-a['stamp'])/dt
+        angle=math.atan2(math.sin(b['pose'][2]-a['pose'][2]),math.cos(b['pose'][2]-a['pose'][2]))
+        return dict(stamp=stamp,pose=(a['pose'][0]+f*(b['pose'][0]-a['pose'][0]),
+            a['pose'][1]+f*(b['pose'][1]-a['pose'][1]),a['pose'][2]+f*angle),
+            velocity=tuple(x+f*(y-x) for x,y in zip(a['velocity'],b['velocity'])))
+
+    def latest(self, now, max_age):
+        if self.samples and -.2<=now-self.samples[-1]['stamp']<=max_age:
+            return self.samples[-1]
+        return None
+
+
+def mean_pose(values):
+    return (statistics.mean(p[0] for p in values),statistics.mean(p[1] for p in values),
+            math.atan2(sum(math.sin(p[2]) for p in values),sum(math.cos(p[2]) for p in values)))
 
 
 def number(value):
@@ -459,7 +503,7 @@ class Metrics:
         if goal and clue:
             goal['_failure_clue'] = clue, now
 
-    def simulation_failure(self, data, now, pose, ros_now):
+    def simulation_failure(self, data, now, pose, ros_now, truth=None):
         if not data.get('failed'):
             return
         goal=self.active()
@@ -474,8 +518,8 @@ class Metrics:
         goal.update(failure_reason=reason,failure_source='simulation_contact')
         # Keep the Action status intact; this outcome is independent physical
         # evidence, not a fabricated Action abort.
-        self.end_goal(goal,'failed',now,pose,ros_now)
-        self.write_goal(goal,pose,'terminal_snapshot' if pose else 'missing_pose')
+        self.end_goal(goal,'failed',now,pose,ros_now,truth)
+        self.write_goal(goal,pose,'terminal_snapshot' if pose else 'missing_pose',truth)
 
     def target(self, pose, ros_time):
         # A PoseStamped does not contain the Action UUID. Match by its request time.
@@ -533,7 +577,7 @@ class Metrics:
                 self.attach_planner(g, *event)
         return g
 
-    def status(self, action, statuses, now, ros_now, terminal_pose=None, recoveries=None):
+    def status(self, action, statuses, now, ros_now, terminal_pose=None, recoveries=None, terminal_truth=None):
         # Create newly accepted goals before resolving the old goal's terminal state.
         for goal_id, accepted_ros, state in statuses:
             if state in (1, 2, 3):
@@ -548,7 +592,7 @@ class Metrics:
                 g['recoveries'] = max(g['recoveries'], int(recoveries.get(goal_id, 0)))
             if not g['_ended'] and state in RESULTS:
                 g['action_status'] = state
-                self.end_goal(g, RESULTS[state], now, terminal_pose, ros_now)
+                self.end_goal(g, RESULTS[state], now, terminal_pose, ros_now, terminal_truth)
 
     def replaced(self, g):
         return (g['result'] == 'failed' and any(abs(stamp-g['_end_ros']) < 1.0 for stamp in self.preemptions)
@@ -601,18 +645,18 @@ class Metrics:
         g['_pause_start'] = None
         g['_pause_why'] = set()
 
-    def end_goal(self, g, result, now, pose, ros_now=None):
+    def end_goal(self, g, result, now, pose, ros_now=None, truth=None):
         if g['_ended']:
             return
         self.close_pause(g, now)
         g.update(result=result, end_s=now-self.start_mono,
                  duration_s=max(0, now-g['_start_mono']), _ended=True,
                  _end_ros=self.last_ros if ros_now is None else ros_now, _end_mono=now,
-                 _terminal_pose=pose)
+                 _terminal_pose=pose,_terminal_truth=truth)
         if result not in ('succeeded', 'failed'):
-            self.write_goal(g, pose, 'terminal_snapshot' if pose else 'missing_pose')
+            self.write_goal(g, pose, 'terminal_snapshot' if pose else 'missing_pose',truth)
 
-    def write_goal(self, g, pose, method):
+    def write_goal(self, g, pose, method, truth=None):
         if g['_written']:
             return
         g['measurement'] = method
@@ -621,6 +665,17 @@ class Metrics:
             if g['target_source']:
                 g['position_error_m'] = math.hypot(pose[0]-g['target_x_m'], pose[1]-g['target_y_m'])
                 g['yaw_error_deg'] = math.degrees(angle_distance(pose[2], g['target_yaw_rad']))
+        if truth is not None:
+            g['truth_end_x_m'],g['truth_end_y_m'],g['truth_end_yaw_rad']=truth
+            g['truth_measurement']=method
+            if pose is not None:
+                g['end_localization_error_m']=math.hypot(pose[0]-truth[0],pose[1]-truth[1])
+            if g['target_source']:
+                g['truth_position_error_m']=math.hypot(truth[0]-g['target_x_m'],truth[1]-g['target_y_m'])
+                g['truth_yaw_error_deg']=math.degrees(angle_distance(truth[2],g['target_yaw_rad']))
+                nav=self.config.get('navigation',{})
+                g['truth_arrival_ok']=int(g['truth_position_error_m']<=nav.get('xy_goal_tolerance',.1) and
+                    g['truth_yaw_error_deg']<=math.degrees(nav.get('yaw_goal_tolerance',.15)))
         validate_arrival_result(g, self.config)
         if g['result'] == 'failed':
             for key, source in [('_terminal_reason', 'recovery_status'), ('_failure_clue', 'log_clue')]:
@@ -643,7 +698,7 @@ class Metrics:
         self.writer.put('goal', row)
         g['_written'] = True
 
-    def sample(self, row, now, pose, odom, ros_now=None):
+    def sample(self, row, now, pose, odom, ros_now=None, truth=None):
         ros_now = self.start_ros+now-self.start_mono if ros_now is None else ros_now
         self.observe_clock(now, ros_now)
         self.samples += 1
@@ -658,6 +713,13 @@ class Metrics:
                    pose_valid=int(pose is not None))
         if pose is not None:
             row.update(x_m=pose[0], y_m=pose[1], yaw_rad=pose[2])
+        if odom is not None:
+            row['speed_mps']=math.hypot(*odom['velocity'][:2])
+        if truth is not None:
+            row.update(truth_pose_valid=1,truth_x_m=truth[0],truth_y_m=truth[1],truth_yaw_rad=truth[2])
+            if pose is not None:
+                row['localization_error_m']=math.hypot(pose[0]-truth[0],pose[1]-truth[1])
+                row['localization_yaw_error_deg']=math.degrees(angle_distance(pose[2],truth[2]))
         if g:
             last = g['_last_sample']
             dt = 0 if last is None else max(0, now-last)
@@ -743,32 +805,32 @@ class Metrics:
                     ended['result'] = 'replaced'
                 if elapsed >= 0.5:
                     fallback = ended['_terminal_pose']
-                    self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose')
+                    self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose',ended.get('_terminal_truth'))
                 continue
             stationary = odom is not None and math.hypot(*odom['velocity'][:2]) < 0.02 and abs(odom['velocity'][2]) < 0.03
             if g is None and pose is not None and stationary:
-                ended['_settle'].append((now, pose))
+                ended['_settle'].append((now, pose,truth))
                 if ended['_settle'][-1][0]-ended['_settle'][0][0] >= 0.8:
                     values = [item[1] for item in ended['_settle']]
-                    mean_pose = (statistics.mean(v[0] for v in values), statistics.mean(v[1] for v in values),
-                                 math.atan2(sum(math.sin(v[2]) for v in values), sum(math.cos(v[2]) for v in values)))
-                    self.write_goal(ended, mean_pose, 'stationary_mean_0.8s')
+                    truth_values=[item[2] for item in ended['_settle'] if item[2] is not None]
+                    truth_mean=mean_pose(truth_values) if len(truth_values)==len(values) else None
+                    self.write_goal(ended, mean_pose(values), 'stationary_mean_0.8s',truth_mean)
             else:
                 ended['_settle'].clear()
             if not ended['_written'] and (g is not None or elapsed >= 2):
                 fallback = ended['_terminal_pose']
-                self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose')
+                self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose',ended.get('_terminal_truth'))
         self.writer.put('trace', row)
 
-    def close(self, now, pose, ros_now=None):
+    def close(self, now, pose, ros_now=None, truth=None):
         for g in self.goals.values():
             if not g['_ended']:
-                self.end_goal(g, 'interrupted', now, pose, ros_now)
+                self.end_goal(g, 'interrupted', now, pose, ros_now,truth)
             if not g['_written']:
                 if self.replaced(g):
                     g['result'] = 'replaced'
                 fallback = g['_terminal_pose']
-                self.write_goal(g, fallback, 'terminal_snapshot' if fallback else 'missing_pose')
+                self.write_goal(g, fallback, 'terminal_snapshot' if fallback else 'missing_pose',g.get('_terminal_truth'))
 
 
 def load_csv(path, limit=None):
@@ -823,6 +885,57 @@ def basic_report(directory, context, message='记录进行中；结束导航后�
         encoding='utf-8')
 
 
+def report_speed_trend(trace, window_s=1.):
+    """Display-only time averages; keep missing data and goal changes disconnected.
+
+    The raw CSV and task statistics are never smoothed. Each sample may cover
+    only the short interval to the next sample, never an unobserved outage.
+    """
+    if not math.isfinite(window_s) or window_s <= 0:
+        raise ValueError('speed display window must be positive')
+    gaps = [number(b.get('t_s'))-number(a.get('t_s')) for a,b in zip(trace,trace[1:])
+            if number(a.get('t_s')) is not None and number(b.get('t_s')) is not None
+            and 0 < number(b.get('t_s'))-number(a.get('t_s')) <= 5]
+    gap_limit = max(.6, 3*statistics.median(gaps)) if gaps else .6
+    active_only = any(row.get('goal_id') for row in trace)
+    buckets, segment = {}, 0
+    for row,nxt in zip(trace,trace[1:]):
+        a,b = number(row.get('t_s')),number(nxt.get('t_s'))
+        vx,vy = number(row.get('vx_mps')),number(row.get('vy_mps'))
+        speed = math.hypot(vx,vy) if vx is not None and vy is not None else number(row.get('speed_mps'))
+        same_goal = row.get('goal_id','') == nxt.get('goal_id','')
+        if (a is None or b is None or not 0 < b-a <= gap_limit or speed is None
+                or not same_goal or (active_only and not row.get('goal_id'))):
+            segment += 1
+            continue
+        while a < b-1e-9:
+            index = math.floor((a+1e-9)/window_s)
+            end = min(b,(index+1)*window_s)
+            dt = end-a
+            item = buckets.setdefault((segment,index),[0.,0.,0.,0.])
+            item[0] += dt;item[1] += speed*dt
+            wz = number(row.get('wz_rps'))
+            if wz is not None: item[2] += wz*dt;item[3] += dt
+            a = end
+    times,speeds,turns = [],[],[]
+    previous = None
+    for (segment,index),v in sorted(buckets.items()):
+        if previous is not None and (segment != previous[0] or index > previous[1]+1):
+            times.append(math.nan);speeds.append(math.nan);turns.append(math.nan)
+        times.append((index+.5)*window_s);speeds.append(v[1]/v[0])
+        turns.append(math.degrees(v[2]/v[3]) if v[3] else math.nan)
+        previous = segment,index
+    return dict(t=times,speed=speeds,turn=turns,window_s=window_s)
+
+
+def report_arrival_values(goal, is_simulation):
+    """Prefer independent simulation truth, explicitly label estimate fallback."""
+    pos,yaw = number(goal.get('truth_position_error_m')),number(goal.get('truth_yaw_error_deg'))
+    if is_simulation and (pos is not None or yaw is not None):
+        return pos,yaw,'仿真真值'
+    return number(goal.get('position_error_m')),number(goal.get('yaw_error_deg')),'定位估计'
+
+
 def build_report(directory, context=None):
     """Runs after recording; all plots are embedded, with no network assets."""
     directory = Path(directory).resolve()
@@ -843,6 +956,9 @@ def build_report(directory, context=None):
     manual_errors = [value for value in manual_errors if value is not None and value >= 0]
     fmt = lambda value, digits=2: '—' if number(value) is None else f'{float(value):.{digits}f}'
     figures, warnings = [], list(context.get('warnings', []))
+    speed_figure=truth_figure=raw_speed_figure=turn_figure=None
+    is_simulation=context.get('mode') in ('gazebo','mujoco')
+    truth_goals=[g for g in success if number(g.get('truth_position_error_m')) is not None] if is_simulation else []
     if context.get('source_age_basis') != 'bridge_snapshot':
         warnings.append('旧版 CSV 的输入年龄含状态上报等待时间；本报告时间线已改用速度出口实际保护状态，原始 CSV 保留。')
     try:
@@ -855,7 +971,10 @@ def build_report(directory, context=None):
         if font.exists():
             font_manager.fontManager.addfont(str(font))
             plt.rcParams['font.family'] = font_manager.FontProperties(fname=str(font)).get_name()
-        plt.rcParams.update({'axes.unicode_minus': False, 'font.size': 10})
+        plt.rcParams.update({'axes.unicode_minus': False, 'font.size': 11,
+            'axes.spines.top':False,'axes.spines.right':False,
+            'axes.labelcolor':'#526779','xtick.color':'#526779','ytick.color':'#526779',
+            'axes.edgecolor':'#c2cdd5','grid.color':'#dfe6ec'})
 
         def save(fig, title):
             buffer = io.BytesIO()
@@ -897,21 +1016,17 @@ def build_report(directory, context=None):
             valid = series('pose_valid') == 1
             x, y = series('x_m'), series('y_m')
             x[~valid], y[~valid] = np.nan, np.nan
-            ax.plot(x, y, color='#146b84', linewidth=2, label='实际定位轨迹')
-            shown_route, shown_results = False, set()
+            ax.plot(x, y, color='#146b84', linewidth=2, label='定位估计轨迹')
+            if is_simulation and any(number(r.get('truth_x_m')) is not None for r in trace):
+                ax.plot(series('truth_x_m'),series('truth_y_m'),color='#36a06b',linewidth=1.5,label='仿真真值轨迹')
+            shown_results = set()
             for index, goal in enumerate(goals):
-                try:
-                    route = np.array(json.loads(goal.get('first_plan') or '[]'))
-                    if len(route):
-                        ax.plot(route[:, 0], route[:, 1], '--', color='#8494a0', alpha=0.45,
-                                label='首次规划路径' if not shown_route else None)
-                        shown_route = True
-                except (ValueError, TypeError, IndexError):
-                    pass
                 gx, gy = number(goal.get('target_x_m')), number(goal.get('target_y_m'))
                 if gx is not None and gy is not None:
                     result = goal.get('result')
-                    if result == 'succeeded':
+                    if result == 'succeeded' and str(goal.get('truth_arrival_ok'))=='0':
+                        color, marker, label = '#ae651d', 'D', '系统成功、真值超差'
+                    elif result == 'succeeded':
                         color, marker, label = '#258461', '*', '成功目标'
                     elif result in ('failed', 'inconsistent_success'):
                         color, marker, label = '#bf5144', 'X', '未到达目标'
@@ -921,7 +1036,7 @@ def build_report(directory, context=None):
                                label=label if label not in shown_results else None, zorder=5)
                     shown_results.add(label)
                     ax.annotate(str(index+1), (gx, gy), xytext=(5, 5), textcoords='offset points')
-            ax.set(xlabel='地图 x / m', ylabel='地图 y / m', title='规划路径与实际轨迹')
+            ax.set(xlabel='地图 x / m', ylabel='地图 y / m', title='机器人走过的路线与目标位置')
             plot_x = list(x[np.isfinite(x)])
             plot_y = list(y[np.isfinite(y)])
             for goal in goals:
@@ -936,25 +1051,76 @@ def build_report(directory, context=None):
             ax.set_aspect('equal', adjustable='box')
             ax.legend(loc='best')
             ax.grid(alpha=0.15)
-            save(fig, '实线为定位轨迹，虚线为首次规划；目标旁的编号与结果表对应，颜色区分结束结果。')
+            save(fig, '蓝线：定位估计轨迹；绿线：仿真真值轨迹（如有）。编号对应目标结果表，路径空白处表示定位数据缺失。')
 
-            fig, axes = plt.subplots(2, 1, figsize=(10, 5), sharex=True)
-            for key, label, style in [('request_vx_mps', '规划/平滑后请求 vx', '--'),
-                                      ('output_vx_mps', '安全检查后指令 vx', '-'), ('vx_mps', '里程计实际 vx', '-')]:
-                axes[0].plot(t, series(key), style, label=label, linewidth=1)
-            axes[0].set_ylabel('前向速度 / m/s')
-            axes[0].legend(loc='best')
-            lateral_line = axes[1].plot(t, series('vy_mps'), color='#146b84', label='实际横移 vy')
-            turn_axis = axes[1].twinx()
-            turn_line = turn_axis.plot(t, series('wz_rps'), color='#d97918', label='实际转向 wz')
-            axes[1].set(xlabel='本轮时间 / s', ylabel='横移 / m/s')
-            turn_axis.set_ylabel('转向 / rad/s')
-            axes[1].legend(lateral_line+turn_line, [line.get_label() for line in lateral_line+turn_line], loc='best')
-            for ax in axes:
-                ax.grid(alpha=0.2)
-            save(fig, '速度对照：指令被接受不代表机器人已经执行，实际响应以里程计为参考。')
+            # User-facing speed: one readable trend. Instantaneous gait motion
+            # belongs in diagnostics, not on top of the navigation estimate.
+            duration=max(0.,float(np.nanmax(t)-np.nanmin(t))) if np.isfinite(t).any() else 0.
+            window=max(1.,math.ceil(duration/1200))
+            trend=report_speed_trend(trace,window)
+            if trend['t']:
+                fig,ax=plt.subplots(figsize=(10,2.8))
+                if len(goals)<=10:
+                    for i,g in enumerate(goals,1):
+                        start,end=number(g.get('start_s')),number(g.get('end_s'))
+                        if start is not None and end is not None and end>start:
+                            if i%2: ax.axvspan(start,end,color='#edf3f8',alpha=.6,zorder=0)
+                            ax.text((start+end)/2,1.02,f'目标 {i}',transform=ax.get_xaxis_transform(),
+                                    ha='center',va='bottom',fontsize=9,color='#617586')
+                ax.plot(trend['t'],trend['speed'],color='#2478a9',linewidth=2)
+                ax.set(xlabel='本轮记录时间 / s',ylabel='行走速度 / m/s',ylim=(0,None))
+                ax.grid(axis='y',alpha=.65)
+                save(fig,f'蓝线表示里程计估计的行走速度，每 {window:g} 秒取平均。0 表示平移很小；空白表示没有有效数据或任务切换。上方目标编号（如有）用于区分不同任务。')
+                speed_figure=figures.pop()
+                fig,ax=plt.subplots(figsize=(10,2.5))
+                ax.plot(trend['t'],trend['turn'],color='#976b33',linewidth=1.6)
+                ax.axhline(0,color='#b6c2cb',linewidth=.8)
+                ax.set(xlabel='本轮记录时间 / s',ylabel='转向速度 / °/s')
+                ax.grid(axis='y',alpha=.65)
+                save(fig,f'里程计估计，每 {window:g} 秒取时间加权平均。正数为向左转，负数为向右转；接近 0 表示基本不转向。')
+                turn_figure=figures.pop()
 
-            fig, axes = plt.subplots(2, 1, figsize=(10, 5), sharex=True)
+            fig,axes=plt.subplots(3 if is_simulation and any(number(r.get('truth_speed_mps')) is not None for r in trace) else 2,
+                                  1,figsize=(10,6),sharex=True)
+            axes[0].plot(t,np.hypot(series('output_vx_mps'),series('output_vy_mps')),color='#6c7886',linewidth=1.1)
+            axes[0].set_ylabel('指令 / m/s');axes[0].set_title('安全检查后指令：系统希望机器人走多快',loc='left',fontsize=11)
+            axes[1].plot(t,np.hypot(series('vx_mps'),series('vy_mps')),color='#2478a9',linewidth=1.1)
+            axes[1].set_ylabel('估计 / m/s');axes[1].set_title('里程计估计：导航使用的速度反馈',loc='left',fontsize=11)
+            if is_simulation and any(number(r.get('truth_speed_mps')) is not None for r in trace):
+                axes[2].plot(t,series('truth_speed_mps'),color='#39877b',linewidth=.8,alpha=.7)
+                axes[2].set_ylabel('真值 / m/s');axes[2].set_title('仿真真值：机身参考点速度，可能包含步态摆动',loc='left',fontsize=11)
+            axes[-1].set_xlabel('本轮记录时间 / s')
+            finite_speed=np.concatenate([line.get_ydata() for ax in axes for line in ax.lines])
+            finite_speed=finite_speed[np.isfinite(finite_speed)]
+            upper=max(.1,float(max(finite_speed))*1.05) if len(finite_speed) else .1
+            for ax in axes: ax.grid(axis='y',alpha=.5);ax.set_ylim(0,upper)
+            fig.tight_layout(h_pad=1.2)
+            save(fig,'各速度来源分开显示，纵轴尺度相同；保留原始采样，不作速度平滑。仿真真值尖峰可能来自步态摆动，不能仅凭尖峰认定导航指令抽搐。')
+            raw_speed_figure=figures.pop()
+            if is_simulation and any(number(r.get('localization_error_m')) is not None for r in trace):
+                fig,axes=plt.subplots(2,1,figsize=(10,4),sharex=True)
+                axes[0].plot(t,100*series('localization_error_m'),color='#146b84')
+                axes[1].plot(t,series('localization_yaw_error_deg'),color='#d97918')
+                axes[0].set_ylabel('定位位置偏差 / cm');axes[1].set_ylabel('定位朝向偏差 / °')
+                axes[1].set_xlabel('本轮时间 / s')
+                for ax in axes: ax.grid(alpha=.2)
+                save(fig,'同一时间、同一地图坐标系下，定位估计与仿真真值的差。未用轨迹拟合消除漂移；缺失或无法对齐时留空。')
+                truth_figure=figures.pop()
+
+            fig, axes = plt.subplots(3, 1, figsize=(10, 6), sharex=True)
+            for ax,component,label,scale in zip(axes,['vx_mps','vy_mps','wz_rps'],
+                    ['前后 / m/s','左右 / m/s','转向 / °/s'],[1,1,180/math.pi]):
+                ax.plot(t,scale*series('output_'+component),'--',color='#7c8792',label='安全检查后指令',linewidth=1)
+                ax.plot(t,scale*series(component),color='#2478a9',label='里程计估计',linewidth=1)
+                ax.set_ylabel(label);ax.axhline(0,color='#c3cdd5',linewidth=.7);ax.grid(axis='y',alpha=.5)
+            axes[0].legend(loc='upper left',bbox_to_anchor=(0,1.45),ncol=2,frameon=False)
+            axes[-1].set_xlabel('本轮记录时间 / s')
+            fig.tight_layout()
+            save(fig, '前后、左右和转向分开显示，避免混用纵轴。指令被接受不代表机器人已执行；里程计反馈仍是估计。')
+
+            camera_available=any(number(r.get('camera_receive_fps')) is not None or r.get('camera_state') in ('fresh','stale') for r in trace)
+            fig, axes = plt.subplots(2 if camera_available else 1, 1, figsize=(10,5 if camera_available else 2.8),sharex=True,squeeze=False)
+            axes=axes[:,0]
             events = [('相机停帧', lambda r: r.get('camera_state') == 'stale'),
                       ('障碍保护', lambda r: 'collision_' in r.get('blocked', '')),
                       ('状态观测中断', lambda r: r.get('state') == 'status_missing'),
@@ -963,16 +1129,27 @@ def build_report(directory, context=None):
                       ('控制等待/超时', lambda r: navigation_fault(r, 'controller') or navigation_fault(r, 'cmd')),
                       ('定位异常', lambda r: navigation_fault(r, 'localization_health') or
                        navigation_fault(r, 'localization'))]
+            if not camera_available: events=events[1:]
+            cadence=statistics.median([b-a for a,b in zip(t,t[1:]) if b>a]) if len(t)>1 else .2
             for index, (name, predicate) in enumerate(events):
-                active = np.array([predicate(row) and (index == 0 or bool(row.get('goal_id'))) for row in trace])
-                axes[0].scatter(t[active], np.full(active.sum(), index), marker='|', s=45)
+                active = np.array([predicate(row) and (name=='相机停帧' or bool(row.get('goal_id'))) for row in trace])
+                spans=[]
+                for i in np.flatnonzero(active):
+                    if not math.isfinite(t[i]): continue
+                    right=t[i]+min(cadence,t[i+1]-t[i] if i+1<len(t) else cadence)
+                    if spans and t[i]<=sum(spans[-1])+1e-6: spans[-1]=(spans[-1][0],right-spans[-1][0])
+                    else: spans.append((t[i],max(.001,right-t[i])))
+                axes[0].broken_barh(spans,(index-.24,.48),facecolors='#ae7133' if name=='障碍保护' else '#577d9c')
             axes[0].set_yticks(range(len(events)), [item[0] for item in events])
-            axes[0].set_title('异常时间线：同时发生表示相关线索，不直接证明因果')
-            axes[1].plot(t, series('camera_receive_fps'), label='相机接纳帧率')
-            axes[1].plot(t, series('camera_display_fps'), label='本机图像发布帧率')
-            axes[1].set(xlabel='本轮时间 / s', ylabel='帧率 / FPS')
-            axes[1].legend(loc='best')
-            save(fig, '导航异常依据速度出口实际保护状态，只标记活动目标时段；控制超时也可能发生在规划失败后的正常停车。状态上报间隔不计作传感器超时，相机帧率不是 RViz 渲染帧率。')
+            axes[0].set_title('诊断标记出现的时段',loc='left',fontsize=11)
+            axes[0].grid(axis='x',alpha=.3)
+            if camera_available:
+                axes[1].plot(t, series('camera_receive_fps'),label='相机接纳',color='#2478a9')
+                axes[1].plot(t, series('camera_display_fps'),label='本机发布',color='#ae7133',linestyle='--')
+                axes[1].set_ylabel('相机 / FPS');axes[1].legend(frameon=False,ncol=2)
+            axes[-1].set_xlabel('本轮记录时间 / s')
+            fig.tight_layout()
+            save(fig, '色条表示相应诊断标记出现，不等于一次任务失败，也不直接证明停顿原因。导航只标记活动目标时段；相机帧率不是 RViz 帧率。')
 
             fig, ax = plt.subplots(figsize=(10, 3))
             recorder_label = ('记录进程 CPU（整机口径）' if context.get('recorder_cpu_basis') == 'system'
@@ -1023,96 +1200,164 @@ def build_report(directory, context=None):
         setup_html += '旧记录已用配置文件校验值核对，无法核对的项仍留空。'
     setup_html += '</p></section>'
 
-    rows, details = [], []
-    reason_labels = dict(recovery_status='状态记录', log_clue='日志线索，非根因结论',
-                         unknown='原因未确认', arrival_check='到达核验', simulation_contact='仿真物理检测')
+    rows, details, concerns = [], [], []
+    reason_labels = dict(recovery_status='明确终止状态', log_clue='日志线索，具体原因未确认',
+                         unknown='原因未确认', arrival_check='到达核验', simulation_contact='仿真接触检测')
     for index, goal in enumerate(goals, 1):
         result = goal.get('result', '')
         reason, source = goal_end_reason(goal, context.get('hardware', {}))
         label = RESULT_NAMES.get(result, result or '未记录')
-        if result == 'inconsistent_success':
-            label = '未到达（系统报成功）'
-        badge = 'good' if result == 'succeeded' else ('bad' if result in ('failed', 'inconsistent_success') else 'neutral')
+        if result == 'inconsistent_success': label = '未到达（系统报成功）'
+        truth_bad = is_simulation and result == 'succeeded' and str(goal.get('truth_arrival_ok')) == '0'
+        needs_attention = result in ('failed','inconsistent_success') or truth_bad
+        category = 'other' if goal.get('partial')=='1' else ('attention' if needs_attention else ('success' if result == 'succeeded' else 'other'))
+        badge = 'good' if result == 'succeeded' else ('bad' if needs_attention else 'neutral')
         gx, gy = number(goal.get('target_x_m')), number(goal.get('target_y_m'))
-        target = f'({gx:.2f}, {gy:.2f}) m' if gx is not None and gy is not None else ('多点任务' if goal.get('action') == 'navigate_through_poses' else '坐标未记录')
-        if goal.get('partial') == '1':
-            target += ' · 中途加入记录'
-        error = number(goal.get('position_error_m'))
-        position = (fmt(error*100 if error is not None else None, 1) if result in ('succeeded','inconsistent_success')
-                    else ('未到达' if result == 'failed' else '—'))
-        yaw = fmt(goal.get('yaw_error_deg'), 1) if result in ('succeeded','inconsistent_success') else '—'
-        reason_html = esc(reason or '—')
-        if reason and source in reason_labels:
-            reason_html += '<small>'+esc(reason_labels[source])+'</small>'
-        cells = ['<strong>目标 '+str(index)+'</strong><small>'+esc(target)+'</small>',
-                 '<span class="badge '+badge+'">'+esc(label)+'</span>', esc(fmt(goal.get('duration_s'), 1)),
-                 esc(position), esc(yaw), esc(fmt(goal.get('distance_m'), 1)),
-                 esc(str(goal.get('pause_count') or '0')+' 次 / '+fmt(goal.get('pause_time_s'),1)+' s'),
-                 reason_html]
-        rows.append('<tr>'+''.join('<td'+(' class="reason"' if k == 7 else '')+'>'+value+'</td>' for k,value in enumerate(cells))+'</tr>')
+        target = f'({gx:.2f}, {gy:.2f}) m' if gx is not None and gy is not None else ('多点任务' if goal.get('action') == 'navigate_through_poses' else '目标坐标未记录')
+        status = '<span class="badge '+badge+'">'+esc(label)+'</span>'
+        if truth_bad:
+            status += '<small class="attention-text">真值超出容差</small>'
+            reason = '系统按定位估计报告成功，但仿真真值位置或朝向超出容差。'
+        pos,yaw,basis = report_arrival_values(goal,is_simulation)
+        if result in ('succeeded','inconsistent_success'):
+            error_html = '<strong>'+fmt(100*pos if pos is not None else None,1)+' cm</strong><small>朝向 '+fmt(yaw,1)+'° · '+basis+'</small>'
+        else:
+            error_html = '未到达' if result == 'failed' else '—'
+        reason_html = esc(reason or '系统报告到达')
+        if reason and source in reason_labels: reason_html += '<small>'+esc(reason_labels[source])+'</small>'
+        if goal.get('partial') == '1': status += '<small>中途加入记录</small>'
+        cells = ['<a href="#goal-detail-'+str(index)+'"><strong>目标 '+str(index)+'</strong></a><small>'+esc(target)+'</small>',status,
+                 fmt(goal.get('duration_s'),1)+' s', error_html,
+                 '<strong>'+fmt(goal.get('mean_speed_mps'))+' m/s</strong><small>最高采样 '+fmt(goal.get('max_speed_mps'))+' m/s</small>',
+                 fmt(goal.get('pause_count'),0)+' 次<small>'+fmt(goal.get('pause_time_s'),1)+' s</small>',reason_html]
+        rows.append('<tr data-result="'+category+'"'+(' class="attention-row"' if needs_attention else '')+'>'+''.join(
+            '<td'+(' class="reason"' if k==6 else '')+'>'+v+'</td>' for k,v in enumerate(cells))+'</tr>')
+        if needs_attention: concerns.append('<li><a href="#goal-detail-'+str(index)+'">目标 '+str(index)+'</a>：'+esc(reason or '原因尚未确认')+'</li>')
         extra = dict(结束说明=reason or '到达目标', 行走距离米=goal.get('distance_m'),
-                     最长停顿秒=goal.get('longest_pause_s'), 起步等待秒=goal.get('first_motion_s'),
-                     横移里程占比百分比=goal.get('lateral_pct'), 后退里程占比百分比=goal.get('reverse_pct'),
-                     规划请求次数=goal.get('planning_attempts'), 路径更新次数=goal.get('replans'),
-                     恢复次数=goal.get('recoveries'), 保护停车次数=goal.get('guard_stop_count'),
-                     人工实测位置误差厘米=goal.get('manual_position_error_cm'),
-                     人工实测朝向误差度=goal.get('manual_yaw_error_deg'),
-                     人工碰撞次数=goal.get('manual_collision_count'), 人工接管次数=goal.get('manual_takeover_count'),
-                     人工备注=goal.get('manual_note'))
-        details.append('<details class="goal-detail"><summary>目标 '+str(index)+'：补充数据</summary><dl>'+''.join(
-            '<dt>'+esc(key)+'</dt><dd>'+esc(value if value not in ('', None) else '—')+'</dd>'
-            for key,value in extra.items())+'</dl></details>')
-    rate = f'{100*len(success)/len(eligible):.1f}%' if eligible else '—'
-    failed = sum(g['result'] != 'succeeded' for g in eligible)
+                     平均速度米每秒=goal.get('mean_speed_mps'),最高采样速度米每秒=goal.get('max_speed_mps'),
+                     最长停顿秒=goal.get('longest_pause_s'),起步等待秒=goal.get('first_motion_s'),
+                     横移里程占比百分比=goal.get('lateral_pct'),后退里程占比百分比=goal.get('reverse_pct'),
+                     规划请求次数=goal.get('planning_attempts'),路径更新次数=goal.get('replans'),
+                     恢复次数=goal.get('recoveries'),保护停车次数=goal.get('guard_stop_count'),
+                     位置估计误差厘米=(100*number(goal.get('position_error_m')) if number(goal.get('position_error_m')) is not None else None),
+                     朝向估计误差度=goal.get('yaw_error_deg'),
+                     人工实测位置误差厘米=goal.get('manual_position_error_cm'),人工实测朝向误差度=goal.get('manual_yaw_error_deg'),
+                     人工碰撞次数=goal.get('manual_collision_count'),人工接管次数=goal.get('manual_takeover_count'),人工备注=goal.get('manual_note'))
+        details.append('<details class="goal-detail" id="goal-detail-'+str(index)+'"><summary>目标 '+str(index)+' · '+esc(label)+' · 详细记录</summary><dl>'+''.join(
+            '<dt>'+esc(k)+'</dt><dd>'+esc(v if v not in ('',None) else '—')+'</dd>' for k,v in extra.items())+'</dl></details>')
+    failed = len(eligible)-len(success)
     other = len(goals)-len(eligible)
-    cards = [('导航成功率', rate, f'成功 {len(success)} / 已完成 {len(eligible)} 个'),
-             ('未到达', str(failed)+' 个', f'另有取消、换目标、中断或部分记录 {other} 个，不计成功率'),
-             ('平均到达位置误差', fmt(statistics.mean(errors) if errors else None,1)+' cm', f'定位估计 · {len(errors)} 个有效误差样本'),
-             ('最大到达位置误差', fmt(max(errors) if errors else None,1)+' cm', '只统计成功到达的目标')]
-    if manual_errors:
-        cards.append(('人工实测平均误差', fmt(statistics.mean(manual_errors),1)+' cm', f'人工填写 · {len(manual_errors)} 个目标'))
-    mode = MODE_NAMES.get(context.get('mode'), context.get('mode', '未知模式'))
-    payload = json.dumps(context, ensure_ascii=False, allow_nan=False).replace('<', '\\u003c')
+    rate = f'{100*len(success)/len(eligible):.1f}%' if eligible else '—'
+    means=[number(g.get('mean_speed_mps')) for g in goals if number(g.get('mean_speed_mps')) is not None]
+    peaks=[number(g.get('max_speed_mps')) for g in goals if number(g.get('max_speed_mps')) is not None]
+    pauses=[number(g.get('pause_count')) for g in goals if number(g.get('pause_count')) is not None]
+    pause_times=[number(g.get('pause_time_s')) for g in goals if number(g.get('pause_time_s')) is not None]
+    main_errors=[100*float(g['truth_position_error_m']) for g in truth_goals] if truth_goals else errors
+    error_basis='仿真真值' if truth_goals else '定位估计'
+    truth_checked=[g for g in success if str(g.get('truth_arrival_ok')) in ('0','1')] if is_simulation else []
+    truth_passed=sum(str(g.get('truth_arrival_ok'))=='1' for g in truth_checked)
+    cards=[('系统成功率',rate,f'成功 {len(success)} / 已完成 {len(eligible)} 个'),
+           ('到达位置误差',fmt(statistics.mean(main_errors) if main_errors else None,1)+' cm',error_basis+f' · 成功目标中 {len(main_errors)} 个有效样本'),
+           ('各目标平均速度',fmt(statistics.mean(means) if means else None)+' m/s','任务均值的平均，包含停车等待'),
+           ('途中停顿',fmt(sum(pauses) if pauses else None,0)+' 次','累计 '+fmt(sum(pause_times) if pause_times else None,1)+' s，排除终点附近调整')]
+    mode = MODE_NAMES.get(context.get('mode'), context.get('mode','未知模式'))
+    payload = json.dumps(context,ensure_ascii=False,allow_nan=False).replace('<','\\u003c')
     page = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>G1 导航评价报告</title><style>
-*{box-sizing:border-box}body{font:15px/1.65 system-ui,sans-serif;color:#253b48;background:#f2f5f7;margin:0}main{max-width:1240px;margin:auto;padding:30px 24px}h1{margin:0;font-size:28px}h2{font-size:19px;margin:0 0 16px}header{margin-bottom:22px}header p{margin:4px 0;color:#607480}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:22px}.card,section,figure,details.panel{background:#fff;border:1px solid #e3e9ed;border-radius:12px;padding:20px}.card span,.card small{display:block;color:#607480}.card strong{display:block;font-size:28px;margin:5px 0}.card small{font-size:12px}.notice{border-left:3px solid #dc9e28;padding:10px 14px;background:#fff7e6;margin:14px 0}.muted,small,figcaption{color:#617783;font-size:13px}.muted{margin-bottom:0}section,figure,details.panel{margin:0 0 20px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:12px 9px;text-align:left;vertical-align:top;border-bottom:1px solid #e8eef1;white-space:nowrap}th{font-size:12px;color:#617783;background:#f7fafb}td small{display:block;font-size:12px}.reason{white-space:normal;min-width:210px;max-width:330px;overflow-wrap:anywhere}.badge{display:inline-block;border-radius:5px;padding:2px 8px;font-size:13px}.good{color:#18714e;background:#e9f5ef}.bad{color:#a53c35;background:#fceeea}.neutral{color:#6d6554;background:#f3f0e9}.planners{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding-bottom:16px;border-bottom:1px solid #e8eef1}.planners span,.frequency-grid span{display:block;color:#617783;font-size:12px}.planners strong{font-size:17px}.frequency-grid{display:flex;flex-wrap:wrap;gap:16px 30px;margin-top:16px}.frequency-grid strong{font-size:14px;font-weight:600}figure{padding:12px}img{width:100%;height:auto}figcaption{padding:2px 8px}summary{cursor:pointer;font-weight:600}.panel>summary{font-size:17px}.panel[open]>summary{margin-bottom:16px}.goal-detail{padding:12px 0;border-bottom:1px solid #e8eef1}.goal-detail summary{font-size:14px}dl{display:grid;grid-template-columns:minmax(170px,1fr) 3fr;gap:8px}dd{margin:0;overflow-wrap:anywhere}a{color:#176a82;text-decoration:none}a:hover{text-decoration:underline}.data-links{font-size:13px;margin-bottom:0}.data-links a{margin-right:16px}@media(max-width:780px){main{padding:18px 12px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.planners{grid-template-columns:1fr}.card strong{font-size:23px}dl{grid-template-columns:1fr 1fr}}@media print{body{background:white}main{max-width:none;padding:0}.card,section,figure{break-inside:avoid}.scroll{overflow:visible}table{font-size:11px}th,td{padding:7px 4px}}
+<title>G1 导航测试报告</title><style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:70px}body{font:15px/1.65 system-ui,sans-serif;color:#263b49;background:#f3f6f8;margin:0}main{max-width:1190px;margin:auto;padding:32px 24px}h1{font-size:30px;line-height:1.3;margin:10px 0}h2{font-size:20px;margin:0 0 12px}h3{font-size:16px;margin:16px 0 8px}p{margin:8px 0}header{margin-bottom:20px}.eyebrow{font-size:13px;color:#4b718b;letter-spacing:.04em}.muted,small,figcaption{color:#617586;font-size:13px}small{display:block}.lead{font-size:18px;font-weight:600;margin:0 0 8px}.tags{display:flex;flex-wrap:wrap;gap:8px}.tag{font-size:12px;color:#526a7c;background:#e9f0f5;padding:3px 9px;border-radius:4px}nav{display:flex;gap:25px;padding:12px 2px;border-block:1px solid #dce5eb;margin:20px 0 24px;font-size:14px;flex-wrap:wrap}a{color:#206c95;text-decoration:none}a:hover{text-decoration:underline}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #2478a9;outline-offset:3px}section,.panel{background:#fff;border:1px solid #dfe7ed;border-radius:12px;padding:22px;margin-bottom:20px;scroll-margin-top:20px}.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.card{padding:16px;background:#f7fafc;border-radius:8px}.card span,.card small{display:block;color:#617586}.card strong{font-size:29px;line-height:1.4;display:block;margin:7px 0}.guide{color:#617586;font-size:13px;margin-bottom:16px}.notice{padding:12px 16px;border-left:3px solid #b77b2d;background:#fff8eb;margin:12px 0}.notice ul{padding-left:20px;margin:8px 0}.notice strong{color:#915c16}.success-note{padding:10px 14px;background:#edf6f3;border-left:3px solid #3c8973}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:14px 10px;vertical-align:top;border-bottom:1px solid #e5ecf1;white-space:nowrap}th{font-size:12px;color:#617586;background:#f7fafb}.reason{white-space:normal;min-width:180px;max-width:310px}.badge{display:inline-block;padding:3px 8px;border-radius:4px;font-size:12px}.good{color:#206c54;background:#eaf5ef}.bad{color:#a34436;background:#faede9}.neutral{color:#796641;background:#f5f0e4}.attention-row{background:#fffaf4}.attention-text{color:#a36721;font-weight:600;margin-top:5px}.filterbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}.filterbar button{font:inherit;font-size:13px;color:#496578;background:white;border:1px solid #d5e0e8;border-radius:5px;padding:6px 11px;cursor:pointer}.filterbar button[aria-pressed="true"]{background:#e8f2f9;border-color:#2478a9;color:#165a82}.filterbar small{margin-left:auto}figure{margin:12px 0 0}img{display:block;width:100%;height:auto}figcaption{padding:8px 0}.panel>summary{font-size:17px;font-weight:600;cursor:pointer}.panel[open]>summary{margin-bottom:16px}summary small{display:inline;font-weight:400;margin-left:10px}.goal-detail{padding:14px 0;border-bottom:1px solid #e5ecf1}.goal-detail summary{font-size:14px;font-weight:600;cursor:pointer}.goal-detail[open] summary{margin-bottom:12px}dl{display:grid;grid-template-columns:minmax(175px,1fr) 3fr;gap:7px;font-size:13px}dt{color:#617586}dd{margin:0;overflow-wrap:anywhere}.planners{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding-bottom:16px;border-bottom:1px solid #e5ecf1}.planners span,.frequency-grid span{display:block;font-size:12px;color:#617586}.planners strong{font-size:17px}.frequency-grid{display:flex;flex-wrap:wrap;gap:16px 28px;margin-top:16px}.frequency-grid strong{font-size:14px}.data-links{display:flex;gap:20px;flex-wrap:wrap;font-size:13px}.empty{padding:18px;text-align:center;color:#617586}.reading-key{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;margin-top:12px}.reading-key strong{color:#415c70}footer{font-size:12px;color:#6e8190;padding:8px 0 24px}#configuration>section{border:0;padding:0;margin:0}[hidden]{display:none!important}@media(max-width:780px){main{padding:18px 12px}h1{font-size:25px}section,.panel{padding:16px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.card strong{font-size:24px}.planners{grid-template-columns:1fr}.filterbar small{margin-left:0;width:100%}nav{gap:18px}dl{grid-template-columns:1fr 1fr}}@media print{body{background:white}main{padding:0;max-width:none}nav,.filterbar{display:none!important}section,.panel{border-color:#ddd;break-inside:avoid}.scroll{overflow:visible}table{font-size:10px}th,td{padding:7px 5px}.reason{min-width:100px}.card strong{font-size:23px}}
 </style></head><body><main>'''
-    started_label = context.get('started_at', '')
-    try:
-        started_label = datetime.fromisoformat(started_label).strftime('%Y-%m-%d %H:%M:%S')
-    except (ValueError, TypeError):
-        pass
-    page += '<header><h1>G1 导航评价报告</h1><p>'+esc(started_label)+' · '+esc(mode)+' · 地图 '+esc(context.get('map_name', ''))+'</p>'
-    page += '<small>位置与朝向误差来自定位估计；真实作业精度需独立实测。'
-    if context.get('mode') != 'hardware':
-        page += '本轮为'+esc(mode)+'，不能当作实机测试成绩。'
-    page += '</small></header>'
-    if not context.get('finished_at'):
-        page += '<p class="notice">记录尚未结束，当前为已保存数据的快照。</p>'
+    started_label=context.get('started_at','')
+    try: started_label=datetime.fromisoformat(started_label).strftime('%Y-%m-%d %H:%M:%S')
+    except (ValueError,TypeError): pass
+    page += '<header><div class="eyebrow">G1 · 导航测试</div><h1>导航测试报告</h1><p class="muted">'+esc(started_label)+' · '+esc(mode)+' · 地图 '+esc(context.get('map_name',''))+'</p>'
+    page += '<p class="muted">先看目标是否完成，再看误差与行走是否连续。点击目标编号可查看详细记录。</p></header>'
+    page += '<nav aria-label="报告导航"><a href="#overview">测试概况</a><a href="#goal-results">目标结果</a><a href="#trajectory">行走轨迹</a><a href="#motion-speed">速度趋势</a><a href="#diagnostics">详细诊断</a></nav>'
+    page += '<section id="overview"><h2>测试概况</h2><p class="lead">'+(f'{len(eligible)} 个已完成目标：{len(success)} 个成功，{failed} 个未到达。' if eligible else '本轮尚无可计入成功率的已完成目标。')+'</p>'
+    if other: page += '<p class="muted">另有 '+str(other)+' 个取消、换目标、中断或中途加入的记录，单独保留，不计入上述成功率。</p>'
+    if not context.get('finished_at'): page += '<p class="notice">记录尚未结束，当前仅为已保存数据的快照。</p>'
     if context.get('recording_error') or context.get('dropped_samples') or context.get('trace_limit_reached'):
-        page += '<p class="notice">本轮记录不完整，汇总仅基于已保存数据。请查看末尾的数据说明。</p>'
+        page += '<p class="notice">本轮记录不完整，汇总仅基于已保存数据。缺失数据不能解释为零误差或无异常。</p>'
     page += '<div class="cards">'+''.join('<div class="card"><span>'+esc(title)+'</span><strong>'+esc(value)+'</strong><small>'+esc(note)+'</small></div>' for title,value,note in cards)+'</div>'
-    page += setup_html
-    page += '<section><h2>各目标的结果</h2><div class="scroll"><table><thead><tr>'+''.join('<th>'+name+'</th>' for name in ['目标位置', '结果', '用时 / s', '位置误差 / cm', '朝向误差 / °', '路程 / m', '停顿', '失败原因 / 结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div>'
-    if not goals:
-        page += '<p>本轮未记录到已接受的导航目标。</p>'
-    page += '<p class="muted">取消、换目标、中断及中途加入记录的任务不计入成功率。“日志线索”说明结束前发生了什么，不等于已经确认根因。</p>'
-    if any(g.get('result') == 'succeeded' and not g.get('target_source') for g in goals):
-        page += '<p class="muted">部分目标未记录原始坐标，无法核验误差；这些目标的结果按导航系统返回状态显示。</p>'
-    page += '<p class="data-links"><a href="goals.csv">下载目标数据 CSV</a><a href="trace.csv">下载过程数据 CSV</a></p></section>'
+    if is_simulation:
+        if truth_checked:
+            page += '<p class="'+('notice' if truth_passed<len(truth_checked) else 'success-note')+'"><strong>仿真真值核验：'+f'{truth_passed} / {len(truth_checked)} 个达标。</strong> 同时检查位置和朝向，独立于系统成功状态。'
+            if len(truth_checked)<len(success): page += f'另有 {len(success)-len(truth_checked)} 个系统成功目标缺少完整真值核验。'
+            page += '</p>'
+        else: page += '<p class="notice">本轮没有可用于到达核验的完整真值记录；系统成功率不能代表真实到达精度。</p>'
+    else:
+        page += '<p class="guide">实机误差来自定位估计；实际作业精度仍需卷尺、标记点等独立测量。</p>'
+        if context.get('mode')=='dry_run': page += '<p class="notice">本轮为拟发送速度测试，没有输出实机运动指令，不能作为实体机器人导航成绩。</p>'
+    if concerns:
+        page += '<div class="notice"><strong>需要关注的目标</strong><ul>'+''.join(concerns[:5])+'</ul>'
+        if len(concerns)>5: page += '<p>另有 '+str(len(concerns)-5)+' 个需关注目标，可在下方结果表中筛选查看。</p>'
+        page += '</div>'
+    nav_config=context.get('hardware',{}).get('navigation',{})
+    xy_limit,yaw_limit=number(nav_config.get('xy_goal_tolerance')),number(nav_config.get('yaw_goal_tolerance'))
+    tolerance='位置 ≤ '+fmt(100*xy_limit if xy_limit is not None else None,1)+' cm · 朝向 ≤ '+fmt(math.degrees(yaw_limit) if yaw_limit is not None else None,1)+'°'
+    page += '<div class="reading-key"><span><strong>全局：</strong>'+esc(global_name)+'</span><span><strong>局部：</strong>'+esc(local_name)+'</span><span>控制 '+esc(hz('controller'))+' · 重规划 '+esc(replan)+'</span><a href="#configuration">完整配置</a></div><p class="muted">本轮到达容差：'+esc(tolerance)+'。缺失项显示“—”，不套用当前配置。</p></section>'
+    page += '<section id="goal-results"><h2>每个目标的结果</h2><p class="guide">误差同时看位置和朝向。仿真有真值时优先展示真值；没有时明确标为定位估计。</p>'
+    page += '<div class="filterbar" hidden><button type="button" data-filter="all" aria-pressed="true">全部目标</button><button type="button" data-filter="attention" aria-pressed="false">失败 / 真值超差</button><button type="button" data-filter="other" aria-pressed="false">取消 / 换目标 / 中断</button><small>平均速度包含停车等待</small></div>'
+    page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','系统结果','用时','到达误差','平均速度','途中停顿','结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div><p class="empty" id="filter-empty" hidden>此类别没有目标记录。</p>'
+    if not goals: page += '<p class="empty">本轮未记录到已接受的导航目标。</p>'
+    page += '<p class="guide">停顿统计排除已知目标 30 cm 内的调整。日志线索说明结束前发生的现象，不能直接当作根因。</p></section>'
     def picture(item):
-        title,data = item
+        title,data=item
         return '<figure><img alt="'+esc(title)+'" src="data:image/png;base64,'+data+'"><figcaption>'+esc(title)+'</figcaption></figure>'
-    if figures:
-        page += '<section><h2>本次行走轨迹</h2>'+picture(figures[0])+'</section>'
-    if len(figures)>1:
-        page += '<details class="panel"><summary>速度、异常与资源曲线（排查问题时展开）</summary>'+''.join(picture(item) for item in figures[1:])+'</details>'
-    if details:
-        page += '<details class="panel"><summary>各目标补充数据</summary><p class="muted">规划请求和路径更新包含正常的周期重规划，并非失败次数。</p>'+''.join(details)+'</details>'
-    page += '<details class="panel"><summary>数据说明与记录完整性</summary><ul><li>成功率只统计完整记录且已结束为成功或失败的任务。等待通路的任务仍在执行；退出记录时未完成，记为中断。</li><li>到达同时检查位置与朝向。系统返回成功却超出容差时，标为“未到达（系统报成功）”。未捕获原始目标时不推算误差。</li><li>终点优先取站稳后0.8秒的平均定位；无法等待时使用结束快照。定位缺失时显示“—”。</li><li>停顿指开始运动后平移与转向均很小，持续至少1秒；排除已知目标30 cm内的调整。</li><li>地图轨迹来自定位估计。相机图表是接收和发布帧率，不是RViz帧率或端到端延迟。</li><li>长测试图表会抽稀，失败说明仍检查完整过程数据。未知原因明确标注，不把一般警告当作失败原因。</li></ul>'
-    if warnings:
-        page += '<ul>'+''.join('<li>'+esc(warning)+'</li>' for warning in warnings)+'</ul>'
-    page += '<p class="muted">人工实测误差、碰撞、接管次数及备注可补填到目标CSV，再重新生成报告。版本和原始配置保存在报告的内嵌记录中，原始过程保留在CSV。</p></details>'
+    if figures: page += '<section id="trajectory"><h2>机器人走过的路线</h2><p class="guide">查看是否绕远、反复调整，及哪些目标没有完成。</p>'+picture(figures[0])+'</section>'
+    page += '<section id="motion-speed"><h2>行走速度趋势</h2><p class="guide">看蓝线即可：高一些表示走得快，接近 0 表示平移很小；原地转向也可能接近 0。</p>'
+    if speed_figure: page += picture(speed_figure)
+    else: page += '<p class="empty">没有足够的有效速度样本，暂不绘制曲线。</p>'
+    page += '<p class="muted">这里只对显示曲线取时间平均，原始 CSV、平均/最高速度和停顿统计保持原口径。短时波动请展开原始速度查看。</p>'
+    if peaks: page += '<p class="muted">本轮最高采样平移速度：<strong>'+fmt(max(peaks))+' m/s</strong>（里程计估计，受采样频率影响）。</p>'
+    if turn_figure: page += '<details class="goal-detail"><summary>转向速度：向左转还是向右转</summary>'+picture(turn_figure)+'</details>'
+    page += '</section>'
+    if is_simulation:
+        page += '<details class="panel" id="simulation-truth"><summary>定位估计与仿真真值对照 <small>检查机器人是否把位置算偏</small></summary><p class="guide">到达误差：离目标还有多远。定位偏差：机器人认为的位置与仿真真实位置相差多远。</p>'
+        if any(number(g.get('truth_position_error_m')) is not None for g in goals):
+            page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','估计误差 / cm','真值误差 / cm','真值朝向误差 / °','真值终点 (x, y) / m','定位偏差 / cm','真值容差'])+'</tr></thead><tbody>'
+            for i,g in enumerate(goals,1):
+                pos,loc=number(g.get('truth_position_error_m')),number(g.get('end_localization_error_m'))
+                ep=number(g.get('position_error_m'));tx,ty=number(g.get('truth_end_x_m')),number(g.get('truth_end_y_m'))
+                endpoint=f'({tx:.3f}, {ty:.3f})' if tx is not None and ty is not None else '—'
+                ok='达标' if str(g.get('truth_arrival_ok'))=='1' else ('超出容差' if str(g.get('truth_arrival_ok'))=='0' else '未核验')
+                if g.get('result')!='succeeded':ok='结束快照，非到达成绩'
+                page += '<tr>'+''.join('<td>'+esc(v)+'</td>' for v in [str(i),fmt(ep*100 if ep is not None else None,1),fmt(pos*100 if pos is not None else None,1),fmt(g.get('truth_yaw_error_deg'),1),endpoint,fmt(loc*100 if loc is not None else None,1),ok])+'</tr>'
+            page += '</tbody></table></div>'
+        else:
+            reason='SLAM 地图没有独立的 world→map 对齐，位置比较留空。' if context.get('truth_reference',{}).get('map_alignment')=='unknown' else '本轮没有保存可配对的真值位置。历史数据不补成零误差。'
+            page += '<p>'+esc(reason)+'</p>'
+        if truth_figure: page += picture(truth_figure)
+        page += '<p class="muted">真值来自仿真物理引擎，与定位按同一时间、同一测量窗口配对，不参与导航。真值定位模式下的零偏差不能证明定位算法精度。</p></details>'
+    page += '<details class="panel" id="diagnostics"><summary>详细诊断 <small>原始速度、保护标记、相机与资源</small></summary><p class="guide">这些曲线用于排查问题，不是额外的失败次数。色条同时出现只表示相关线索。</p>'
+    if raw_speed_figure: page += '<h3>原始速度来源对照</h3>'+picture(raw_speed_figure)
+    if len(figures)>1: page += ''.join(picture(item) for item in figures[1:])
+    if not raw_speed_figure and len(figures)<=1: page += '<p>本轮没有可绘制的过程数据。</p>'
+    page += '</details>'
+    page += '<details class="panel" id="configuration"><summary>本次配置与运行频率 <small>规划器、重规划、控制及地图设置</small></summary>'+setup_html+'<p class="muted">到达容差：'+esc(tolerance)+'。</p></details>'
+    if details: page += '<details class="panel" id="goal-details"><summary>各目标详细记录 <small>路程、等待、恢复与人工备注</small></summary><p class="guide">规划请求包含正常的周期重规划，不是失败次数。</p>'+''.join(details)+'</details>'
+    page += '<details class="panel" id="method"><summary>这些数据如何理解</summary><dl><dt>系统成功率</dt><dd>成功目标 / 已完成目标。取消、换目标、中断和中途加入记录单独保留。</dd><dt>到达误差</dt><dd>脚下导航中心与原始目标的距离、朝向差。优先取站稳后 0.8 秒均值；否则取结束快照。</dd><dt>里程计速度</dt><dd>导航使用的速度估计。平移包含前进、后退和横移，转向另列。</dd><dt>速度趋势</dt><dd>按图注时间窗口取平均，方便看加速、减速和停顿。短时变化仍保存在原始对照图与 CSV。</dd><dt>仿真真值</dt><dd>物理引擎提供的额外参考。机身瞬时速度可能包含步态摆动；不能把尖峰直接当成指令变化。</dd><dt>途中停顿</dt><dd>运动开始后，平移低于 0.02 m/s、转向低于 0.03 rad/s 持续至少 1 秒，排除目标 30 cm 内调整。</dd><dt>缺失数据</dt><dd>显示“—”或曲线空白，不当作零误差、零速度或零异常。</dd></dl>'
+    if manual_errors: page += '<p>人工实测平均位置误差：'+fmt(statistics.mean(manual_errors),1)+' cm，'+str(len(manual_errors))+' 个有效样本。</p>'
+    if warnings:page += '<h3>本轮记录说明</h3><ul>'+''.join('<li>'+esc(x)+'</li>' for x in warnings)+'</ul>'
+    page += '<p class="muted">长测试图表可能抽稀，失败原因检查完整过程数据。相机 FPS 不是 RViz 渲染帧率；历史配置缺失时不使用当前参数补齐。</p></details>'
+    page += '<footer><p class="data-links"><a href="goals.csv">下载每个目标的数据 CSV</a><a href="trace.csv">下载过程数据 CSV</a><a href="#overview">返回概况</a></p><p>报告可离线查看。人工实测误差、碰撞、接管和备注可补填 goals.csv，再重新生成。版本与原始配置保存在本报告内。</p></footer>'
+    page += '''<script>
+(function(){
+  const filterbar=document.querySelector('.filterbar');
+  if(filterbar){filterbar.hidden=false;filterbar.addEventListener('click',function(e){
+    const button=e.target.closest('button[data-filter]');if(!button)return;
+    const key=button.dataset.filter;let shown=0;
+    document.querySelectorAll('#goal-results tbody tr').forEach(function(row){row.hidden=key!=='all'&&row.dataset.result!==key;if(!row.hidden)shown++;});
+    filterbar.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b===button));});
+    document.getElementById('filter-empty').hidden=shown>0;
+  });}
+  function reveal(){const id=decodeURIComponent(location.hash.slice(1));const target=document.getElementById(id);if(!target)return;
+    let node=target;while(node){if(node.tagName==='DETAILS')node.open=true;node=node.parentElement;}
+    target.scrollIntoView({block:'start'});
+  }
+  window.addEventListener('hashchange',reveal);if(location.hash)reveal();
+  document.addEventListener('click',function(e){if(e.target.closest('a[href^="#"]'))setTimeout(reveal,0);});
+})();
+</script>'''
     page += '<script id="evaluation-context" type="application/json">'+payload+'</script></main></body></html>'
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
                                      prefix='.report-', suffix='.tmp', delete=False) as stream:
@@ -1159,7 +1404,7 @@ def session_context(config, mode, started, config_path, map_yaml=None, nav_confi
                                   text=True, timeout=2, check=True).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return 'unknown'
-    context = dict(schema_version=2, source_age_basis='bridge_snapshot',
+    context = dict(schema_version=3, source_age_basis='bridge_snapshot',
                    started_at=started.isoformat(timespec='seconds'), started_unix_s=started.timestamp(), mode=mode,
                    map_name=config['map_name'], hardware=config, hardware_sha256=digest(config_path),
                    recorder_cpu_basis='system', logical_cpu_count=os.cpu_count(),
@@ -1174,6 +1419,9 @@ def session_context(config, mode, started, config_path, map_yaml=None, nav_confi
         source = config.get('simulation', {}).get('localization', 'ground_truth')
         context['localization_source'] = source
         context['map_source'] = config.get('simulation', {}).get('map_source', 'scene')
+        context['truth_reference']=dict(topic='/simulation/odometry',frame='world',reference='base_footprint',
+            time_association='interpolate_at_estimated_pose_stamp_without_extrapolation',
+            map_alignment='scene_identity' if context['map_source']=='scene' else 'unknown')
         if source == 'lio':
             map_description = ('仿真传感器经实机建图链导出的地图' if context['map_source'] == 'slam'
                                else '场景几何先验地图')
@@ -1258,6 +1506,10 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.controller_timing = None
             self.obstacle_status = {}
             self.quality = None
+            self.pose_stamp=None
+            self.truth_samples=GroundTruthSamples()
+            self.truth_received=-math.inf
+            self.truth_aligned=mode in ('gazebo','mujoco') and config.get('simulation',{}).get('map_source')=='scene'
             self.events = deque(maxlen=32)
             self.warnings = deque(maxlen=100)
             self.rates = {}
@@ -1268,6 +1520,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.gauge = LoadGauge()
             self.last_disk_warning = None
             self.create_subscription(Odometry, '/odom', self.on_odom, best)
+            if mode in ('gazebo','mujoco'):
+                self.create_subscription(Odometry,'/simulation/odometry',self.on_truth,best)
             self.create_subscription(PoseWithCovarianceStamped, '/localization_pose', self.on_localization, best)
             self.create_subscription(PoseStamped, '/goal_pose', self.on_target, best)
             # Native planner publishes reliable/volatile Path; the restored
@@ -1330,7 +1584,35 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             return value if (value is not None and 0 <= now-value['received'] <= config['sensor_timeout']
                              and -0.2 <= self.ros_time()-value['stamp'] <= config['sensor_timeout']) else None
 
+        def on_truth(self, message):
+            # Both simulation bridges publish the base_link origin in world.
+            # base_footprint has the same XY origin; only Z/roll/pitch differ.
+            if message.header.frame_id!='world' or message.child_frame_id!='base_link':
+                return
+            try:
+                p,q=message.pose.pose.position,message.pose.pose.orientation
+                v=message.twist.twist
+                self.truth_samples.add(stamp_seconds(message.header.stamp),(p.x,p.y,heading(q)),
+                    (v.linear.x,v.linear.y,v.angular.z))
+                self.truth_received=time.monotonic()
+            except (ValueError,AttributeError):
+                pass
+
+        def truth_snapshot(self):
+            if time.monotonic()-self.truth_received>config['sensor_timeout']:
+                return {}
+            latest=self.truth_samples.latest(self.ros_time(),config['sensor_timeout'])
+            if latest is None:
+                return {}
+            paired=self.truth_samples.at(self.pose_stamp)
+            # Scene priors use world coordinates by construction. A SLAM map
+            # has no verified world->map registration: never fit a transform
+            # from the estimated trajectory, which would hide its drift.
+            return dict(pose=paired['pose'] if paired and self.truth_aligned else None,
+                        velocity=(paired or latest)['velocity'])
+
         def pose(self):
+            self.pose_stamp=None
             now = time.monotonic()
             if self.quality and self.quality[0].get('healthy') is False:
                 return None
@@ -1344,6 +1626,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                     return None
                 t, q = transform.transform.translation, transform.transform.rotation
                 if number(t.x) is not None and number(t.y) is not None:
+                    self.pose_stamp=stamp_seconds(transform.header.stamp)
                     return t.x, t.y, heading(q)
             except (TransformException, ValueError):
                 pass
@@ -1366,7 +1649,9 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
         def on_status(self, message, name):
             values = [(bytes(item.goal_info.goal_id.uuid).hex(), stamp_seconds(item.goal_info.stamp), item.status)
                       for item in message.status_list]
-            self.metrics.status(name, values, time.monotonic(), self.ros_time(), self.pose(), self.feedback_recoveries)
+            pose=self.pose();truth=self.truth_snapshot()
+            self.metrics.status(name, values, time.monotonic(), self.ros_time(), pose,
+                self.feedback_recoveries,truth.get('pose'))
 
         def on_feedback(self, message, name):
             goal_id = bytes(message.goal_id.uuid).hex()
@@ -1441,7 +1726,9 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
         def on_simulation(self, message):
             value=self.decode(message)
             if value and value.get('failed'):
-                self.metrics.simulation_failure(value,time.monotonic(),self.pose(),self.ros_time())
+                pose=self.pose()
+                self.metrics.simulation_failure(value,time.monotonic(),pose,self.ros_time(),
+                    self.truth_snapshot().get('pose'))
 
         def on_log(self, message):
             if message.name.endswith('bt_navigator') and 'Received goal preemption request' in message.msg:
@@ -1476,6 +1763,12 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             now = time.monotonic()
             pose, odom = self.pose(), self.fresh_odom(now)
             row = dict(self.gauge.read(now))
+            truth=self.truth_snapshot()
+            if mode in ('gazebo','mujoco'):
+                row['truth_pose_valid']=int(truth.get('pose') is not None)
+            if truth.get('velocity') is not None:
+                vx,vy,wz=truth['velocity']
+                row.update(truth_vx_mps=vx,truth_vy_mps=vy,truth_wz_rps=wz,truth_speed_mps=math.hypot(vx,vy))
             if odom:
                 row.update(odom_x_m=odom['x'], odom_y_m=odom['y'],
                            **dict(zip(['vx_mps', 'vy_mps', 'wz_rps'], odom['velocity'])))
@@ -1515,7 +1808,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                         ('ray_cleared_bands', 'ray_cleared_bands'), ('expired_bands', 'expired_bands')]})
             row['event'] = ' | '.join(self.events)
             self.events.clear()
-            self.metrics.sample(row, now, pose, odom, self.ros_time())
+            self.metrics.sample(row, now, pose, odom, self.ros_time(),truth.get('pose'))
             problem = writer.error or ('轨迹达到 100 MiB 上限，停止增加过程数据，目标结果继续保存' if writer.limit_reached else None)
             if problem and problem != self.last_disk_warning:
                 self.get_logger().warning('评价记录受限：'+problem+'；导航不受记录进程控制')
@@ -1530,7 +1823,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             executor.spin_once(timeout_sec=0.05)
     finally:
         if node:
-            node.metrics.close(time.monotonic(), node.pose(), node.ros_time())
+            final_pose=node.pose()
+            node.metrics.close(time.monotonic(), final_pose, node.ros_time(),node.truth_snapshot().get('pose'))
             context.update(first_localization_s=node.metrics.first_localization_s,
                            recorded_samples=node.metrics.samples, source_metrics=node.source_stats,
                            recorder_max_sample_gap_s=node.metrics.max_sample_gap_s,

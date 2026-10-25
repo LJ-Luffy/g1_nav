@@ -162,8 +162,14 @@ bash scripts/start.sh camera stop     # 停止 PC2 采集
 **Gazebo：**刚体底座导航，关节运动用于显示。
 
 ```bash
-bash scripts/start.sh simulation scene:=normal
-bash scripts/start.sh simulation scene:=complex
+# 普通实验室：同时打开 Gazebo 三维窗口和 RViz
+bash scripts/start.sh simulation backend:=gazebo scene:=normal gui:=true
+
+# 复杂实验室：同时打开 Gazebo 三维窗口和 RViz
+bash scripts/start.sh simulation backend:=gazebo scene:=complex gui:=true
+
+# 只打开 RViz，节省图形资源
+bash scripts/start.sh simulation backend:=gazebo scene:=normal gui:=false
 ```
 
 **MuJoCo：**29关节策略、力矩与接触动力学，同时运行导航。首次先安装独立依赖：
@@ -191,11 +197,24 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 
 进入 RViz 后用 **2D Goal Pose** 设置目标。切换场景前按 **Ctrl+C** 退出当前仿真。大场景建议先只开 RViz。
 
+例如第一次测试普通实验室，在导航电脑终端执行：
+
+```bash
+cd /home/nb2624/g1_nav
+bash scripts/start.sh simulation backend:=gazebo scene:=normal gui:=true
+```
+
+等待 RViz 显示机器人和地图，用 **2D Goal Pose** 在起点前方空地选一个目标，拖动箭头指定最终朝向。Gazebo 窗口用于看三维场景，目标在 RViz 设置。终端显示 `Goal succeeded` 后再选下一点；结束时按 **Ctrl+C**，按终端输出的位置打开 `report.html`。
+
 仿真默认运行 FAST-LIO＋GICP；模拟传感器与实机仍有差异。仿真建图、手动控制、限额和差异见 [仿真说明](simulation/README.md)。
 
 ## 7. 导航评价
 
-结束导航时按 **Ctrl+C**，等待报告生成，在 `logs/evaluation/<测试目录>/` 打开 `report.html`。报告展示目标结果、失败或结束原因、误差、轨迹、本次规划器和配置频率。
+结束导航时按 **Ctrl+C**，等待报告生成，在 `logs/evaluation/<测试目录>/` 打开 `report.html`。先看概况、每个目标的结果与原因，再看轨迹和蓝色速度趋势线；失败目标可筛选，点击编号可查看详情。规划器、频率、原始速度和诊断曲线可展开查看。
+
+速度趋势通常每1秒取平均，便于看快慢；例如0.3 m/s约为每秒平移30 cm。原始采样和停顿统计保留，转向速度单独显示。
+
+实机的速度来自里程计估计；Gazebo、MuJoCo 还会记录物理引擎真值，叠加真实轨迹，并单独列出真实到达误差、定位偏差和真值容差是否达标。真值只用于评价。若使用SLAM地图而没有独立的世界坐标对齐，真值位置误差留空；真值速度仍可显示。
 
 ```bash
 bash scripts/start.sh report                # 重新生成最近一次报告

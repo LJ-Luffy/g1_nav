@@ -11,7 +11,6 @@ import sys
 
 import numpy as np
 import yaml
-from ament_index_python.packages import get_package_share_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/internal'))
@@ -179,7 +178,7 @@ def make_robot(world, hardware, profile, urdf, share, scene, raw_range):
     child(velocity, 'topic', '/simulation/drive')
     odometry = child(model, 'plugin', filename='ignition-gazebo-odometry-publisher-system',
                      name='gz::sim::systems::OdometryPublisher')
-    for key, value in dict(odom_topic='/simulation/odometry', odom_frame='odom',
+    for key, value in dict(odom_topic='/simulation/odometry', odom_frame='world',
                            robot_base_frame='base_link', dimensions=3, odom_publish_frequency=50).items():
         child(odometry, key, value)
 
@@ -294,6 +293,7 @@ def make_localization_map(world, folder, hardware):
 
 
 def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='scene', backend='gazebo', pedestrian_behavior='yielding'):
+    from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
     if backend not in ('gazebo', 'mujoco'):

@@ -5,6 +5,7 @@ import copy
 import json
 import math
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -297,6 +298,7 @@ def move_obstacle(arguments):
 
 def run():
     import rclpy
+    from rclpy.signals import SignalHandlerOptions
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
     from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist, TwistStamped, PoseArray, Pose
@@ -512,10 +514,19 @@ def run():
             if rclpy.ok():
                 self.drive_pub.publish(Twist())
 
-    rclpy.init()
+    # Stop the executor before shutting down DDS handles. Humble can otherwise
+    # destroy a subscription while spin() is taking its final Gazebo message.
+    stopping=False
+    def request_stop(*_):
+        nonlocal stopping
+        stopping=True
+    signal.signal(signal.SIGINT,request_stop)
+    signal.signal(signal.SIGTERM,request_stop)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = Adapter()
     try:
-        rclpy.spin(node)
+        while not stopping and rclpy.ok():
+            rclpy.spin_once(node,timeout_sec=.05)
     except KeyboardInterrupt:
         pass
     finally:

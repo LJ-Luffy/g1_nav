@@ -91,8 +91,10 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
                 'inflate_cells': 0},
  'gicp': {'min_height': 0.12,
           'max_height': 1.7,
-          'map_voxel_size': 0.2,
-          'scan_voxel_size': 0.22,
+          # Preserve separate faces of thin walls instead of averaging them
+          # into an invented surface inside the wall. Shared by real/sim GICP.
+          'map_voxel_size': 0.05,
+          'scan_voxel_size': 0.10,
           'map_radius': 14.0,
           'min_match_interval': 0.8,
           'max_cloud_age': 2.0,
@@ -101,7 +103,8 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
           'max_rotation': 0.7,
           'transform_hold_time': 3.0,
           'max_iterations': 30,
-          'max_correspondence_distance': 1.5},
+          'max_correspondence_distance': 1.5,
+          'tracking_correspondence_distance': 0.35},
  'robot_length': 0.20,
  'robot_width': 0.45}
 

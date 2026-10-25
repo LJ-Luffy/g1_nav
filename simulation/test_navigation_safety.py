@@ -3,6 +3,8 @@ import sys
 import unittest
 import csv
 import tempfile
+import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,89 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts/internal'))
 from common import expand_config
 from motion_safety import MotionSafety, ramp_rearmed_command
 from navigation_metrics import (Metrics, navigation_fault, goal_end_reason, navigation_setup,
-                                report_setup, add_failure_evidence)
+                                report_setup, add_failure_evidence,GroundTruthSamples,
+                                report_speed_trend,report_arrival_values,build_report,context_from_report)
+
+
+class PrecisionSamplingTests(unittest.TestCase):
+    def test_thin_wall_faces_are_not_averaged_into_wall_middle(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        from prepare import make_localization_map
+        world=ET.fromstring('<world><model name="wall"><static>true</static><pose>.075 1 1 0 0 0</pose>'
+            '<link name="body"><collision name="c"><geometry><box><size>.15 2 2</size></box></geometry>'
+            '</collision></link></model></world>')
+        config=expand_config({})
+        with tempfile.TemporaryDirectory() as d:
+            make_localization_map(world,Path(d),config)
+            raw=(Path(d)/'map.pcd').read_bytes().split(b'DATA binary\n',1)[1]
+            p=np.frombuffer(raw,dtype='<f4').reshape(-1,3)
+            p=p[(p[:,1]>.5)&(p[:,1]<1.5)&(p[:,2]>.5)&(p[:,2]<1.5)]
+            def centres(leaf):
+                _,ids=np.unique(np.floor(p/leaf).astype('i8'),axis=0,return_inverse=True)
+                return np.bincount(ids,weights=p[:,0])/np.bincount(ids)
+            # Reproduce the former 7.5 cm phantom surface, then check current
+            # shared defaults against the unchanged CAD prior.
+            self.assertAlmostEqual(float(np.median(centres(.2))),.075,places=5)
+            x=centres(config['gicp']['map_voxel_size'])
+            self.assertTrue(np.all(np.minimum(abs(x),abs(x-.15))<1e-5))
+            self.assertGreater(config['gicp']['scan_voxel_size'],0)
+
+
+class TruthAssociationTests(unittest.TestCase):
+    def test_use_same_timestamp_instead_of_latest_truth(self):
+        s=GroundTruthSamples();s.add(1.,(2.,3.,math.radians(179)),(.2,0.,.1))
+        s.add(1.02,(2.02,3.,math.radians(-179)),(.4,0.,.2))
+        v=s.at(1.01)
+        self.assertAlmostEqual(v['pose'][0],2.01)
+        self.assertAlmostEqual(abs(v['pose'][2]),math.pi)
+        self.assertAlmostEqual(v['velocity'][0],.3)
+        self.assertIsNone(s.at(1.03));self.assertIsNone(s.at(.99))
+
+    def test_missing_stale_or_gapped_truth_never_becomes_zero_error(self):
+        s=GroundTruthSamples();self.assertIsNone(s.at(1.))
+        s.add(1.,(0.,0.,0.),(0.,0.,0.));s.add(2.,(1.,0.,0.),(0.,0.,0.))
+        self.assertIsNone(s.at(1.5));self.assertIsNone(s.latest(3.,.4))
+
+
+class ReadableReportTests(unittest.TestCase):
+    def test_speed_trend_does_not_fill_outages_or_mix_in_truth_oscillations(self):
+        rows=[dict(t_s=t,goal_id='a' if t<3 else 'b',vx_mps=v,vy_mps=0,wz_rps=0,truth_speed_mps=9)
+              for t,v in [(0,0),(.5,.4),(1,0),(1.5,.4),(2,0),(10,.8),(10.5,.8),(11,.8)]]
+        trend=report_speed_trend(rows)
+        self.assertEqual([x for x in trend['t'] if math.isfinite(x)],[.5,1.5,10.5])
+        self.assertTrue(any(math.isnan(x) for x in trend['speed']))
+        np.testing.assert_allclose([x for x in trend['speed'] if math.isfinite(x)],[.2,.2,.8])
+        self.assertEqual(rows[1]['truth_speed_mps'],9)
+
+    def test_missing_speed_is_blank_and_goal_changes_are_not_joined(self):
+        self.assertFalse(report_speed_trend([dict(t_s=0),dict(t_s=.2)])['speed'])
+        self.assertFalse(report_speed_trend([dict(t_s=0,goal_id='a',vx_mps=.5,vy_mps=0),
+                                            dict(t_s=.2,goal_id='b',vx_mps=.5,vy_mps=0)])['speed'])
+        p,y,basis=report_arrival_values(dict(position_error_m='.02',yaw_error_deg='1'),True)
+        self.assertEqual((p,y,basis),(.02,1.,'定位估计'))
+
+    def test_report_keeps_truth_failure_visible_and_never_rewrites_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory=Path(d)
+            fields=['goal_id','result','action_status','target_source','position_error_m','yaw_error_deg',
+                    'truth_position_error_m','truth_yaw_error_deg','truth_arrival_ok','duration_s','mean_speed_mps',
+                    'failure_reason','failure_source']
+            with (directory/'goals.csv').open('w') as f:
+                w=csv.DictWriter(f,fieldnames=fields);w.writeheader()
+                w.writerow(dict(goal_id='a',result='succeeded',action_status=4,target_source='goal_pose',
+                    position_error_m=.02,yaw_error_deg=1,truth_position_error_m=.115,truth_yaw_error_deg=1,
+                    truth_arrival_ok=0,duration_s=10,mean_speed_mps=.2))
+                w.writerow(dict(goal_id='b',result='failed',action_status=6,failure_reason='目标在墙内',failure_source='recovery_status'))
+            original=(directory/'goals.csv').read_bytes()
+            context=dict(mode='mujoco',finished_at='2026-10-25T17:00:00',map_name='<test>',
+                         hardware={'navigation':{'xy_goal_tolerance':.05,'yaw_goal_tolerance':.1}})
+            page=build_report(directory,context).read_text()
+            self.assertIn('真值超出容差',page);self.assertIn('11.5 cm',page)
+            self.assertIn('目标在墙内',page);self.assertIn('1 个成功，1 个未到达',page)
+            self.assertIn('data-result="attention"',page)
+            self.assertNotIn('src="https://',page)
+            self.assertEqual(context_from_report(directory/'report.html')['map_name'],'<test>')
+            self.assertEqual((directory/'goals.csv').read_bytes(),original)
 
 
 class GeometryTests(unittest.TestCase):
@@ -139,6 +223,40 @@ class EvaluationReportTests(unittest.TestCase):
     class Writer:
         def __init__(self): self.rows=[]
         def put(self,kind,row): self.rows.append((kind,row.copy()))
+
+    def test_truth_tolerance_is_reported_separately_from_action_success(self):
+        writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)
+        m.target((1.,2.,0.),0.);m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
+        m.status('navigate_to_pose',[('a',0.,4)],101.,1.,terminal_pose=(1.,2.,0.),terminal_truth=(1.115,2.,0.))
+        m.close(101.1,None,1.1)
+        row=next(row for kind,row in writer.rows if kind=='goal')
+        self.assertEqual(row['result'],'succeeded')
+        self.assertAlmostEqual(row['truth_position_error_m'],.115)
+        self.assertEqual(row['truth_arrival_ok'],0)
+        self.assertAlmostEqual(row['end_localization_error_m'],.115)
+
+    def test_hardware_without_external_truth_keeps_truth_fields_blank(self):
+        writer=self.Writer();m=Metrics(expand_config({}),'hardware',0.,writer,start_mono=100.)
+        m.target((1.,2.,0.),0.);m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
+        m.status('navigate_to_pose',[('a',0.,4)],101.,1.,terminal_pose=(1.,2.,0.))
+        m.close(101.1,None,1.1)
+        row=next(row for kind,row in writer.rows if kind=='goal')
+        self.assertEqual(row['truth_position_error_m'],'')
+        self.assertEqual(row['truth_arrival_ok'],'')
+
+    def test_stationary_average_uses_the_same_samples_for_estimate_and_truth(self):
+        writer=self.Writer();config=expand_config({'navigation':{'xy_goal_tolerance':.05,'yaw_goal_tolerance':.1}})
+        m=Metrics(config,'mujoco',0.,writer,start_mono=100.)
+        m.target((1.,2.,0.),0.);m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
+        m.status('navigate_to_pose',[('a',0.,4)],101.,1.,terminal_pose=(1.,2.,0.),terminal_truth=(1.02,2.,0.))
+        for i in range(10):
+            p=(1.+.01*i,2.,0.)
+            m.sample({},101.+i*.1,p,dict(velocity=(0.,0.,0.),x=p[0],y=p[1],stamp=1.+i*.1),
+                1.+i*.1,truth=(p[0]+.02,p[1],p[2]))
+        row=next(row for kind,row in writer.rows if kind=='goal')
+        self.assertEqual(row['truth_measurement'],'stationary_mean_0.8s')
+        self.assertAlmostEqual(row['truth_end_x_m']-row['end_x_m'],.02)
+        self.assertAlmostEqual(row['end_localization_error_m'],.02)
 
     def test_physics_contact_is_failure_even_if_action_has_no_terminal_status(self):
         writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)

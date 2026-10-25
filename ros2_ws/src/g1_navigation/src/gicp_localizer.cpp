@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 
@@ -82,8 +83,8 @@ class GicpLocalizer final : public rclcpp::Node {
   GicpLocalizer()
       : Node("gicp_localizer"), buffer_(get_clock()), listener_(buffer_), broadcaster_(this) {
     const auto map_path = declare_parameter<std::string>("map_file", "");
-    const double map_leaf = declare_parameter("map_voxel_size", 0.20);
-    source_leaf_ = declare_parameter("scan_voxel_size", 0.22);
+    const double map_leaf = declare_parameter("map_voxel_size", 0.05);
+    source_leaf_ = declare_parameter("scan_voxel_size", 0.10);
     map_radius_ = declare_parameter("map_radius", 14.0);
     min_height_ = declare_parameter("min_height", 0.12);
     max_height_ = declare_parameter("max_height", 1.70);
@@ -97,10 +98,12 @@ class GicpLocalizer final : public rclcpp::Node {
     hold_time_ = declare_parameter("transform_hold_time", 3.0);
     const int iterations = declare_parameter("max_iterations", 30);
     const double correspondence = declare_parameter("max_correspondence_distance", 1.5);
-    correspondence_distance_sq_ = correspondence * correspondence;
+    initial_correspondence_=correspondence;
+    tracking_correspondence_=declare_parameter("tracking_correspondence_distance",.35);
     if (map_path.empty() || map_leaf <= 0 || source_leaf_ <= 0 || map_radius_ <= 0 ||
         max_age_ <= 0 || min_interval_ <= 0 || hold_time_ <= 0 ||
         !std::isfinite(correspondence) || correspondence <= 0 ||
+        !std::isfinite(tracking_correspondence_) || tracking_correspondence_ <= 0 ||
         !std::isfinite(min_inlier_ratio_) || min_inlier_ratio_ <= 0 || min_inlier_ratio_ > 1) {
       throw std::runtime_error("invalid GICP localization parameters");
     }
@@ -127,7 +130,8 @@ class GicpLocalizer final : public rclcpp::Node {
     initial_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         "/initialpose", 10,
         [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { on_initial_pose(*msg); });
-    timer_ = create_wall_timer(std::chrono::milliseconds(50), [this]() { publish_tf(); });
+    tf_group_=create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    timer_ = create_wall_timer(std::chrono::milliseconds(50), [this]() { publish_tf(); },tf_group_);
     RCLCPP_INFO(get_logger(), "Matching starts from the map/odom identity guess. Send /initialpose to reseed after a restart or relocation.");
   }
 
@@ -147,8 +151,11 @@ class GicpLocalizer final : public rclcpp::Node {
     try {
       const Matrix map_base = matrix_from_pose(msg.pose.pose);
       const Matrix odom_base = lookup("odom", "base_footprint", rclcpp::Time(msg.header.stamp));
-      map_odom_ = map_base * odom_base.inverse();
-      has_match_ = false;  // A seed is only a guess, never localization health.
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        map_odom_ = map_base * odom_base.inverse();
+        has_match_ = false;  // A seed is only a guess, never localization health.
+      }
       last_processed_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       RCLCPP_INFO(get_logger(), "Received timestamped /initialpose; waiting for GICP confirmation");
     } catch (const std::exception& e) {
@@ -167,7 +174,10 @@ class GicpLocalizer final : public rclcpp::Node {
     }
     if (last_processed_.nanoseconds() != 0) {
       const double dt = (stamp - last_processed_).seconds();
-      if (dt < -0.1) has_match_ = false;  // Sensor clock restarted; revalidate alignment.
+      if (dt < -0.1) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        has_match_ = false;  // Sensor clock restarted; revalidate alignment.
+      }
       if (dt >= 0.0 && dt < min_interval_) return;
     }
     last_processed_ = stamp;
@@ -205,11 +215,17 @@ class GicpLocalizer final : public rclcpp::Node {
       if (target->size() < 200) return;
       gicp_.setInputSource(source);
       gicp_.setInputTarget(target);
+      // Initialization/reseeding needs a broader search. Once odometry gives
+      // a close prediction, ignore distant correspondences (e.g. people or
+      // another face of nearby furniture) rather than pulling the pose to them.
+      const double correspondence=has_match_ ? std::min(initial_correspondence_,tracking_correspondence_) :
+                                             initial_correspondence_;
+      gicp_.setMaxCorrespondenceDistance(correspondence);
       Cloud aligned;
       gicp_.align(aligned, guess);
       if (!gicp_.hasConverged()) return;
       const auto quality = alignment_quality(
-          aligned, gicp_.getSearchMethodTarget(), correspondence_distance_sq_);
+          aligned, gicp_.getSearchMethodTarget(), correspondence*correspondence);
       const double fitness = quality.fitness;
       const Matrix result = gicp_.getFinalTransformation();
       const Matrix correction = result * guess.inverse();
@@ -242,9 +258,12 @@ class GicpLocalizer final : public rclcpp::Node {
         return;
       }
       const bool initializing = !has_match_;
-      map_odom_ = result * odom_body.inverse();
-      has_match_ = true;
-      last_match_time_ = get_clock()->now();
+      {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        map_odom_ = result * odom_body.inverse();
+        has_match_ = true;
+        last_match_time_ = get_clock()->now();
+      }
       publish_pose(stamp, map_odom_ * odom_base, fitness);
       if (initializing) {
         RCLCPP_INFO(get_logger(), "GICP initialized: fitness %.3f, inliers %.1f%% (%zu/%zu)",
@@ -277,16 +296,24 @@ class GicpLocalizer final : public rclcpp::Node {
   }
 
   void publish_tf() {
-    if (!has_match_ || (get_clock()->now() - last_match_time_).seconds() > hold_time_) return;
+    Matrix estimate;
+    {
+      // Only snapshot the accepted estimate here. Never hold this lock over
+      // GICP/TF lookup: fine registration must not starve the 20 Hz publisher.
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      const double age=(get_clock()->now()-last_match_time_).seconds();
+      if (!has_match_ || age<-.2 || age>hold_time_) return;
+      estimate=map_odom_;
+    }
     geometry_msgs::msg::TransformStamped msg;
     msg.header.frame_id = "map";
     msg.child_frame_id = "odom";
     // The estimate came from exact sensor-time TF. Refresh only its validity stamp for Nav2.
     msg.header.stamp = get_clock()->now();
-    msg.transform.translation.x = map_odom_(0, 3);
-    msg.transform.translation.y = map_odom_(1, 3);
-    msg.transform.translation.z = map_odom_(2, 3);
-    const Eigen::Quaternionf q(map_odom_.block<3, 3>(0, 0));
+    msg.transform.translation.x = estimate(0, 3);
+    msg.transform.translation.y = estimate(1, 3);
+    msg.transform.translation.z = estimate(2, 3);
+    const Eigen::Quaternionf q(estimate.block<3, 3>(0, 0));
     msg.transform.rotation.x = q.x();
     msg.transform.rotation.y = q.y();
     msg.transform.rotation.z = q.z();
@@ -296,7 +323,7 @@ class GicpLocalizer final : public rclcpp::Node {
 
   double source_leaf_, map_radius_, min_height_, max_height_, max_range_;
   double min_interval_, max_age_, max_fitness_, max_correction_, max_rotation_, hold_time_;
-  double min_inlier_ratio_, correspondence_distance_sq_;
+  double min_inlier_ratio_, initial_correspondence_, tracking_correspondence_;
   Cloud::Ptr map_;
   pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> gicp_;
   tf2_ros::Buffer buffer_;
@@ -307,6 +334,8 @@ class GicpLocalizer final : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  std::mutex state_mutex_;
+  rclcpp::CallbackGroup::SharedPtr tf_group_;
   Matrix map_odom_ = Matrix::Identity();
   rclcpp::Time last_processed_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_match_time_{0, 0, RCL_ROS_TIME};
@@ -316,7 +345,12 @@ class GicpLocalizer final : public rclcpp::Node {
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   try {
-    rclcpp::spin(std::make_shared<GicpLocalizer>());
+    // Scan/initial-pose callbacks remain serialized in the default group;
+    // only the bounded TF publisher runs in parallel, using a locked snapshot.
+    auto node=std::make_shared<GicpLocalizer>();
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),2);
+    executor.add_node(node);
+    executor.spin();
   } catch (const std::exception& e) {
     RCLCPP_FATAL(rclcpp::get_logger("gicp_localizer"), "%s", e.what());
     rclcpp::shutdown();
