@@ -91,6 +91,7 @@ class MotionSafety:
         self.history = deque(maxlen=100)
         self.pending = None
         self.points = None
+        self.recent_scans = deque(maxlen=3)
         self.cloud_stamp = -math.inf
         self.blocked_until = -math.inf
         self.observation = {}
@@ -133,7 +134,17 @@ class MotionSafety:
                 q2 = -q2
             quaternion = (1 - fraction) * q1 + fraction * q2
             rotation = Rotation.from_quat(quaternion).as_matrix()
-        self.points = body @ rotation.T + position
+        world = body @ rotation.T + position
+        # Two missing 10 Hz observations must not instantly release a person
+        # from the braking sweep. The world-frame memory expires after 0.2 s;
+        # it is not a persistent costmap and does not stop for distant people.
+        if stamp < self.cloud_stamp:
+            self.pending = None
+            return
+        self.recent_scans.append((stamp, world))
+        while self.recent_scans and stamp-self.recent_scans[0][0] > .20+1e-6:
+            self.recent_scans.popleft()
+        self.points = np.concatenate([scan for _, scan in self.recent_scans], axis=0)
         self.cloud_stamp = stamp
         self.pending = None
 

@@ -14,6 +14,7 @@
 #include <nav2_util/robot_utils.hpp>
 #include <pluginlib/class_loader.hpp>
 #include <pluginlib/class_list_macros.hpp>
+#include "precision_control.hpp"
 
 namespace g1_navigation {
 
@@ -46,9 +47,10 @@ class G1HeadingController final : public nav2_core::Controller {
     x_accel_ = read("heading_linear_acceleration", 0.50);
     y_accel_ = read("heading_lateral_acceleration", 0.40);
     reset_period_ = read("reset_period", 1.0);
+    approach_distance_ = read("precision_approach_distance", .6);
     dt_ = 1.0 / node->get_parameter("controller_frequency").as_double();
     for (double value : {enter_angle_, exit_angle_, lookahead_, goal_distance_,
-                         max_yaw_, yaw_accel_, x_accel_, y_accel_, dt_, reset_period_}) {
+                         max_yaw_, yaw_accel_, x_accel_, y_accel_, dt_, reset_period_, approach_distance_}) {
       if (!std::isfinite(value) || value <= 0) {
         throw std::runtime_error("G1 heading parameters must be finite and positive");
       }
@@ -68,11 +70,13 @@ class G1HeadingController final : public nav2_core::Controller {
       throw std::runtime_error("Unsupported G1 local controller");
     }
     primary_ = primary_loader_.createUniqueInstance(type);
+    is_mppi_ = type == "nav2_mppi_controller::MPPIController";
     primary_->configure(parent, name, tf, costmap);
   }
 
   void activate() override {
     aligning_ = false;
+    goal_hold_ = false;
     last_command_ = geometry_msgs::msg::Twist();
     last_command_time_ = -std::numeric_limits<double>::infinity();
     primary_->activate();
@@ -99,11 +103,12 @@ class G1HeadingController final : public nav2_core::Controller {
     if (!path_.poses.empty() && !path.poses.empty()) {
       const auto& previous = path_.poses.back().pose;
       const auto& next = path.poses.back().pose;
-      if (path_.header.frame_id != path.header.frame_id ||
-          std::hypot(previous.position.x - next.position.x, previous.position.y - next.position.y) > 0.05 ||
-          std::abs(angles::shortest_angular_distance(tf2::getYaw(previous.orientation),
-                                                    tf2::getYaw(next.orientation))) > 0.10) {
+      if (!sameGoalReference({path_.header.frame_id,previous.position.x,previous.position.y,
+                             tf2::getYaw(previous.orientation)},
+                            {path.header.frame_id,next.position.x,next.position.y,
+                             tf2::getYaw(next.orientation)})) {
         aligning_ = false;
+        goal_hold_ = false;
         mppi_until_ = 0.0;
       }
     }
@@ -118,6 +123,12 @@ class G1HeadingController final : public nav2_core::Controller {
       nav2_core::GoalChecker* goal_checker) override {
     std::lock_guard<std::mutex> lock(path_mutex_);
     const double now = clock_->now().seconds();
+    if (auto* arrival=dynamic_cast<GoalReferenceConsumer*>(goal_checker);
+        arrival && !path_.poses.empty()) {
+      const auto& goal=path_.poses.back().pose;
+      arrival->setGoalReference({path_.header.frame_id,goal.position.x,goal.position.y,
+                                tf2::getYaw(goal.orientation)});
+    }
     if (speed_scale_ <= 0.0) {
       geometry_msgs::msg::TwistStamped stopped;
       stopped.header = pose.header;
@@ -129,6 +140,36 @@ class G1HeadingController final : public nav2_core::Controller {
       last_command_ = velocity;
     }
     double desired_heading = 0.0;
+    // Limit the optimizer's prediction itself, not only its selected output.
+    // Humble setSpeedLimit scales vx/vy/wz together; retain enough angular
+    // range for a large final turn, then reduce it smoothly as yaw converges.
+    if (is_mppi_ && !path_.poses.empty()) {
+      geometry_msgs::msg::PoseStamped robot = pose;
+      if (robot.header.frame_id != path_.header.frame_id &&
+          !nav2_util::transformPoseInTargetFrame(pose, robot, *tf_buffer_, path_.header.frame_id))
+        throw nav2_core::PlannerException("Cannot transform precision goal frame");
+      const auto& goal = path_.poses.back().pose;
+      const double distance = std::hypot(goal.position.x-robot.pose.position.x,
+                                         goal.position.y-robot.pose.position.y);
+      const double yaw = std::abs(angles::shortest_angular_distance(
+          tf2::getYaw(robot.pose.orientation), tf2::getYaw(goal.orientation)));
+      const double approach = distance >= approach_distance_ ? 1.0 :
+          std::clamp(std::max(distance / approach_distance_, std::min(.6,yaw/.8)), .40, 1.0);
+      primary_->setSpeedLimit(100.0 * std::min(speed_scale_, approach), true);
+      geometry_msgs::msg::Pose tolerance;
+      geometry_msgs::msg::Twist stopped;
+      if (goal_checker && goal_checker->getTolerances(tolerance, stopped)) {
+        const double yaw_tolerance = std::abs(tf2::getYaw(tolerance.orientation));
+        // Once centred, request rest so the goal checker can verify actual
+        // standstill. Release the hold on drift; never latch XY as "done".
+        if (distance > .9*tolerance.position.x || yaw > .9*yaw_tolerance) goal_hold_ = false;
+        else if (distance <= .65*tolerance.position.x && yaw <= .65*yaw_tolerance) goal_hold_ = true;
+        if (goal_hold_) {
+          geometry_msgs::msg::TwistStamped command; command.header=pose.header;
+          remember(command.twist,now); return command;
+        }
+      }
+    }
     const double error = pathHeadingError(pose, desired_heading);
     if (now >= mppi_until_ && std::isfinite(error) &&
         std::abs(error) > (aligning_ ? exit_angle_ : enter_angle_)) {
@@ -312,6 +353,8 @@ class G1HeadingController final : public nav2_core::Controller {
   geometry_msgs::msg::Twist last_command_;
   double last_command_time_ = -std::numeric_limits<double>::infinity();
   bool aligning_ = false;
+  bool is_mppi_ = false, goal_hold_ = false;
+  double approach_distance_ = .6;
   double enter_angle_ = 0.70, exit_angle_ = 0.26, lookahead_ = 0.60, goal_distance_ = 0.80;
   double max_yaw_ = 0.50, yaw_accel_ = 0.50, x_accel_ = 0.50, y_accel_ = 0.40, dt_ = 0.10;
   double reset_period_ = 1.0;

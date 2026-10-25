@@ -97,7 +97,9 @@ class Simulation(Node):
         self.joint_pub=self.create_publisher(JointState,'/simulation/joint_states',1)
         self.imu_pub=self.create_publisher(Imu,'/simulation/imu',5)
         self.cloud_pub=self.create_publisher(PointCloud2,'/simulation/lidar/points',1)
-        self.status_pub=self.create_publisher(String,'/simulation/locomotion_status',1)
+        from rclpy.qos import QoSProfile, DurabilityPolicy
+        self.status_pub=self.create_publisher(String,'/simulation/locomotion_status',
+            QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.rng=np.random.default_rng(42)
         self.feet=[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,side+'_ankle_roll_link') for side in ('left','right')]
         self.lidar_rotation,self.lidar_position=sensor_in_base(self.hardware)
@@ -210,12 +212,17 @@ class Simulation(Node):
         joints.effort=d.qfrc_actuator[self.policy.vidx][self.sdk_order].tolist()
         self.joint_pub.publish(joints)
         obstacle_contacts={}
+        contact_links=[]
         for contact in d.contact[:d.ncon]:
             for gid in (contact.geom1,contact.geom2):
                 if self.model.geom_group[gid]!=0: continue
                 name=mujoco.mj_id2name(self.model,mujoco.mjtObj.mjOBJ_GEOM,int(gid)) or ''
                 if not name.startswith('floor_') and contact.dist<0:
                     obstacle_contacts[name]=obstacle_contacts.get(name,0)+1
+                    other=contact.geom2 if gid==contact.geom1 else contact.geom1
+                    link=mujoco.mj_id2name(self.model,mujoco.mjtObj.mjOBJ_BODY,
+                        int(self.model.geom_bodyid[other])) or 'unknown'
+                    contact_links.append(dict(obstacle=name,robot_link=link))
         # Diagnostics need 10 Hz, while actual joint/pose feedback remains
         # 50 Hz and contact failure is checked on EVERY state update.
         if obstacle_contacts or d.time-self.last_status_sim>=.099:
@@ -223,13 +230,14 @@ class Simulation(Node):
                 policy_steps=self.policy.steps,pelvis_z=float(d.qpos[2]),motor_torque_max_nm=float(np.max(np.abs(d.ctrl))),
                 contacts=int(d.ncon),foot_body_height_m=[float(d.xpos[foot,2]) for foot in self.feet],
                 obstacle_contacts=obstacle_contacts,
+                contact_links=contact_links,
                 real_time_factor=d.time/max(.001,time.monotonic()-self.wall_start)))))
             self.last_status_sim=d.time
         if d.time>=2. and any(name.startswith('person_') for name in obstacle_contacts):
             # A mocap person has prescribed motion/infinite effective mass.
             # Record contact as a failed trial before it pushes the G1 away;
             # never pause/teleport the person and count that as avoidance.
-            raise RuntimeError('仿真机器人与行人发生接触，本轮失败并停止：'+str(obstacle_contacts))
+            self.fail_trial('pedestrian_contact',contact_links)
         for person in self.people.values():
             msg=Odometry();msg.header=odom.header;msg.child_frame_id='person'
             msg.pose.pose.position.x,msg.pose.pose.position.y,msg.pose.pose.position.z=map(float,d.mocap_pos[person['mocap']])
@@ -276,8 +284,7 @@ class Simulation(Node):
                 q=self.data.qpos[3:7]
                 gravity_z=Rotation.from_quat([q[1],q[2],q[3],q[0]]).inv().apply([0.,0.,-1.])[2]
                 if self.data.time>.1 and (self.data.qpos[2]<.45 or gravity_z>-math.cos(.8) or not np.all(np.isfinite(self.data.qvel))):
-                    self.status_pub.publish(String(data='{"ready":false,"failed":true}'))
-                    raise RuntimeError('MuJoCo发生跌倒/状态异常，本轮停止，不重置机身伪装恢复')
+                    self.fail_trial('fallen_or_invalid_state',[])
                 step+=1;next_wall+=.001
                 delay=next_wall-time.monotonic()
                 if delay>0: time.sleep(delay)
@@ -287,6 +294,17 @@ class Simulation(Node):
             if renderer:
                 stopped.set();renderer.join(timeout=3)
                 if renderer.is_alive(): renderer.terminate();renderer.join(timeout=2)
+
+    def fail_trial(self,reason,contacts):
+        # Freeze physics at the actual failure; allow reliable DDS diagnostics
+        # to leave the process before launch shuts the navigation down.
+        value=String(data=json.dumps(dict(ready=False,failed=True,reason=reason,contact_links=contacts)))
+        self.status_pub.publish(value)
+        self.get_logger().error('仿真失败：'+value.data)
+        until=time.monotonic()+.20
+        while rclpy.ok() and time.monotonic()<until:
+            rclpy.spin_once(self,timeout_sec=.02)
+        raise RuntimeError('MuJoCo试验失败：'+value.data)
 
 
 def main():

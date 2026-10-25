@@ -73,7 +73,14 @@ def goal_end_reason(goal, config):
     if result == 'canceled':
         return '任务被用户或客户端取消', 'action_status'
     if result == 'replaced':
-        return '切换到新的目标，原任务结束', 'action_status'
+        reason='原任务完成确认前切换到新目标，不计作导航失败'
+        nav=config.get('navigation', {})
+        position=number(goal.get('position_error_m'));yaw=number(goal.get('yaw_error_deg'))
+        if (position is not None and yaw is not None and
+                position<=nav.get('xy_goal_tolerance',.1) and
+                yaw<=math.degrees(nav.get('yaw_goal_tolerance',.15))):
+            reason+='；切换时位姿快照已在容差内，但系统尚未返回成功'
+        return reason, 'action_status'
     if result == 'interrupted':
         reason = '记录结束时任务尚未完成'
         if goal.get('_last_recovery') in ('waiting_route', 'waiting_sensors', 'waiting_map', 'waiting_transform'):
@@ -451,6 +458,24 @@ class Metrics:
         clue = log_failure_clue(source+': '+message)
         if goal and clue:
             goal['_failure_clue'] = clue, now
+
+    def simulation_failure(self, data, now, pose, ros_now):
+        if not data.get('failed'):
+            return
+        goal=self.active()
+        if goal is None:
+            return
+        reason={'pedestrian_contact':'仿真检测到机器人与行人发生接触',
+                'fallen_or_invalid_state':'仿真检测到跌倒或物理状态异常'}.get(
+                    data.get('reason'),'仿真进程明确报告试验失败')
+        links=data.get('contact_links') or []
+        if links:
+            reason+='：'+'；'.join(sorted({str(p.get('robot_link'))+' / '+str(p.get('obstacle')) for p in links}))
+        goal.update(failure_reason=reason,failure_source='simulation_contact')
+        # Keep the Action status intact; this outcome is independent physical
+        # evidence, not a fabricated Action abort.
+        self.end_goal(goal,'failed',now,pose,ros_now)
+        self.write_goal(goal,pose,'terminal_snapshot' if pose else 'missing_pose')
 
     def target(self, pose, ros_time):
         # A PoseStamped does not contain the Action UUID. Match by its request time.
@@ -1000,7 +1025,7 @@ def build_report(directory, context=None):
 
     rows, details = [], []
     reason_labels = dict(recovery_status='状态记录', log_clue='日志线索，非根因结论',
-                         unknown='原因未确认', arrival_check='到达核验')
+                         unknown='原因未确认', arrival_check='到达核验', simulation_contact='仿真物理检测')
     for index, goal in enumerate(goals, 1):
         result = goal.get('result', '')
         reason, source = goal_end_reason(goal, context.get('hardware', {}))
@@ -1255,6 +1280,9 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.create_subscription(String, '/g1_navigation/controller_timing', self.on_controller_timing, best)
             self.create_subscription(String, '/g1_navigation/obstacle_status', self.on_obstacle_status, best)
             self.create_subscription(String, '/localization_status', self.on_quality, best)
+            if mode == 'mujoco':
+                self.create_subscription(String, '/simulation/locomotion_status',self.on_simulation,
+                    QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             self.create_subscription(Log, '/rosout', self.on_log, best)
             for name, action in [('navigate_to_pose', NavigateToPose), ('navigate_through_poses', NavigateThroughPoses)]:
                 self.create_subscription(GoalStatusArray, '/'+name+'/_action/status',
@@ -1409,6 +1437,11 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             value = self.decode(message)
             if value is not None:
                 self.quality = value, time.monotonic()
+
+        def on_simulation(self, message):
+            value=self.decode(message)
+            if value and value.get('failed'):
+                self.metrics.simulation_failure(value,time.monotonic(),self.pose(),self.ros_time())
 
         def on_log(self, message):
             if message.name.endswith('bt_navigator') and 'Received goal preemption request' in message.msg:

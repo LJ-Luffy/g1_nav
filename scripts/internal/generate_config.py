@@ -169,15 +169,17 @@ def generate(root, nav_template, source_root=None):
                       odom_topic='/odom', min_y_velocity_threshold=0.001,
                       failure_tolerance=hardware['navigation']['controller_retry_timeout'])
     navigation = hardware.get('navigation', {})
-    # 卡住后及时恢复；原地转向也算进展，避免目标朝向调整被误判为停滞。
+    # 末段调整可能不足10 cm；3 cm/0.05 rad也算进展，但不能代替到达判定。
     controller['progress_checker'] = {
         'plugin': 'nav2_controller::PoseProgressChecker',
-        'required_movement_radius': 0.10, 'required_movement_angle': 0.15,
+        'required_movement_radius': 0.03, 'required_movement_angle': 0.05,
         'movement_time_allowance': navigation.get('progress_timeout', 6.0)}
     xy_tolerance = navigation.get('xy_goal_tolerance', 0.10)
     controller['general_goal_checker'].update(
+        plugin='g1_navigation::G1PrecisionGoalChecker',
         xy_goal_tolerance=xy_tolerance,
         yaw_goal_tolerance=navigation.get('yaw_goal_tolerance', 0.15),
+        trans_stopped_velocity=0.02, rot_stopped_velocity=0.03, settle_time=0.8,
         # 转向期间仍复核 XY，避免进入容差圈后漂移出圈却判定成功。
         stateful=False)
     max_x, max_y, max_yaw = (hardware['max_forward_speed'],
@@ -190,7 +192,7 @@ def generate(root, nav_template, source_root=None):
         'plugin': ('g1_navigation::G1HeadingController' if natural
                    else 'nav2_mppi_controller::MPPIController'),
         'time_steps': 35, 'model_dt': 0.10, 'batch_size': 600,
-        'vx_std': 0.16, 'vy_std': 0.12, 'wz_std': 0.20,
+        'vx_std': 0.12, 'vy_std': 0.10, 'wz_std': 0.16,
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
         'vy_max': max_y, 'wz_max': max_yaw,
         # Humble/Nav2 1.1 的 MPPI 不读取 ax/ay/az 参数；加速度由下游平滑器约束。
@@ -217,8 +219,11 @@ def generate(root, nav_template, source_root=None):
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                              'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
-        # 远处对平移合速度评分；目标附近只奖励有效接近，进入XY容差后放开朝向微调。
+        # 远处偏好有效运动；近处同时收敛位置和朝向，再停车验证。
         'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
+                           'command_change_weight': 0.05,
+                           'linear_acceleration': acc_x, 'lateral_acceleration': acc_y,
+                           'angular_acceleration': acc_yaw,
                            'minimum_speed': navigation.get('minimum_motion_speed', 0.12),
                            'near_goal_distance': 0.5,
                            'lateral_cost_weight': 5.0 if natural else 0.0,
@@ -232,7 +237,7 @@ def generate(root, nav_template, source_root=None):
             heading_release_threshold=navigation.get('heading_release_threshold', 0.26),
             heading_lookahead=0.60, goal_heading_distance=goal_heading_distance,
             heading_linear_acceleration=acc_x, heading_lateral_acceleration=acc_y,
-            heading_angular_acceleration=acc_yaw)
+            heading_angular_acceleration=acc_yaw, precision_approach_distance=0.60)
         follow['critics'].extend(['PathAngleCritic', 'PreferForwardCritic'])
         follow['PathAngleCritic'] = {
             'enabled': True, 'cost_power': 1, 'cost_weight': 4.0,

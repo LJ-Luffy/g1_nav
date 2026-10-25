@@ -2,4 +2,7 @@
   <class type="g1_navigation::G1HeadingController" base_class_type="nav2_core::Controller">
     <description>Collision-checked path heading alignment followed by a configured native MPPI or RPP controller.</description>
   </class>
+  <class type="g1_navigation::G1PrecisionGoalChecker" base_class_type="nav2_core::GoalChecker">
+    <description>Continuous pose and standstill verification at the original goal.</description>
+  </class>
 </library>

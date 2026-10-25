@@ -60,6 +60,21 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     for(unsigned attempt=0;attempt<5;++attempt) {
       auto plan=primary_->createPlan(start,goal);
       if(plan.poses.empty())return plan;
+      // Grid search returns cell centres, not necessarily the Action goal.
+      // Correct only a short, free connection; never bridge an occupied cell
+      // or turn a tolerance fallback on the far side of a wall into success.
+      const auto& end=plan.poses.back().pose.position;
+      const double gap=std::hypot(end.x-goal.pose.position.x,end.y-goal.pose.position.y);
+      if(gap>std::max(.10,2*grid.resolution))return empty;
+      for(int i=0,n=std::max(1,int(std::ceil(gap/(grid.resolution/4))));i<=n;++i) {
+        const double f=double(i)/n;
+        if(grid.blocked(grid.index(end.x+f*(goal.pose.position.x-end.x),
+                                  end.y+f*(goal.pose.position.y-end.y))))return empty;
+      }
+      if(gap>1e-6)plan.poses.push_back(goal);
+      else plan.poses.back()=goal;
+      // Keep the exact requested orientation even for the same-cell branch.
+      plan.poses.back().header.frame_id=plan.header.frame_id;
       std::vector<recovery::Point> points;points.reserve(plan.poses.size());
       for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
       const auto blocked=recovery::blockedTransit(grid,body_,points);

@@ -54,9 +54,9 @@ navigation:
   # 两种全局规划器都会复核矩形能否沿行进路段通过，不合适时搜索绕路。
   local_planner: mppi         # 沿路线行走并处理附近障碍。可选：mppi、rpp。
   # 位置按机器人脚下的导航中心点计算；朝向按目标箭头判断。
-  # 两项都满足才算到达。数值越小，要求越严格，可能反复微调。
-  xy_goal_tolerance: 0.10     # 距目标不超过 10 cm。
-  yaw_goal_tolerance: 0.15    # 与目标朝向相差不超过约 8.6°。
+  # 两项都满足且站稳 0.8 秒才算到达。这是定位估计误差，不是真实测量精度。
+  xy_goal_tolerance: 0.05     # 距目标不超过 5 cm。
+  yaw_goal_tolerance: 0.1     # 与目标朝向相差不超过约 5.7°。
   blocked_wait_timeout: 0    # 临时堵路时保留目标等待。0=一直等到通路恢复或手动取消；也可填秒数。
   enable_backtrack_recovery: true  # 近障卡住且后方安全时，允许沿刚走过的直路低速后退20 cm一次。
 

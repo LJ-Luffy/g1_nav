@@ -66,6 +66,17 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(output,(0.,0.,0.))
         self.assertEqual(reason,'collision_stopping_distance')
 
+    def test_brief_missing_person_is_not_instant_clearance_or_permanent_ghost(self):
+        safety=self.safety();safety.sensor_rotation=np.eye(3);safety.sensor_position=np.zeros(3)
+        for stamp in (1.1,1.2,1.31):
+            safety.add_odometry(stamp,np.zeros(3),np.eye(3))
+        safety.add_cloud(1.,np.array([[.35,0.,.8]]))
+        safety.add_cloud(1.1,np.empty((0,3)))
+        self.assertEqual(safety.limit((.5,0,0),(.5,0,0),1.1,1.1)[1],'collision_stopping_distance')
+        safety.add_cloud(1.31,np.empty((0,3)))
+        # Memory expires; the release hysteresis has also elapsed.
+        self.assertIsNone(safety.limit((.5,0,0),(0.,0.,0.),1.31,1.4)[1])
+
 
 class ResumeTests(unittest.TestCase):
     def test_resume_starts_from_approved_zero(self):
@@ -129,6 +140,18 @@ class EvaluationReportTests(unittest.TestCase):
         def __init__(self): self.rows=[]
         def put(self,kind,row): self.rows.append((kind,row.copy()))
 
+    def test_physics_contact_is_failure_even_if_action_has_no_terminal_status(self):
+        writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)
+        m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
+        m.simulation_failure(dict(failed=True,reason='pedestrian_contact',
+            contact_links=[dict(robot_link='left_elbow_link',obstacle='person_1')]),101.,None,1.)
+        m.close(102.,None,2.)
+        rows=[row for kind,row in writer.rows if kind=='goal']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['result'],'failed')
+        self.assertEqual(rows[0]['failure_source'],'simulation_contact')
+        self.assertIn('left_elbow_link',rows[0]['failure_reason'])
+
     def test_records_explicit_terminal_reason_without_turning_cancellation_into_failure(self):
         writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)
         m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
@@ -180,6 +203,15 @@ class EvaluationReportTests(unittest.TestCase):
                                            yaw_error_deg=25),expand_config({}))
         self.assertEqual(source,'arrival_check')
         self.assertIn('位置误差',reason);self.assertIn('朝向误差',reason)
+
+    def test_switching_at_a_good_snapshot_is_not_fabricated_success_or_failure(self):
+        g=dict(result='replaced',position_error_m=.029,yaw_error_deg=3.3)
+        config=expand_config({'navigation':{'xy_goal_tolerance':.05,'yaw_goal_tolerance':.1}})
+        reason,source=goal_end_reason(g,config)
+        self.assertIn('快照已在容差内',reason)
+        self.assertIn('尚未返回成功',reason)
+        self.assertEqual(g['result'],'replaced')
+        self.assertEqual(source,'action_status')
 
     def test_settings_snapshot_uses_bt_rate_not_planner_warning_threshold(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,7 +1,30 @@
 #include <gtest/gtest.h>
 #include "../src/navigation_recovery_geometry.hpp"
+#include "../src/precision_control.hpp"
 
 using namespace g1_navigation::recovery;
+
+TEST(PrecisionArrival, MotionOrPoseExcursionRestartsDwell) {
+  g1_navigation::ArrivalWindow w;
+  for(int i=0;i<8;++i) EXPECT_FALSE(w.update(true,i*.1,.8));
+  EXPECT_FALSE(w.update(false,.8,.8));
+  for(int i=0;i<8;++i) EXPECT_FALSE(w.update(true,1.+i*.1,.8));
+  EXPECT_TRUE(w.update(true,1.81,.8));
+}
+TEST(PrecisionArrival, ClockJumpOrObservationGapCannotCompleteArrival) {
+  g1_navigation::ArrivalWindow w;
+  EXPECT_FALSE(w.update(true,1.,.8));
+  EXPECT_FALSE(w.update(true,5.,.8));
+  EXPECT_FALSE(w.update(true,0.,.8));
+  EXPECT_FALSE(w.update(false,.1,.8));
+}
+TEST(PrecisionArrival, OriginalGoalCostsLessThanToleranceEdgeAndOvershoot) {
+  using g1_navigation::precisionPoseCost;
+  EXPECT_EQ(precisionPoseCost(0.,0.,.05,.1),0.);
+  EXPECT_GT(precisionPoseCost(.049,0.,.05,.1),precisionPoseCost(.02,0.,.05,.1));
+  EXPECT_GT(precisionPoseCost(.07,.12,.05,.1),precisionPoseCost(.049,.08,.05,.1));
+  EXPECT_DOUBLE_EQ(precisionPoseCost(.03,-.08,.05,.1),precisionPoseCost(.03,.08,.05,.1));
+}
 
 static Grid freeMap() {
   Grid grid;grid.width=100;grid.height=100;grid.resolution=.05;
