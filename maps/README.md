@@ -8,8 +8,13 @@
 | `map.pcd` | 优化关键帧原始三维扫描拼接的点云，供 GICP 定位使用，独立于二维障碍高度 |
 | `map.pgm` | 二维栅格图，供 Nav2 规划使用 |
 | `map.yaml` | 二维图的路径、分辨率和坐标原点 |
+| `stations.yaml` | 在该地图上标定的点名、位置、朝向，供反复导航 |
 
 导航需要同一张地图的 `map.pcd`、`map.pgm` 和 `map.yaml`。`map.db` 不提交到 Git。
+
+标定点绑定二维图内容、坐标原点与三维定位图。改地图后不会继续盲用旧点；先备份旧 `stations.yaml`，再用 `points teach` 或 `points capture` 重新标定。临时锁文件以点开头，不是地图数据。
+
+仿真默认也用实际传感器建图，保存在 `gazebo_normal`、`gazebo_complex`、`mujoco_normal`、`mujoco_complex`，不用实机的 `room_01`。`simulation.json` 记录场景、导出参数和文件校验；场景或静态建图参数变化时需重建，不会自动换成几何先验。
 
 在项目根目录执行 `bash scripts/start.sh save`，在线导出到配置指定的地图目录。建图、保存和离线导出步骤见 [项目 README](../README.md)。
 

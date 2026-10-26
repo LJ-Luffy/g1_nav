@@ -339,7 +339,7 @@ def make_localization_map(world, folder, hardware):
     (folder/'map.pcd').write_bytes(header.encode()+points.tobytes())
 
 
-def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='scene', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none'):
+def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='slam', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none'):
     from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
@@ -353,7 +353,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         raise ValueError('walking 是 MuJoCo 关节策略测试，使用 backend:=mujoco 和真值显示')
     if task == 'mapping' and localization != 'lio':
         raise ValueError('建图必须使用 localization:=lio，不能用真值替代里程计')
-    if map_source == 'slam' and localization == 'ground_truth':
+    if task == 'navigation' and map_source == 'slam' and localization == 'ground_truth':
         raise ValueError('SLAM地图使用自己的地图坐标，请保持 localization:=lio')
     from lab_assets import available
     instruments=available(assets)
@@ -405,14 +405,19 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     # into the static map. Navigation's pedestrians=false still parks people.
     lab_scene.add_lab(world, selected, pedestrians, include_people, instruments)
     signature=scene_signature(world)
-    make_map(world, cache/'maps'/selected['map_name'], selected, hardware)
-    make_localization_map(world, cache/'maps'/selected['map_name'], hardware)
-    initial_pose = list(selected['start'])
+    # Mapping starts with an empty database. SLAM navigation loads measured
+    # exports only; never construct a CAD fallback behind the user's back.
+    (cache/'maps'/selected['map_name']).mkdir(parents=True,exist_ok=True)
+    if task=='navigation' and map_source=='scene':
+        make_map(world,cache/'maps'/selected['map_name'],selected,hardware)
+        make_localization_map(world,cache/'maps'/selected['map_name'],hardware)
+    initial_pose = list(selected['start']);truth_alignment=None
     if task == 'navigation' and map_source == 'slam':
         saved = ROOT/'maps'/selected['map_name']
         metadata = json.loads((saved/'simulation.json').read_text()) if (saved/'simulation.json').is_file() else {}
         if metadata.get('scene_signature') != signature:
-            raise ValueError('没有本场景的有效 SLAM 地图。先运行 simulation task:=mapping，建图中执行 simulation save。')
+            raise ValueError('没有本场景的有效 SLAM 地图。先运行 simulation backend:='+backend+' scene:='+scene_name+
+                             ' task:=mapping，走过环境后运行 simulation save。旧地图不会作为真值先验回退。')
         if metadata.get('static_map') != hardware['static_map']:
             raise ValueError('二维地图导出参数已改变，请重新导出仿真 SLAM 地图后再导航')
         for name in ['map.pgm', 'map.yaml', 'map.pcd']:
@@ -421,9 +426,14 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                 raise ValueError('仿真地图文件不完整或已改变，请重新保存地图：'+name)
             shutil.copy2(saved/name, cache/'maps'/selected['map_name']/name)
         initial_pose = metadata['initial_pose']
+        from truth_reference import checked_transform
+        if checked_transform(metadata.get('truth_alignment')) is not None:
+            truth_alignment=metadata['truth_alignment']
+    hardware['simulation']['truth_alignment']=truth_alignment
+    (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware,allow_unicode=True))
     metadata = dict(scene=selected['name'], scene_signature=signature, task=task, cache=str(cache),
                     initial_pose=[0., 0., 0.] if task == 'mapping' else initial_pose,
-                    map_source=map_source, people_included=include_people, backend=backend, map_name=selected['map_name'],
+                    map_source=map_source, truth_alignment=truth_alignment, people_included=include_people, backend=backend, map_name=selected['map_name'],
                     pedestrian_behavior=pedestrian_behavior,assets='chemlab' if instruments else 'builtin',
                     asset_revision=instruments['revision'] if instruments else None,test_case=test_case,
                     stations=selected['stations'],sensor_seed=42 if backend=='mujoco' else None,

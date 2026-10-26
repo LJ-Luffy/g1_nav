@@ -1,19 +1,89 @@
 {
   "scene": "normal",
-  "scene_signature": "813acae55cc4d90846a39790b6b304b56ebc2d2dc8df51957a55e726650bfb2a",
+  "scene_signature": "a5654883c1223009aff341ff8a44c723df147232f4cf1d373a30ee958cd1fa0f",
   "task": "mapping",
-  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_9ll4wkh0",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_pvj6i9yi",
   "initial_pose": [
     0.0,
     0.0,
     0.0
   ],
-  "map_source": "scene",
+  "map_source": "slam",
+  "truth_alignment": {
+    "method": "synchronized_mapping_keyframe",
+    "map_from_world": [
+      [
+        0.999913212281961,
+        0.009088246993907373,
+        0.009537663494615881,
+        -2.0145883288284763
+      ],
+      [
+        -0.009080223372192171,
+        0.9999583579984695,
+        -0.0008842020748264782,
+        -1.979516785883642
+      ],
+      [
+        -0.00954530279028065,
+        0.0007975213287338885,
+        0.9999541558682682,
+        0.03120838912932316
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "node_id": 1,
+    "stamp": 2.3810000000000002,
+    "checked_pairs": 2,
+    "max_pair_gap_s": 0.020000000000000462,
+    "max_anchor_position_residual_m": 0.014186298252883785
+  },
   "people_included": false,
   "backend": "mujoco",
   "map_name": "mujoco_normal",
-  "pid": 730987,
-  "boot_id": "61c5c81d-f04b-42d9-b464-2e2d28237349",
+  "pedestrian_behavior": "yielding",
+  "assets": "chemlab",
+  "asset_revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
+  "test_case": "none",
+  "stations": [
+    {
+      "name": "中央操作台",
+      "pose": [
+        6.0,
+        3.65,
+        1.5707963267948966
+      ]
+    },
+    {
+      "name": "分析天平台",
+      "pose": [
+        6.0,
+        7.65,
+        1.5707963267948966
+      ]
+    },
+    {
+      "name": "通风柜",
+      "pose": [
+        2.35,
+        8.8,
+        3.141592653589793
+      ]
+    }
+  ],
+  "sensor_seed": 42,
+  "scene_statistics": {
+    "models": 25,
+    "collisions": 196,
+    "mesh_instances": 39
+  },
+  "pid": 513402,
+  "boot_id": "8470413c-1c21-4fd5-b0dc-958969829e99",
   "static_map": {
     "min_height": 0.08,
     "max_height": 1.4,
@@ -31,9 +101,9 @@
     "inflate_cells": 0
   },
   "files_sha256": {
-    "map.pcd": "4ae60cdcb51127abddce7e02750ea962e3c715fb7202b1ad631eef7fafffacc5",
-    "map.pgm": "7e544d2711bf9521c595c54b963ca920f28abac19dce5e101554862b167f5191",
-    "map.yaml": "eb0ca8f258987dc80e3913af57b81a51cc82b3b4653324330a70119b4b076175",
-    "map.db": "5fa1df9661c1e51bee733a463fe56577f48d6779b6f1dd66e62c0f3e5721dffc"
+    "map.pcd": "828bb3cfb635683907d2273121d158fae4d8e3bcb7aaf1f85cbe680024650d37",
+    "map.pgm": "99019bb58020b0766690789f6a63ca906142fcd92efaa732445112564621c49e",
+    "map.yaml": "da3208e9468d89c362f3c2c759736f897341c984b3d05ce0dbf1a70f35f9914e",
+    "map.db": "d50b768f74a98da6178ab686f9228bc7e8aee765e242b3d5a1065f6749dafd99"
   }
 }

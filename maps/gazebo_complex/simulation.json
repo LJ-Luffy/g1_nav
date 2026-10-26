@@ -1,0 +1,109 @@
+{
+  "scene": "complex",
+  "scene_signature": "e443c21805608fda0f70069cda83835dfb2b62a983afb71a1cf6ac062a4c6e91",
+  "task": "mapping",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_ian3v42a",
+  "initial_pose": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "map_source": "slam",
+  "truth_alignment": {
+    "method": "synchronized_mapping_keyframe",
+    "map_from_world": [
+      [
+        0.999999463558197,
+        6.138815479062032e-06,
+        0.0010615645442157984,
+        -1.9985831623253034
+      ],
+      [
+        -3.0886569675203646e-06,
+        0.9999958872795105,
+        -0.0028732451610267162,
+        -1.999188106015481
+      ],
+      [
+        -0.0010615778155624866,
+        0.0028732402715831995,
+        0.9999952912330627,
+        -0.003394898187252693
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "node_id": 1,
+    "stamp": 0.38,
+    "checked_pairs": 3,
+    "max_pair_gap_s": 0.020000000000000018,
+    "max_anchor_position_residual_m": 0.037105724824006925
+  },
+  "people_included": false,
+  "backend": "gazebo",
+  "map_name": "gazebo_complex",
+  "pedestrian_behavior": "yielding",
+  "assets": "chemlab",
+  "asset_revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
+  "test_case": "none",
+  "stations": [
+    {
+      "name": "实验区1中央台",
+      "pose": [
+        4.0,
+        6.65,
+        1.5707963267948966
+      ]
+    },
+    {
+      "name": "实验区2中央台",
+      "pose": [
+        12.0,
+        6.65,
+        1.5707963267948966
+      ]
+    },
+    {
+      "name": "实验区3中央台",
+      "pose": [
+        20.0,
+        6.65,
+        1.5707963267948966
+      ]
+    }
+  ],
+  "sensor_seed": null,
+  "scene_statistics": {
+    "models": 51,
+    "collisions": 509,
+    "mesh_instances": 117
+  },
+  "pid": 522475,
+  "boot_id": "8470413c-1c21-4fd5-b0dc-958969829e99",
+  "static_map": {
+    "min_height": 0.08,
+    "max_height": 1.4,
+    "observation_match_distance": 0.06,
+    "min_keyframe_observations": 4,
+    "min_occupancy_ratio": 0.5,
+    "min_observation_baseline": 0.3,
+    "clearing_confirmations": 3,
+    "resolution": 0.05,
+    "voxel_size": 0.05,
+    "noise_radius": 0.2,
+    "noise_neighbors": 3,
+    "padding": 0.5,
+    "close_cells": 1,
+    "inflate_cells": 0
+  },
+  "files_sha256": {
+    "map.pgm": "4834446b907447e1dd39e07ee0cfa84e93159e9b1c6554338671a89969eec031",
+    "map.yaml": "8e6813d1b4758b3475fde3e095d7209e34b8f3fa822bb3915a5377145e205e72",
+    "map.pcd": "1e981ec5d725670c70d38267ddd972925ee0367ea92378d8fd79db7a3db9dceb",
+    "map.db": "6ca755da0abd288369f8e6b20a61d0e2b38b05f1eca4d81484e8530f77ad2639"
+  }
+}

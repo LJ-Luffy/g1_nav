@@ -58,7 +58,7 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
  'sensor_timeout': 0.4,
  'localization_timeout': 2.5,
  'collision_guard': {'padding': 0.06,
-                     'min_range': 0.5,
+                     'min_range': 0.2,
                      'reaction_time': 0.2,
                      'release_time': 0.2},
  'navigation': {'global_planner': 'smac_2d',
@@ -328,7 +328,7 @@ def validate_config(c, require_verified=False):
         raise ValueError('navigation.controller_frequency 必须为 10 Hz，与 MPPI 的 0.1 秒模型步长配套')
     guard = c.get('collision_guard', {})
     for key, default in [('padding', 0.06), ('reaction_time', 0.20), ('release_time', 0.20),
-                         ('min_range', 0.50)]:
+                         ('min_range', 0.20)]:
         value = guard.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'collision_guard.{key} 必须是正数')

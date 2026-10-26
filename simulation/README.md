@@ -33,7 +33,7 @@ bash scripts/start.sh simulation assets
 
 ## 导航
 
-两种后端都支持 **12×10 m普通实验室（120㎡、1名行人）**和 **24×16 m复杂实验室（384㎡、三个实验区、3名行人）**。选择一条命令：
+两种后端都支持 **12×10 m普通实验室（120㎡、1名行人）**和 **24×16 m复杂实验室（384㎡、三个实验区、3名行人）**。默认加载自己保存的SLAM地图；首次使用或场景变化后先按[仿真建图](#仿真建图)保存。然后选择一条命令：
 
 ```bash
 # Gazebo普通 / 复杂实验室
@@ -45,7 +45,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=normal
 bash scripts/start.sh simulation backend:=mujoco scene:=complex
 ```
 
-默认只打开RViz。等待定位和导航激活，用 **2D Goal Pose** 拖出目标位置和朝向；先验地图下出生点约为 `(2, 2)`。绿色 `/plan` 是全局路径，红色 `/transformed_global_plan` 是局部参考，均不等于实际走过的轨迹。
+默认只打开RViz。等待定位和导航激活，用 **2D Goal Pose** 拖出目标位置和朝向；SLAM地图起点约为 `(0, 0)`，以RViz显示为准。蓝线是当前全局路径，橙红线是局部参考；不展示已走路线。
 
 普通与复杂场景都可以额外打开三维窗口。例如MuJoCo：
 
@@ -65,16 +65,16 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 | `gui:=true` | 打开对应后端的三维窗口 |
 | `duration:=90` | 90个墙钟秒后结束；0不限时 |
 | `evaluation:=false` | 不记录导航评价 |
+| `pedestrians:=auto` | 默认：导航中移动行人，建图中不加入行人；可显式设true/false |
 | `pedestrians:=false` | 导航中行人留在原地；建图中不加入行人 |
 | `pedestrian_behavior:=crossing` | 行人不主动让行的压力测试 |
-| `localization:=ground_truth` | 真值定位，仅调试规划与控制，不能验证定位算法 |
-| `map_source:=slam` | 使用本后端、本场景已保存的SLAM地图 |
+| `localization:=ground_truth` | 仅配合显式 `map_source:=scene` 调试规划控制；不能验证定位算法 |
+| `map_source:=slam` | 默认：使用本后端、本场景传感器建出的地图；缺失则提示建图 |
+| `map_source:=scene` | 显式几何先验对照；从静态几何投影，不能验证建图质量 |
 | `assets:=auto` | 默认：已安装则加载ChemLab仪器，否则使用内置简化仪器 |
 | `assets:=chemlab` | 必须加载已安装的ChemLab模型，缺失或校验失败时提示修复 |
 | `assets:=builtin` | 仅使用内置复合家具与简化仪器，便于轻量对照 |
-| `test:=basic` | 自动执行三个固定位置/朝向目标，结束后自动关闭并生成报告 |
-| `test:=workstations` | 依次靠近本场景的三个操作工位，再返回起点 |
-| `test:=patrol` | 跨区域巡检目标序列 |
+| `test:=basic / workstations / patrol` | 仅几何先验模式：基础、工位、跨区域固定坐标序列 |
 
 默认 `yielding` 行人按既定路线移动，距机器人约75 cm且迎面走近时让行。行人位置真值只用于人物移动，不提供给导航。可在另一终端挪动障碍：
 
@@ -84,19 +84,34 @@ bash scripts/start.sh simulation obstacle chair 5 4
 bash scripts/start.sh simulation obstacle cart 7 3
 ```
 
-实验台由台面、柜体和下部空间组成；椅子有座面、椅背及四条腿；推车有两层板、立柱和轮子。内置标线仅用于显示，不作为障碍。地图从相同的静态碰撞几何生成，支持倾斜部件与高度范围裁剪；椅子、推车及行人不写入静态先验，只由实时雷达发现。改变场景结构或切换仪器模型集后，旧仿真SLAM地图需要重新建图；实机地图不受影响。
+实验台由台面、柜体和下部空间组成；椅子有座面、椅背及四条腿；推车有两层板、立柱和轮子。内置标线仅用于显示，不作为障碍。默认地图来自雷达与IMU，经FAST-LIO、RTAB-Map、实机同源的多帧导出器生成；静止的椅子、推车也可能被建入地图。改变场景结构或切换仪器模型集后，旧仿真SLAM地图需要重新建图；实机地图不受影响。
 
 ## 固定目标复测
 
+先启动当前后端、场景的导航，再在另一终端保存地图上的点：
+
+```bash
+bash scripts/start.sh points --simulation teach bench_a  # 然后在RViz用Mark Station拖出位置和朝向
+bash scripts/start.sh points --simulation capture home   # 保存当前停稳位置与朝向
+bash scripts/start.sh points --simulation list
+bash scripts/start.sh points --simulation go bench_a home --repeat 3
+```
+
+每个目标完成后再发下一个，默认停留2秒；任一点失败即结束。按Ctrl+C取消序列自己的目标，不取消其他客户端的目标。点名和轮次进入导航评价报告。地图变化后旧标定点失效，需备份并重标。这些命令与实机相同，仅多 `--simulation`。
+
+## 几何先验对照试验
+
+以下为可选诊断模式，**不是默认传感器建图流程**。固定模板坐标属于几何世界，不能直接套到SLAM地图，故必须显式指定 `map_source:=scene`：
+
 ```bash
 # 普通场景，自动测试基础到达；可加 gui:=true 看三维窗口
-bash scripts/start.sh simulation backend:=mujoco scene:=normal test:=basic
+bash scripts/start.sh simulation backend:=mujoco scene:=normal map_source:=scene test:=basic
 
 # 384㎡场景，自动测试工位靠近
-bash scripts/start.sh simulation backend:=mujoco scene:=complex test:=workstations
+bash scripts/start.sh simulation backend:=mujoco scene:=complex map_source:=scene test:=workstations
 
 # Gazebo同样支持
-bash scripts/start.sh simulation backend:=gazebo scene:=normal test:=basic
+bash scripts/start.sh simulation backend:=gazebo scene:=normal map_source:=scene test:=basic
 
 # 已打开一套导航后，在另一终端执行一次序列；不会另开仿真
 bash scripts/start.sh simulation route workstations
@@ -142,17 +157,18 @@ bash scripts/start.sh simulation drive -0.10 0 0 3
 
 ## 仿真建图
 
-默认导航使用场景几何先验地图，不是SLAM结果。要测试建图链，先选择后端和场景，例如：
+默认导航使用本后端、本场景保存的SLAM地图。首次先建图，采用与实机相同的配置生成器、FAST-LIO、RTAB-Map和地图导出器。例如：
 
 ```bash
-bash scripts/start.sh simulation backend:=mujoco scene:=complex task:=mapping pedestrians:=false
+bash scripts/start.sh simulation backend:=mujoco scene:=complex task:=mapping
 ```
 
-该模式运行FAST-LIO、里程计转换、RTAB-Map。另一终端短时移动、保存：
+建图默认不生成行人，避免将人固化到地图；导航默认恢复移动行人。另一终端短时移动、保存：
 
 ```bash
 bash scripts/start.sh simulation drive 0.20 0 0 5
 bash scripts/start.sh simulation drive 0 0 0.20 5
+# 以上仅为操作示例，需要继续覆盖各个区域，观察点云并补扫
 bash scripts/start.sh simulation save
 ```
 
@@ -161,10 +177,16 @@ bash scripts/start.sh simulation save
 退出建图后，用相同后端和场景加载保存的地图：
 
 ```bash
-bash scripts/start.sh simulation backend:=mujoco scene:=complex map_source:=slam
+bash scripts/start.sh simulation backend:=mujoco scene:=complex
 ```
 
-SLAM地图的起始导航坐标约为 `(0, 0)`，与先验地图不同，请以RViz为准。保存会核对场景签名和地图文件，防止混用不同场景。
+SLAM地图的起始导航坐标约为 `(0, 0)`，与先验地图不同，请以RViz为准。保存会核对场景签名和地图文件，防止混用不同场景。缺少有效地图会停止并提示建图，不生成几何图替代，也不向里程计或建图输入世界真值。
+
+### SLAM地图的真值评价
+
+新建图时自动记录前几个RTAB-Map关键帧对应时刻的物理引擎位姿，保存时用同一关键帧的优化地图位姿建立固定的三维坐标转换，写入 `simulation.json`。只允许时间上有前后真值采样、间隔不超过60 ms的配对，保存时还会核对数据库时间戳和早期参考的一致性。转换固定后不再拟合导航轨迹，因此之后的定位偏差仍会显示出来。
+
+该转换仅由评价进程读取，不发布给定位、规划或控制，也不改变建出的地图。正常导航结束后，报告可比较定位估计误差与真实到达误差。**旧地图没有记录独立参考，需要重新建图保存，才能启用此类真值核验**；缺少参考的旧报告只显示有依据的数据，隐藏无数据的真值提示和空表格。
 
 ## 与实机相同和不同的部分
 
@@ -180,7 +202,7 @@ SLAM地图的起始导航坐标约为 `(0, 0)`，与先验地图不同，请以R
 | 自身回波 | GPU雷达排除自身显示网格 | 保留身体回波，使用关节TF过滤；光心所在头壳不参与射线遮挡 |
 | 通信与地图 | 域84、仅本机、独立仿真地图 | 域84、仅本机、独立仿真地图 |
 
-默认定位仅在启动时使用出生点初值，之后依靠模拟传感器匹配；不持续注入真值。先验PCD由静态场景表面生成，二维图读取项目静态高度与分辨率，但不执行SLAM导出的多帧观测筛选。
+默认使用SLAM地图起点初值，之后依靠模拟传感器匹配，不持续注入真值。二维地图按实机配置筛选离地高度、地面与多帧障碍证据，三维PCD也来自关键帧扫描。只有显式 `map_source:=scene` 时才由静态场景表面生成PCD、按配置高度投影二维先验。
 
 GICP地图/扫描使用与实机同源的5/10 cm体素，并在完成初始匹配后缩小对应点搜索范围，避免薄墙表面被粗体素平均以及远处无关表面拉偏定位。仿真物理位置始终由 `/simulation/odometry` 单独提供，只供评价；先验地图下可在报告比较真值轨迹、终点误差与定位偏差。SLAM地图没有独立世界坐标对齐时，位置真值误差留空。
 

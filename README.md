@@ -22,7 +22,7 @@ sudo apt install build-essential cmake git libssl-dev libapr1-dev libeigen3-dev 
   python3-opencv python3-matplotlib nlohmann-json3-dev \
   ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
   ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher \
-  ros-humble-rmw-cyclonedds-cpp
+  ros-humble-rmw-cyclonedds-cpp ros-humble-rviz2 ros-humble-rviz-default-plugins
 cp ros2_ws/src/livox_ros_driver2/package_ROS2.xml ros2_ws/src/livox_ros_driver2/package.xml
 ```
 
@@ -141,6 +141,82 @@ bash scripts/start.sh navigation enable_motion:=true
 
 导航默认自动启动相机；尚未配置相机时，在命令末尾加 `camera:=false`。相机设置见下一节。
 
+### 保存工位并反复到达
+
+标定点是“机器人站在哪里、面朝哪里”的记录。例如 `bench_a` 表示工作台前的站位，`home` 表示你选定的返回点；这些名称由你起名，`home` 没有预设坐标。机械臂取放和实验动作由上层执行。
+
+保存一个点有三种方式：在RViz选点、记录机器人当前位置、直接输入坐标。**选一种即可，不需要三种都执行。** 下面先介绍在RViz选点，另外两种方法见下方。
+
+**第一步：标定，只保存，不走动。** 先启动导航、确认定位正确。在另一个终端执行：
+
+```bash
+cd ~/g1_nav
+bash scripts/start.sh points teach bench_a
+```
+
+接着在 RViz 顶部点击 **Mark Station**，在空地上拖出位置和最终朝向。终端提示“已保存”后完成标定；**标定不会让机器人移动**。例如将工作台前的站位保存为 `bench_a`，再以同样方法保存 `home`。
+
+**第二步：执行某一个点。** 保持导航运行，执行：
+
+```bash
+bash scripts/start.sh points list        # 查看当前地图保存了哪些点
+bash scripts/start.sh points go bench_a  # 从当前位置导航到工作台前，按保存朝向站稳
+```
+
+实机行走需使用 `navigation enable_motion:=true`。只写 `bench_a` 就只去工作台，成功后留在那里，不会自动返回。命令完成前会等待位置、朝向及停稳确认，默认再停留2秒。按 Ctrl+C 取消当前任务。
+
+**可选：反复测试。** `bash scripts/start.sh points go bench_a home --repeat 3` 表示：工作台→返回点→工作台→返回点→工作台→返回点，共6个目标。每点成功后再发下一个，某点失败则停止后续目标。测试期间不要同时用2D Goal Pose发新目标。报告会记录每个点名和轮次。
+
+**另一种保存方法：记住机器人现在站的位置。** 例如机器人已经站在工作台前、面向工作台，确认RViz显示的位置和朝向正确，等它站稳后执行：
+
+```bash
+bash scripts/start.sh points capture bench_a
+```
+
+程序会把机器人当前定位的位置和朝向记为 `bench_a`。这条命令只记录当前位置，不会移动机器人。以后执行 `bash scripts/start.sh points go bench_a`，机器人就会回到这个位置，并调整成保存时的朝向。
+
+**知道地图坐标时，也可以直接填写。** 例如：
+
+```bash
+bash scripts/start.sh points set bench_a 1.2 2.0 90
+```
+
+表示把地图上 **x＝1.2米、y＝2.0米、朝向＝90°** 的位置保存为 `bench_a`，同样只保存、不移动。角度按地图坐标计算：0°沿X轴正方向，90°沿Y轴正方向。不熟悉坐标时，使用RViz选点或 `capture` 即可。
+
+**修改已经保存的点。** 如果 `bench_a` 已经存在，直接保存会提示同名点已存在。确认要更新它时，在保存命令末尾加 `--replace`。例如把它改为机器人现在的站位：
+
+```bash
+bash scripts/start.sh points capture bench_a --replace
+```
+
+这会替换原来的 `bench_a`，其他点保持原样。重新用RViz选点时可执行 `bash scripts/start.sh points teach bench_a --replace`，然后用Mark Station选新位置和朝向。
+
+**保存在哪里、什么时候需要重标？** 程序会自动保存点位文件，不需要手动填写。例如当前使用 `room_01` 地图时，文件是 `maps/room_01/stations.yaml`，下次打开同一张地图仍可按点名导航。
+
+点记录的是这张地图上的坐标。重新建图或修改地图后，同一组坐标可能对应别的位置，因此程序会拒绝直接使用旧点。此时先把原来的 `stations.yaml` **改名留作备份**（例如 `stations_old.yaml`，使用未被占用的文件名），再在新地图上重新标点。仅复制备份、仍把旧文件留在原名下，程序仍会读到旧点。地图没有变化时，不需要重复标定。
+
+### 上层实验程序如何调用
+
+导航是常驻的底层服务。上层决定下一步去哪个工位，再调用一个点；得到成功结果后才启动对应实验动作。例如Python程序：
+
+```python
+import subprocess
+
+station = "bench_a"  # 由实验流程选择，不需要重新在地图上点选
+result = subprocess.run(
+    ["bash", "scripts/start.sh", "points", "go", station],
+    cwd="/home/nb2624/g1_nav",
+)
+if result.returncode == 0:
+    print("已到工作台并站稳，可以进入上层实验步骤")
+else:
+    print("导航未完成，由上层决定重试、等待或终止实验")
+```
+
+上层程序每次只调用 `points go 点名` 即可。返回码0表示导航成功并完成停稳确认，1表示执行失败，130表示用户中断；参数错误通常为2。向该命令进程发送SIGTERM也会尝试取消它自己的导航目标。保持单一任务调度者，等上一次调用返回后再发下一点。若上层原生使用ROS 2，可读取并校验点位文件，通过标准 `/navigate_to_pose` Action发送 `map` 坐标目标，消费其结果及反馈；现成CLI已封装地图校验、点名记录和取消处理。
+
+RViz中蓝线表示当前全局计划，橙红线表示局部参考，橙色箭头和名称表示保存的点；不展示已走路线。代价图已降低透明度；实时点云默认隐藏，可在 Displays 中打开。显示和操作说明见 [RViz配置](config/rviz/README.md)。
+
 ## 5. 相机
 
 PC2 需先装好 RealSense SDK 和 ROS 2 驱动，并能从 `~/realsense_ws` 启动 D435i。前置条件和参数见 [相机配置](config/README.md#相机配置)。
@@ -166,6 +242,21 @@ bash scripts/start.sh simulation assets
 ```
 
 选用 [ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets) 的3种仪器，下载约3.2 MiB原始模型，转换后缓存在本机；正常启动无需联网。模型许可为CC BY-NC 4.0，署名和许可随缓存保留。未安装时使用内置简化仪器，可加 `assets:=chemlab` 要求使用已安装模型。
+
+**默认使用传感器建出的地图。** 首次使用某个后端、场景，或修改场景后，先建图并保存；已有匹配的地图则可跳过。以 Gazebo 普通实验室为例：
+
+```bash
+# 终端一：启动建图（默认不放入行人），可用三维窗口观察
+bash scripts/start.sh simulation backend:=gazebo scene:=normal task:=mapping gui:=true
+
+# 终端二：短时移动，结合RViz覆盖各通道；每条命令结束会停车
+bash scripts/start.sh simulation drive 0.20 0 0 5    # 前进约1米
+bash scripts/start.sh simulation drive 0 0 0.20 5    # 转向约1弧度
+# 上面只是操作示例，不是完整巡回；需检查空间并补扫整个环境
+bash scripts/start.sh simulation save
+```
+
+保存成功后在终端一按 Ctrl+C，再启动下面的导航。MuJoCo或复杂实验室只需在建图与导航命令中同时改 `backend`、`scene`。地图位于 `maps/<后端>_<场景>/`；使用与实机相同的 **FAST-LIO → RTAB-Map → 地图导出** 流程，未建图时不会退回几何真值图。
 
 **Gazebo：**刚体底座导航，关节运动用于显示。
 
@@ -207,19 +298,17 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 
 MuJoCo三维窗口按 **F** 跟随机器人，按 **O** 俯瞰整个实验室；相机移动不影响物理仿真。
 
-也可以自动执行固定目标序列，结束后自动保存评价报告。例如：
+在另一个终端，可标定和重复测试当前仿真地图上的点：
 
 ```bash
-# 三个基础目标：等待导航就绪后自动执行，无需手动点目标
-bash scripts/start.sh simulation backend:=mujoco scene:=normal test:=basic
-
-# 在384㎡场景中依次靠近三个实验区的操作台，再返回起点
-bash scripts/start.sh simulation backend:=mujoco scene:=complex test:=workstations
+bash scripts/start.sh points --simulation teach bench_a
+bash scripts/start.sh points --simulation teach home
+bash scripts/start.sh points --simulation go bench_a home --repeat 3
 ```
 
-`test:=basic / workstations / patrol` 分别测试基础到达、工位靠近、跨区域巡检；两种后端均支持。保留 `test:=none` 或不填即可手动选点。执行自动序列时不要同时在RViz另发目标；接触外部障碍会终止本轮并记录原因。
+操作与实机相同，`--simulation` 连接仅本机的仿真域。结束导航后自动保存评价报告。原有几何地图和固定坐标模板只保留作显式对照试验，见 [仿真说明](simulation/README.md#几何先验对照试验)。
 
-例如第一次测试普通实验室，在导航电脑终端执行：
+例如完成普通实验室建图后，在导航电脑终端执行：
 
 ```bash
 cd /home/nb2624/g1_nav
@@ -234,9 +323,11 @@ bash scripts/start.sh simulation backend:=gazebo scene:=normal gui:=true
 
 结束导航时按 **Ctrl+C**，等待报告生成，在 `logs/evaluation/<测试目录>/` 打开 `report.html`。先看概况、每个目标的结果与原因，再看轨迹和蓝色速度趋势线；失败目标可筛选，点击编号可查看详情。规划器、频率、原始速度和诊断曲线可展开查看。
 
+`logs/evaluation/` 保存日常导航测试；开发回归、编译检查、场景截图和地图重建记录单独放在 [logs/development/](logs/development/README.md)。开发验证运行时使用 `evaluation_dir:=logs/development`，日常启动命令不需要修改。
+
 速度趋势通常每1秒取平均，便于看快慢；例如0.3 m/s约为每秒平移30 cm。原始采样和停顿统计保留，转向速度单独显示。
 
-实机的速度来自里程计估计；Gazebo、MuJoCo 还会记录物理引擎真值，叠加真实轨迹，并单独列出真实到达误差、定位偏差和真值容差是否达标。真值只用于评价。若使用SLAM地图而没有独立的世界坐标对齐，真值位置误差留空；真值速度仍可显示。
+实机的速度来自里程计估计；Gazebo、MuJoCo 还会记录物理引擎真值，叠加真实轨迹，并单独列出真实到达误差、定位偏差和真值容差是否达标。新建的SLAM仿真地图会随保存记录独立的关键帧坐标参考，供评价对齐；真值只用于评价。旧地图没有该参考时需重新建图保存，报告隐藏无数据的真值提示和空表格，真值速度仍可显示。方法见 [仿真说明](simulation/README.md#slam地图的真值评价)。
 
 ```bash
 bash scripts/start.sh report                # 重新生成最近一次报告

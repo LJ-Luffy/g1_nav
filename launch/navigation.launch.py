@@ -39,6 +39,8 @@ def setup(context):
         raise RuntimeError('找不到配置指定的原生 Cyclone DDS 库')
     params = str(ROOT / 'config' / 'generated' / 'nav2.yaml')
     nav_nodes = [
+        ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/stations.py'),
+            '--motion-mode','hardware' if enabled else 'dry_run','serve'],output='screen'),
         Node(package='nav2_map_server', executable='map_server', name='map_server',
              parameters=[params], output='screen'),
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
@@ -66,10 +68,13 @@ def setup(context):
     evaluation_enabled = (config.get('evaluation', {}).get('enabled', True)
                           if evaluation_arg == 'auto' else launch_boolean(context, 'evaluation'))
     if evaluation_enabled:
+        evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
+        if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         nav_nodes.append(ExecuteProcess(
             cmd=['/usr/bin/python3', str(ROOT / 'scripts/internal/navigation_metrics.py'),
                  '--config', str(ROOT / 'config/hardware.yaml'),
                  '--nav-config', params,
+                 '--output-dir',str(evaluation_dir),
                  '--mode', 'hardware' if enabled else 'dry_run'],
             output='screen', sigterm_timeout='20', sigkill_timeout='5'))
     # Keep RViz on the same local transport as navigation. Remote camera DDS
@@ -106,6 +111,8 @@ def generate_launch_description():
                              description='Start the independent PC2 camera service alongside RViz'),
         DeclareLaunchArgument('evaluation', default_value='auto',
                              description='Record navigation evaluation: auto follows hardware.yaml; true/false overrides'),
+        DeclareLaunchArgument('evaluation_dir',default_value='logs/evaluation',
+                             description='报告保存位置，相对项目根目录；开发验证使用 logs/development'),
         DeclareLaunchArgument('enable_motion', default_value='false',
                              description='Connect to G1 velocity API; default false sends no movement commands'),
         DeclareLaunchArgument('enable_robot_model', default_value='true',

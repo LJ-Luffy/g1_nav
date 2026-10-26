@@ -1,0 +1,5 @@
+<library path="g1_station_tool">
+  <class name="g1_navigation/MarkStation" type="g1_navigation::StationTool" base_class_type="rviz_common::Tool">
+    <description>Mark a saved station's position and heading without starting navigation.</description>
+  </class>
+</library>

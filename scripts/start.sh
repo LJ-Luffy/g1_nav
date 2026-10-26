@@ -12,9 +12,11 @@ g1_usage() {
   navigation   启动导航；实机运动需加 enable_motion:=true
   simulation   Gazebo/MuJoCo仿真；scene:=normal 普通120㎡，scene:=complex 复杂384㎡
                MuJoCo先运行 simulation setup；启动加 backend:=mujoco，三维窗口加 gui:=true
-               simulation assets 安装化学仪器模型；test:=basic 自动执行基础目标测试
+               默认加载传感器SLAM地图；首次用 task:=mapping 建图，再 simulation save
+               simulation assets 安装化学仪器模型；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
   report       重新生成最近一次导航评价报告；可传入某次测试目录
+  points       地图标定点：teach / capture / set / list / go；仿真在子命令前加 --simulation
 USAGE
 }
 if [ "$#" -lt 1 ]; then
@@ -30,6 +32,9 @@ case "$G1_START_MODE" in
   save)
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/export_map.py" "$@" ;;
+  points)
+    source "$G1_START_ROOT/scripts/env.sh" navigation
+    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/stations.py" "$@" ;;
   mapping|navigation)
     # 参数原样交给 ROS launch，例如 camera:=false、rviz:=false、evaluation:=false。
     source "$G1_START_ROOT/scripts/env.sh" navigation

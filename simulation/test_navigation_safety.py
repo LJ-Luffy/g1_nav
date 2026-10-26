@@ -5,6 +5,7 @@ import csv
 import tempfile
 import math
 import xml.etree.ElementTree as ET
+import yaml
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,69 @@ from motion_safety import MotionSafety, ramp_rearmed_command
 from navigation_metrics import (Metrics, navigation_fault, goal_end_reason, navigation_setup,
                                 report_setup, add_failure_evidence,GroundTruthSamples,
                                 report_speed_trend,report_arrival_values,build_report,context_from_report)
+from stations import StationStore
+
+
+class StationTests(unittest.TestCase):
+    def make_store(self, directory, origin=None):
+        folder=Path(directory)
+        # Image rows run downwards; map y runs upwards.
+        (folder/'map.pgm').write_bytes(b'P5\n3 3\n255\n'+bytes([254]*6+[0,205,254]))
+        (folder/'map.pcd').write_bytes(b'localization map revision 1')
+        (folder/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm',resolution=1.,
+            origin=origin or [0.,0.,0.],negate=0,occupied_thresh=.65,free_thresh=.196)))
+        return StationStore(folder/'map.yaml',folder/'stations.yaml')
+
+    def test_reject_unknown_obstacle_and_outside_without_overwriting_points(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=self.make_store(directory);store.save('操作台',[2.5,.5,0])
+            original=store.path.read_bytes()
+            for pose in ([.5,.5,0],[1.5,.5,0],[-.1,.5,0],[3.1,2.5,0],[2.5,.5,float('nan')]):
+                with self.assertRaises(ValueError):store.save('bad',pose)
+            with self.assertRaises(ValueError):store.save('操作台',[2.5,1.5,0])
+            self.assertEqual(store.path.read_bytes(),original)
+            store.save('操作台',[2.5,1.5,math.pi/2],replace=True)
+            self.assertEqual(store.load()['points']['操作台']['pose'],[2.5,1.5,math.pi/2])
+
+    def test_rotated_map_origin_and_changed_localization_cloud(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=self.make_store(directory,[10.,20.,math.pi/2])
+            store.save('bench',[9.5,22.5,0])
+            with self.assertRaises(ValueError):store.save('wall',[9.5,20.5,0])
+            (Path(directory)/'map.pcd').write_bytes(b'new localization coordinate frame')
+            with self.assertRaises(ValueError):store.save('new',[9.5,22.5,0])
+            updated=StationStore(store.map_yaml,store.path)
+            with self.assertRaises(ValueError):updated.load()
+
+    def test_exact_action_id_before_or_after_status_never_steals_another_target(self):
+        for request_first in (True,False):
+            metrics=Metrics(expand_config({}),'simulation',10.,None,start_mono=100.)
+            target=dict(goal_id='a'*32,frame_id='map',pose=[1.,2.,.3],name='bench',cycle=2)
+            if request_first:metrics.named_target(target)
+            a=metrics.ensure_goal('a'*32,'navigate_to_pose',10.,100.,10.)
+            b=metrics.ensure_goal('b'*32,'navigate_to_pose',10.,100.,10.)
+            metrics.named_target(target);metrics.named_target(target)
+            self.assertEqual((a['target_source'],a['target_name'],a['target_cycle']),('named_station','bench',2))
+            self.assertEqual(a['target_x_m'],1.)
+            self.assertFalse(b['target_source'])
+            self.assertEqual(len(metrics.goals),2)
+            self.assertEqual(len(metrics.named_targets),1)
+
+    def test_station_report_excludes_canceled_goals_and_keeps_names_escaped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder=Path(directory)
+            fields=['goal_id','target_name','target_cycle','result','action_status','target_source',
+                    'position_error_m','yaw_error_deg','partial']
+            with (folder/'goals.csv').open('w') as stream:
+                writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
+                for i,(result,error,status) in enumerate([('succeeded',.02,4),('failed',.8,6),('canceled',9,5)]):
+                    writer.writerow(dict(goal_id=str(i),target_name='<bench>',target_cycle=i+1,result=result,
+                        position_error_m=error,yaw_error_deg=1,action_status=status,target_source='named_station',partial=0))
+            report=build_report(folder,dict(mode='hardware',finished_at='2026-10-26',hardware=expand_config({}))).read_text()
+            summary=report.split('id="stations"')[1].split('</section>')[0]
+            self.assertIn('&lt;bench&gt;',summary);self.assertIn('1 / 2',summary)
+            self.assertIn('2.0 ～ 2.0',summary);self.assertNotIn('900.0',summary)
+            self.assertNotIn('本轮没有可用于到达核验的完整真值记录',report)
 
 
 class PrecisionSamplingTests(unittest.TestCase):

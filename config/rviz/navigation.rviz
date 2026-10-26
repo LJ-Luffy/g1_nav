@@ -25,8 +25,8 @@ Visualization Manager:
   - Class: rviz_default_plugins/Grid
     Name: Grid
     Enabled: true
-    Alpha: 0.5
-    Color: 160; 160; 164
+    Alpha: 0.2
+    Color: 140; 150; 165
     Cell Size: 1
     Plane: XY
     Reference Frame: <Fixed Frame>
@@ -63,7 +63,7 @@ Visualization Manager:
   - Class: rviz_default_plugins/Map
     Name: Local costmap
     Enabled: true
-    Alpha: 0.65
+    Alpha: 0.3
     Color Scheme: costmap
     Draw Behind: false
     Topic:
@@ -113,31 +113,41 @@ Visualization Manager:
       Mass: false
     Name: Unitree G1
     TF Prefix: ''
-    Update Interval: 0
+    Update Interval: 0.05
     Value: true
     Visual Enabled: true
   - Class: rviz_default_plugins/Path
     Name: Global planned path
     Enabled: true
-    Color: 25; 255; 0
-    Line Style: Lines
-    Line Width: 0.03
+    Color: 30; 155; 235
+    Line Style: Billboards
+    Line Width: 0.04
     Topic:
       Value: /plan
-      Depth: 5
+      Depth: 1
       Durability Policy: Volatile
       Reliability Policy: Reliable
+    Buffer Length: 1
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.06
   - Class: rviz_default_plugins/Path
     Name: MPPI local reference
     Enabled: true
-    Color: 255; 65; 65
+    Color: 235; 85; 45
     Line Style: Billboards
-    Line Width: 0.03
+    Line Width: 0.04
     Topic:
       Value: /transformed_global_plan
-      Depth: 5
+      Depth: 1
       Durability Policy: Volatile
       Reliability Policy: Reliable
+    Buffer Length: 1
+    Offset:
+      X: 0
+      Y: 0
+      Z: 0.06
   - Class: rviz_default_plugins/MarkerArray
     Name: MPPI candidate trajectories
     Enabled: false
@@ -148,25 +158,27 @@ Visualization Manager:
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/PointCloud2
     Name: Live obstacle returns
-    Enabled: true
+    Enabled: false
     Alpha: 0.65
     Color Transformer: FlatColor
     Color: 255; 90; 45
     Size (m): 0.012
     Topic:
       Value: /livox/obstacle_marking_points
-      Depth: 5
+      Depth: 1
       Durability Policy: Volatile
       Reliability Policy: Best Effort
     Style: Flat Squares
+    Selectable: false
+    Decay Time: 0
   - Class: rviz_default_plugins/Pose
     Name: Goal pose
     Enabled: true
     Color: 255; 85; 255
     Topic:
-      Value: /goal_pose
-      Depth: 5
-      Durability Policy: Volatile
+      Value: /g1_navigation/target_pose
+      Depth: 1
+      Durability Policy: Transient Local
       Reliability Policy: Reliable
   - Class: rviz_default_plugins/TF
     Name: TF
@@ -186,6 +198,23 @@ Visualization Manager:
     Show Names: true
     Show Axes: true
     Marker Scale: 0.3
+  - Class: rviz_default_plugins/MarkerArray
+    Name: Saved stations (name + heading)
+    Enabled: true
+    Topic:
+      Value: /g1_navigation/stations
+      Depth: 1
+      Durability Policy: Transient Local
+      Reliability Policy: Reliable
+  - Class: rviz_default_plugins/Pose
+    Name: Station preview (no motion)
+    Enabled: true
+    Color: 255; 165; 20
+    Topic:
+      Value: /g1_navigation/station_pose
+      Depth: 1
+      Durability Policy: Volatile
+      Reliability Policy: Reliable
   Global Options:
     Fixed Frame: map
     Background Color: 35; 35; 35
@@ -217,6 +246,7 @@ Visualization Manager:
       Depth: 5
       Durability Policy: Volatile
       Reliability Policy: Reliable
+  - Class: g1_navigation/MarkStation
   Views:
     Current:
       Class: rviz_default_plugins/ThirdPersonFollower
@@ -225,8 +255,21 @@ Visualization Manager:
       Pitch: 1.1
       Yaw: 3.1
       Target Frame: base_footprint
+    Saved:
+    - Class: rviz_default_plugins/TopDownOrtho
+      Name: Map overview
+      Target Frame: map
+      Scale: 35
+      X: 0
+      Y: 0
+      Angle: 0
+    - Class: rviz_default_plugins/ThirdPersonFollower
+      Name: Follow robot
+      Target Frame: base_footprint
+      Distance: 7
+      Pitch: 1.1
+      Yaw: 3.1
 Window Geometry:
-  # 左上 Displays、左下相机，右侧地图约占 60%；辅助面板默认隐藏。
   Displays:
     collapsed: false
   Front camera:

@@ -7,6 +7,10 @@
 /logs/evaluation/*
 !/logs/evaluation/README.md
 
+# 开发验证、编译检查、截图和地图重建记录；与日常导航测试分开。
+/logs/development/*
+!/logs/development/README.md
+
 # 本机运行配置由 start.sh config 生成；保留目录说明
 /config/generated/*
 !/config/generated/README.md
@@ -15,6 +19,9 @@
 /maps/**/*.db
 /maps/**/*.db-*
 /maps/**/*.tmp
+/maps/**/.stations.lock
+/maps/**/.station_run.lock
+/maps/**/.stations-*
 
 # Python 缓存、打包产物和本地虚拟环境
 __pycache__/

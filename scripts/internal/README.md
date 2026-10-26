@@ -15,6 +15,7 @@
 | [camera_control.py](camera_control.py) | PC2服务配置、远程启停、实际图像检查 |
 | [camera_relay.py](camera_relay.py) | 分进程接收及有界共享内存转发最新帧 |
 | [navigation_metrics.py](navigation_metrics.py) | 只读评价、CSV写入、用户报告与配置快照 |
+| [stations.py](stations.py) | 地图绑定点位存储、Nav2顺序任务、RViz标记与近期轨迹 |
 
 速度链为 `/cmd_vel_nav → velocity_smoother → /cmd_vel → g1_cmd_bridge → SDK`。批准结果同时发布到 `/cmd_vel_safe`，供仿真使用。正常跟踪和后退恢复共用这条出口，停车保护解除后从最后批准的速度重新加速。
 

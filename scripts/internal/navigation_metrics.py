@@ -222,7 +222,7 @@ camera_stall_count camera_max_gap_s camera_mean_receive_fps camera_unknown_time_
 manual_position_error_cm manual_yaw_error_deg manual_collision_count manual_takeover_count
 manual_note failure_reason failure_source first_plan last_plan
 truth_end_x_m truth_end_y_m truth_end_yaw_rad truth_position_error_m truth_yaw_error_deg
-truth_measurement truth_arrival_ok end_localization_error_m'''.split()
+truth_measurement truth_arrival_ok end_localization_error_m target_name target_cycle'''.split()
 TRACE_FIELDS = '''t_s sample_gap_s goal_id x_m y_m yaw_rad pose_valid odom_x_m odom_y_m vx_mps vy_mps wz_rps
 request_vx_mps request_vy_mps request_wz_rps output_vx_mps output_vy_mps output_wz_rps
 state blocked recovery_state recovery_reason route_wait_s route_attempts
@@ -451,6 +451,7 @@ class Metrics:
         self.last_ros = start_ros
         self.goals = {}
         self.targets = deque(maxlen=32)
+        self.named_targets = {}
         self.planners = deque(maxlen=4096)
         self.seen_planners = set()
         self.preemptions = deque(maxlen=32)
@@ -533,6 +534,11 @@ class Metrics:
     def attach_target(self, g):
         if g['action'] != 'navigate_to_pose':
             return
+        exact=self.named_targets.get(g['goal_id'])
+        if exact:
+            g['target_x_m'],g['target_y_m'],g['target_yaw_rad']=exact['pose']
+            g.update(target_source='named_station',target_name=exact['name'],target_cycle=exact['cycle'])
+            return
         candidates = [p for p in self.targets if not p['used']
                       and -0.3 <= g['_start_ros']-p['stamp'] <= 3]
         if candidates:
@@ -540,6 +546,17 @@ class Metrics:
             candidate['used'] = True
             g['target_x_m'], g['target_y_m'], g['target_yaw_rad'] = candidate['pose']
             g['target_source'] = 'goal_pose'
+
+    def named_target(self,data):
+        """Associate saved poses by Action UUID, independent of message order."""
+        key=data.get('goal_id','');pose=data.get('pose',[])
+        if (not isinstance(key,str) or not re.fullmatch('[0-9a-f]{32}',key) or data.get('frame_id')!='map'
+                or not isinstance(pose,list) or len(pose)!=3 or any(number(v) is None for v in pose)):
+            return
+        self.named_targets[key]=dict(pose=pose,name=str(data.get('name',''))[:40],cycle=data.get('cycle',''))
+        if len(self.named_targets)>500:self.named_targets.pop(next(iter(self.named_targets)))
+        goal=self.goals.get(key)
+        if goal and not goal.get('_written'):self.attach_target(goal)
 
     def ensure_goal(self, goal_id, action, accepted_ros, now, ros_now, acceptance_known=True):
         self.observe_clock(now, ros_now)
@@ -1215,6 +1232,8 @@ def build_report(directory, context=None):
         badge = 'good' if result == 'succeeded' else ('bad' if needs_attention else 'neutral')
         gx, gy = number(goal.get('target_x_m')), number(goal.get('target_y_m'))
         target = f'({gx:.2f}, {gy:.2f}) m' if gx is not None and gy is not None else ('多点任务' if goal.get('action') == 'navigate_through_poses' else '目标坐标未记录')
+        if goal.get('target_name'):
+            target=str(goal['target_name'])+' · 第'+str(goal.get('target_cycle') or 1)+'轮 · '+target
         status = '<span class="badge '+badge+'">'+esc(label)+'</span>'
         if truth_bad:
             status += '<small class="attention-text">真值超出容差</small>'
@@ -1293,7 +1312,6 @@ def build_report(directory, context=None):
             page += '<p class="'+('notice' if truth_passed<len(truth_checked) else 'success-note')+'"><strong>仿真真值核验：'+f'{truth_passed} / {len(truth_checked)} 个达标。</strong> 同时检查位置和朝向，独立于系统成功状态。'
             if len(truth_checked)<len(success): page += f'另有 {len(success)-len(truth_checked)} 个系统成功目标缺少完整真值核验。'
             page += '</p>'
-        else: page += '<p class="notice">本轮没有可用于到达核验的完整真值记录；系统成功率不能代表真实到达精度。</p>'
     else:
         page += '<p class="guide">实机误差来自定位估计；实际作业精度仍需卷尺、标记点等独立测量。</p>'
         if context.get('mode')=='dry_run': page += '<p class="notice">本轮为拟发送速度测试，没有输出实机运动指令，不能作为实体机器人导航成绩。</p>'
@@ -1305,11 +1323,26 @@ def build_report(directory, context=None):
     xy_limit,yaw_limit=number(nav_config.get('xy_goal_tolerance')),number(nav_config.get('yaw_goal_tolerance'))
     tolerance='位置 ≤ '+fmt(100*xy_limit if xy_limit is not None else None,1)+' cm · 朝向 ≤ '+fmt(math.degrees(yaw_limit) if yaw_limit is not None else None,1)+'°'
     page += '<div class="reading-key"><span><strong>全局：</strong>'+esc(global_name)+'</span><span><strong>局部：</strong>'+esc(local_name)+'</span><span>控制 '+esc(hz('controller'))+' · 重规划 '+esc(replan)+'</span><a href="#configuration">完整配置</a></div><p class="muted">本轮到达容差：'+esc(tolerance)+'。缺失项显示“—”，不套用当前配置。</p></section>'
-    page += '<section id="goal-results"><h2>每个目标的结果</h2><p class="guide">误差同时看位置和朝向。仿真有真值时优先展示真值；没有时明确标为定位估计。</p>'
-    page += '<div class="filterbar" hidden><button type="button" data-filter="all" aria-pressed="true">全部目标</button><button type="button" data-filter="attention" aria-pressed="false">失败 / 真值超差</button><button type="button" data-filter="other" aria-pressed="false">取消 / 换目标 / 中断</button><small>平均速度包含停车等待</small></div>'
+    basis='仿真真值（缺少时单独标注）' if truth_goals else '定位估计'
+    page += '<section id="goal-results"><h2>每个目标的结果</h2><p class="guide">本轮误差依据：'+basis+'；同时检查位置和朝向。</p>'
+    page += '<div class="filterbar" hidden><button type="button" data-filter="all" aria-pressed="true">全部目标</button><button type="button" data-filter="attention" aria-pressed="false">'+('失败 / 真值超差' if truth_goals else '未到达')+'</button><button type="button" data-filter="other" aria-pressed="false">取消 / 换目标 / 中断</button><small>平均速度包含停车等待</small></div>'
     page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','系统结果','用时','到达误差','平均速度','途中停顿','结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div><p class="empty" id="filter-empty" hidden>此类别没有目标记录。</p>'
     if not goals: page += '<p class="empty">本轮未记录到已接受的导航目标。</p>'
     page += '<p class="guide">停顿统计排除已知目标 30 cm 内的调整。日志线索说明结束前发生的现象，不能直接当作根因。</p></section>'
+    names=list(dict.fromkeys(g.get('target_name') for g in goals if g.get('target_name')))
+    if names:
+        page += '<section id="stations"><h2>标定点重复测试</h2><div class="scroll"><table><thead><tr><th>点名</th><th>成功 / 已完成</th><th>其他记录</th><th>成功时位置误差范围 / cm</th><th>成功时朝向误差范围 / °</th></tr></thead><tbody>'
+        for name in names:
+            completed=[g for g in eligible if g.get('target_name')==name]
+            reached=[g for g in completed if g['result']=='succeeded']
+            def span(key,scale=1.):
+                values=[number(g.get(key)) for g in reached]
+                values=[v*scale for v in values if v is not None]
+                return fmt(min(values),1)+' ～ '+fmt(max(values),1) if values else '—'
+            extras=sum(g.get('target_name')==name for g in goals)-len(completed)
+            page += '<tr>'+''.join('<td>'+esc(v)+'</td>' for v in (name,f'{len(reached)} / {len(completed)}',str(extras),
+                span('position_error_m',100),span('yaw_error_deg')))+'</tr>'
+        page += '</tbody></table></div><p class="guide">误差范围来自成功任务的定位估计，不等于卷尺测得的真实精度；缺失值不当成零。取消、换目标、中断和中途加入归入其他记录。每轮明细见上方目标表。</p></section>'
     def picture(item):
         title,data=item
         return '<figure><img alt="'+esc(title)+'" src="data:image/png;base64,'+data+'"><figcaption>'+esc(title)+'</figcaption></figure>'
@@ -1321,7 +1354,7 @@ def build_report(directory, context=None):
     if peaks: page += '<p class="muted">本轮最高采样平移速度：<strong>'+fmt(max(peaks))+' m/s</strong>（里程计估计，受采样频率影响）。</p>'
     if turn_figure: page += '<details class="goal-detail"><summary>转向速度：向左转还是向右转</summary>'+picture(turn_figure)+'</details>'
     page += '</section>'
-    if is_simulation:
+    if is_simulation and any(number(g.get('truth_position_error_m')) is not None for g in goals):
         page += '<details class="panel" id="simulation-truth"><summary>定位估计与仿真真值对照 <small>检查机器人是否把位置算偏</small></summary><p class="guide">到达误差：离目标还有多远。定位偏差：机器人认为的位置与仿真真实位置相差多远。</p>'
         if any(number(g.get('truth_position_error_m')) is not None for g in goals):
             page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','估计误差 / cm','真值误差 / cm','真值朝向误差 / °','真值终点 (x, y) / m','定位偏差 / cm','真值容差'])+'</tr></thead><tbody>'
@@ -1407,6 +1440,15 @@ class LoadGauge:
         return self.values
 
 
+def simulation_alignment(config):
+    import numpy as np
+    if config.get('simulation',{}).get('map_source')=='scene':return np.eye(4)
+    import sys
+    sys.path.insert(0,str(ROOT/'simulation'))
+    from truth_reference import checked_transform
+    return checked_transform(config.get('simulation',{}).get('truth_alignment'))
+
+
 def session_context(config, mode, started, config_path, map_yaml=None, nav_config=None):
     def git(*args):
         try:
@@ -1431,7 +1473,9 @@ def session_context(config, mode, started, config_path, map_yaml=None, nav_confi
         context['map_source'] = config.get('simulation', {}).get('map_source', 'scene')
         context['truth_reference']=dict(topic='/simulation/odometry',frame='world',reference='base_footprint',
             time_association='interpolate_at_estimated_pose_stamp_without_extrapolation',
-            map_alignment='scene_identity' if context['map_source']=='scene' else 'unknown')
+            map_alignment=('scene_identity' if context['map_source']=='scene' else
+                'synchronized_mapping_keyframe' if simulation_alignment(config) is not None else 'unknown'),
+            registration=config.get('simulation',{}).get('truth_alignment'))
         if source == 'lio':
             map_description = ('仿真传感器经实机建图链导出的地图' if context['map_source'] == 'slam'
                                else '场景几何先验地图')
@@ -1477,6 +1521,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
     from std_msgs.msg import String
     from tf2_ros import Buffer, TransformException
     from tf2_msgs.msg import TFMessage
+    import numpy as np
+    from scipy.spatial.transform import Rotation
 
     started = datetime.now().astimezone()
     directory = Path(output_dir) / session_name(started, mode, config['map_name'])
@@ -1520,7 +1566,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.pose_stamp=None
             self.truth_samples=GroundTruthSamples()
             self.truth_received=-math.inf
-            self.truth_aligned=mode in ('gazebo','mujoco') and config.get('simulation',{}).get('map_source')=='scene'
+            self.truth_transform=simulation_alignment(config) if mode in ('gazebo','mujoco') else None
+            self.truth_aligned=self.truth_transform is not None
             self.events = deque(maxlen=32)
             self.warnings = deque(maxlen=100)
             self.rates = {}
@@ -1535,6 +1582,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                 self.create_subscription(Odometry,'/simulation/odometry',self.on_truth,best)
             self.create_subscription(PoseWithCovarianceStamped, '/localization_pose', self.on_localization, best)
             self.create_subscription(PoseStamped, '/goal_pose', self.on_target, best)
+            self.create_subscription(String,'/g1_navigation/goal_request',self.on_named_target,
+                QoSProfile(depth=20,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             # Native planner publishes reliable/volatile Path; the restored
             # controller no longer exposes a separate active-path publisher.
             self.create_subscription(NavPath, '/plan', self.on_plan,
@@ -1590,6 +1639,10 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             if message.header.frame_id == 'map' and number(p.x) is not None and number(p.y) is not None:
                 self.loc = stamp_seconds(message.header.stamp), time.monotonic()
 
+        def on_named_target(self,message):
+            value=self.decode(message)
+            if isinstance(value,dict):self.metrics.named_target(value)
+
         def fresh_odom(self, now):
             value = self.odom
             return value if (value is not None and 0 <= now-value['received'] <= config['sensor_timeout']
@@ -1603,7 +1656,12 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             try:
                 p,q=message.pose.pose.position,message.pose.pose.orientation
                 v=message.twist.twist
-                self.truth_samples.add(stamp_seconds(message.header.stamp),(p.x,p.y,heading(q)),
+                position=np.array([p.x,p.y,p.z]);angle=heading(q)
+                if self.truth_transform is not None:
+                    position=self.truth_transform[:3,:3]@position+self.truth_transform[:3,3]
+                    rotation=self.truth_transform[:3,:3]@Rotation.from_quat([q.x,q.y,q.z,q.w]).as_matrix()
+                    angle=math.atan2(rotation[1,0],rotation[0,0])
+                self.truth_samples.add(stamp_seconds(message.header.stamp),(*position[:2],angle),
                     (v.linear.x,v.linear.y,v.angular.z))
                 self.truth_received=time.monotonic()
             except (ValueError,AttributeError):
@@ -1616,9 +1674,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             if latest is None:
                 return {}
             paired=self.truth_samples.at(self.pose_stamp)
-            # Scene priors use world coordinates by construction. A SLAM map
-            # has no verified world->map registration: never fit a transform
-            # from the estimated trajectory, which would hide its drift.
+            # Only a saved mapping reference (or explicit scene prior) permits
+            # position comparison. Never fit the navigation trajectory itself.
             return dict(pose=paired['pose'] if paired and self.truth_aligned else None,
                         velocity=(paired or latest)['velocity'])
 

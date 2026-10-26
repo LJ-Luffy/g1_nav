@@ -48,9 +48,10 @@ def setup(context):
     if not math.isfinite(duration) or not 0 <= duration <= 86400:
         raise ValueError('duration 必须为0～86400秒；0表示不自动结束')
     scene = get_scene(LaunchConfiguration('scene').perform(context))
-    moving_people = boolean(context, 'pedestrians')
     localization = LaunchConfiguration('localization').perform(context)
     task = LaunchConfiguration('task').perform(context)
+    people_arg=LaunchConfiguration('pedestrians').perform(context).lower()
+    moving_people=(task!='mapping') if people_arg=='auto' else boolean(context,'pedestrians')
     if task == 'walking': localization = 'ground_truth'
     map_source = LaunchConfiguration('map_source').perform(context)
     pedestrian_behavior = LaunchConfiguration('pedestrian_behavior').perform(context)
@@ -59,7 +60,7 @@ def setup(context):
     from scenarios import CASES
     if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
     if test_case!='none' and (task!='navigation' or map_source!='scene'):
-        raise ValueError('固定场景目标测试使用 task:=navigation、map_source:=scene')
+        raise ValueError('几何坐标测试模板仅用于显式 map_source:=scene 对照；SLAM地图使用 points --simulation go')
     cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case)
     metadata = json.loads((cache/'simulation.json').read_text())
     (cache.parent/'active.json').write_text(json.dumps({**metadata, 'pid': os.getpid(),
@@ -163,6 +164,12 @@ def setup(context):
                     f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
         server,*([transport] if transport is not None else []),adapter,
         *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
+    if task == 'navigation':
+        # Losing a display must not tear down sensors or the navigation stack.
+        # The point dispatcher monitors this session and cancels its own goal.
+        actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/stations.py'),
+            '--config',str(config),'--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),
+            '--use-sim-time','--motion-mode','simulation','serve'],output='screen'))
     if moving_people:
         actions.extend([pedestrians, RegisterEventHandler(OnProcessExit(target_action=pedestrians,
             on_exit=[EmitEvent(event=Shutdown(reason='仿真行人控制进程退出'))]))])
@@ -190,8 +197,11 @@ def setup(context):
         actions.extend([viewer,RegisterEventHandler(OnProcessExit(target_action=viewer,
             on_exit=[EmitEvent(event=Shutdown(reason='RViz 窗口关闭'))]))])
     if boolean(context,'evaluation') and task == 'navigation':
+        evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
+        if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/navigation_metrics.py'),
             '--config',str(config),'--mode',backend,'--use-sim-time',
+            '--output-dir',str(evaluation_dir),
             '--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),'--nav-config',params],
             output='screen',sigterm_timeout='20'))
     if test_case!='none':
@@ -210,12 +220,13 @@ def generate_launch_description():
         DeclareLaunchArgument('scene',default_value='normal',
                              description='normal 普通 120㎡；complex 复杂 384㎡'),
         DeclareLaunchArgument('task',default_value='navigation',description='navigation 导航；mapping 建图；walking 仅测试MuJoCo步态'),
-        DeclareLaunchArgument('map_source',default_value='scene',description='scene 场景先验；slam 读取仿真建图保存结果'),
+        DeclareLaunchArgument('map_source',default_value='slam',description='默认slam：实机同源建图；scene仅用于显式几何先验对照'),
         DeclareLaunchArgument('duration',default_value='0',description='墙钟秒数后自动结束；0不限时，短测建议60～120'),
         DeclareLaunchArgument('gui',default_value='false',description='打开所选后端的三维场景窗口，增加渲染负载'),
         DeclareLaunchArgument('rviz',default_value='true',description='打开 RViz 导航窗口'),
         DeclareLaunchArgument('evaluation',default_value='true',description='保存仿真导航评价'),
-        DeclareLaunchArgument('pedestrians',default_value='true',description='启动自动移动的实验室行人'),
+        DeclareLaunchArgument('evaluation_dir',default_value='logs/evaluation',description='报告保存位置，相对项目根目录；开发验证使用 logs/development'),
+        DeclareLaunchArgument('pedestrians',default_value='auto',description='auto：导航包含行人，建图不加入行人；可显式true/false'),
         DeclareLaunchArgument('pedestrian_behavior',default_value='yielding',description='yielding 行人近距离避免主动撞人；crossing 不让行压力测试'),
         DeclareLaunchArgument('assets',default_value='auto',description='auto 使用已安装化学模型；builtin 内置简化；chemlab 必须加载已安装模型'),
         DeclareLaunchArgument('test',default_value='none',description='none 手动选点；basic 基础到达；workstations 工位靠近；patrol 跨区域巡检'),

@@ -4,6 +4,41 @@
 
 using namespace g1_navigation::recovery;
 
+TEST(HeadingHandoff, GaitSwayAtApproachBoundaryDoesNotRestartRotation) {
+  g1_navigation::PathHeadingHandoff gate;
+  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
+  for (double distance : {.79, .81, .78, .84, .80, .82}) {
+    EXPECT_FALSE(gate.allow(distance, .8, .3, false));
+  }
+  // A genuine detour outside the approach region may face the path again.
+  EXPECT_TRUE(gate.allow(1.11, .8, .3, false));
+}
+TEST(HeadingHandoff, BoundaryCannotInterruptAnAlreadyCommittedTurn) {
+  g1_navigation::PathHeadingHandoff gate;
+  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
+  EXPECT_TRUE(gate.allow(.84, .8, .3, true));
+  EXPECT_TRUE(gate.allow(.79, .8, .3, true));
+  EXPECT_TRUE(gate.allow(.76, .8, .3, true));
+  EXPECT_FALSE(gate.allow(.78, .8, .3, false));
+  EXPECT_FALSE(gate.allow(.83, .8, .3, false));
+}
+TEST(HeadingHandoff, NewGoalClearsPreviousApproachButReplansDoNot) {
+  g1_navigation::PathHeadingHandoff gate;
+  EXPECT_FALSE(gate.allow(.3, .8, .3, false));
+  EXPECT_FALSE(gate.allow(.95, .8, .3, false));
+  gate.reset();
+  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
+  EXPECT_FALSE(gate.allow(.2, .8, .3, false));
+}
+TEST(HeadingHandoff, ShortReturnDoesNotForceTwoOpposingHalfTurns) {
+  g1_navigation::PathHeadingHandoff gate;
+  EXPECT_FALSE(gate.allow(.84, .8, .3, false));
+  EXPECT_FALSE(gate.allow(.82, .8, .3, false));
+  EXPECT_FALSE(gate.allow(.79, .8, .3, false));
+  gate.reset();
+  EXPECT_FALSE(gate.allow(.95, .8, .3, false));
+}
+
 TEST(PrecisionArrival, MotionOrPoseExcursionRestartsDwell) {
   g1_navigation::ArrivalWindow w;
   for(int i=0;i<8;++i) EXPECT_FALSE(w.update(true,i*.1,.8));

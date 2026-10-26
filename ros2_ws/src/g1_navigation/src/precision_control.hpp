@@ -5,6 +5,24 @@
 #include <string>
 
 namespace g1_navigation {
+// Hand the final approach to the native controller once. Position noise or
+// gait sway near the boundary must not keep restarting path-facing rotations.
+struct PathHeadingHandoff {
+  // A new short repositioning goal inside the hysteresis band belongs to the
+  // native controller too; do not impose two half-turns for an 80 cm return.
+  bool approaching = true;
+  void reset() { approaching = true; }
+  bool allow(double distance, double approach_distance, double hysteresis,
+             bool rotation_in_progress) {
+    if (distance <= approach_distance) approaching = true;
+    else if (distance > approach_distance + hysteresis) approaching = false;
+    // Finish an already committed turn before handing over, even if its
+    // braking drift crosses the approach boundary. Never replace its target
+    // with the final goal's yaw halfway through the turn.
+    return rotation_in_progress || !approaching;
+  }
+};
+
 struct GoalReference {
   std::string frame;
   double x=0, y=0, yaw=0;

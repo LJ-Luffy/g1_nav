@@ -208,6 +208,13 @@ def mapping_command(command, arguments):
                 # Publish the DB, clouds, image and provenance together. An
                 # interrupted save must not pair an old DB with a new PCD.
                 metadata = dict(state, static_map=json.loads((cache/'configuration_check.json').read_text())['static_map'])
+                from truth_reference import registration_from_database
+                import sqlite3
+                try:
+                    metadata['truth_alignment']=registration_from_database(staged/'map.db',cache/'truth_anchors.json',state['scene_signature'])
+                except (OSError,ValueError,TypeError,KeyError,sqlite3.Error) as error:
+                    metadata['truth_alignment']=None
+                    node.get_logger().warning('真值参考不可用，地图仍正常保存：'+str(error))
                 metadata['files_sha256'] = {}
                 for name in ['map.pcd', 'map.pgm', 'map.yaml', 'map.db']:
                     digest = hashlib.sha256()
@@ -331,6 +338,14 @@ def run():
             self.spawn_pose = self.declare_parameter('spawn_pose', [2., 2., 0.]).value
             hardware = yaml.safe_load(Path(config_path).read_text())
             validate_config(hardware)
+            self.truth_capture=None
+            if self.task=='mapping':
+                from truth_reference import AnchorCapture
+                from rtabmap_msgs.msg import Info
+                cache=Path(config_path).parents[1]
+                self.truth_capture=AnchorCapture(cache,json.loads((cache/'simulation.json').read_text())['scene_signature'])
+                self.create_subscription(Info,'/rtabmap/info',lambda msg:self.truth_capture.add_keyframe(
+                    msg.ref_id,msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9),1)
             profile = load_profile(ROOT/'config/robot_models.yaml', 'g1_29dof_rev_1_0')
             self.joint_names = [item['name'] for item in profile['joints']]
             from ament_index_python.packages import get_package_share_directory
@@ -472,6 +487,8 @@ def run():
             p,q = msg.pose.pose.position,msg.pose.pose.orientation
             if stamp <= 0 or not all(math.isfinite(v) for v in [p.x,p.y,p.z,q.x,q.y,q.z,q.w]):
                 return
+            if self.truth_capture is not None:
+                self.truth_capture.add_truth(stamp,[p.x,p.y,p.z],[q.x,q.y,q.z,q.w])
             # This is a planar navigation base, not a biped balance simulator.
             # Contact that launches/tilts it invalidates the experiment: stop
             # the whole isolated world rather than publishing fake recovery.

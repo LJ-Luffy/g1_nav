@@ -217,7 +217,10 @@ def generate(root, nav_template, source_root=None):
                             'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
                             'offset_from_furthest': 12},
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
-                             'offset_from_furthest': 5, 'threshold_to_consider': 1.4},
+                             # Keep following the detour until the precision
+                             # region. Euclidean distance <1.4 m does not mean
+                             # the remaining route is a clear straight line.
+                             'offset_from_furthest': 5, 'threshold_to_consider': 0.5},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
         # 远处偏好有效运动；近处同时收敛位置和朝向，再停车验证。
         'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
@@ -285,6 +288,9 @@ def generate(root, nav_template, source_root=None):
                                        cost_scaling_factor=hardware.get('cost_scaling_factor', 3.0))
         cost['obstacle_layer'] = {
             'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True,
+            # Joint/mesh filtering already removes the body. Clearing the
+            # padded footprint would also erase a real table edge while turning.
+            'footprint_clearing_enabled': False,
             # 取较高代价：实时扫空只移除本层障碍，不覆盖静态墙体。
             'combination_method': 1,
             # 离地高度已在点云阶段筛选；此处接收全部地图坐标Z值。
@@ -294,7 +300,7 @@ def generate(root, nav_template, source_root=None):
                 'topic': '/livox/obstacle_marking_points', 'data_type': 'PointCloud2',
                 'marking': True, 'clearing': False,
                 'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
-                'obstacle_min_range': hardware['scan_min_range'],
+                'obstacle_min_range': hardware['collision_guard']['min_range'],
                 'obstacle_max_range': min(8.0, hardware['scan_max_range']),
                 'raytrace_min_range': 0.0,
                 'raytrace_max_range': min(10.0, hardware['scan_max_range']),
@@ -311,8 +317,12 @@ def generate(root, nav_template, source_root=None):
                 'expected_update_rate': hardware['sensor_timeout']}}
         if name == 'local_costmap':
             cost.update(global_frame='odom', width=8, height=8,
-                        plugins=['obstacle_layer', 'inflation_layer'])
-            cost.pop('static_layer', None)
+                        plugins=['static_layer', 'obstacle_layer', 'inflation_layer'])
+            # Fixed furniture must remain visible while it enters the lidar's
+            # close-range/FOV blind area. Ray clearing only changes live obstacles.
+            cost['static_layer'] = {
+                'plugin':'nav2_costmap_2d::StaticLayer','map_topic':'/map',
+                'map_subscribe_transient_local':True,'subscribe_to_updates':True}
         else:
             cost.update(global_frame='map',
                         resolution=map_resolution,
