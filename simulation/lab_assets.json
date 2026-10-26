@@ -1,0 +1,68 @@
+{
+  "source": "https://github.com/mbzuai-nlp/ChemLab-Assets",
+  "dataset": "MBZUAI/ChemLab-Assets",
+  "revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
+  "license": "CC-BY-NC-4.0",
+  "credit": "Zirui Song, Jiadong Zhang, Jiahao Zhang, Xiaosong Ma, Xiaojun Chang, Xiuying Chen (MBZUAI), 2026",
+  "modifications": "GLB parts baked and grouped by colour into OBJ meshes; URDF primitive collisions held at zero joint positions. No instrument behaviour runtime.",
+  "converter": "trimesh==4.5.3",
+  "licenses": {
+    "LICENSE-ASSETS.md": {
+      "path": "LICENSE-ASSETS.md",
+      "sha256": "b9c2481ed61d7d2694d52978d7477db2362a33b6485248bcffdbe1993d5c9fa5",
+      "size": 1157
+    },
+    "NOTICE.md": {
+      "path": "NOTICE.md",
+      "sha256": "8351b59c7b9822b248bc33d1d0c2b5e587b19164a99ac14928e0da06f9df54e8",
+      "size": 120539
+    }
+  },
+  "assets": {
+    "mt_xpr204e": {
+      "label": "分析天平 METTLER TOLEDO XPR204E",
+      "files": {
+        "model.glb": {
+          "path": "assets/basic40_batch02/t4_measure/mt_xpr204e/model.glb",
+          "sha256": "5f9c00ca9598cfc07fbfea066f90b0e6c166e9c653da7d611c058638c93d19b3",
+          "size": 998508
+        },
+        "model.urdf": {
+          "path": "assets/basic40_batch02/t4_measure/mt_xpr204e/model.urdf",
+          "sha256": "c132f6e09d3a35264b929314fa7fc3a0e7a829a8ef69e7d5607937871ba4e338",
+          "size": 31834
+        }
+      }
+    },
+    "ika_plate_rctdigital": {
+      "label": "磁力加热搅拌器 IKA RCT digital",
+      "files": {
+        "model.glb": {
+          "path": "assets/expansion_batch05/t4_measure/ika_plate_rctdigital/model.glb",
+          "sha256": "1424d89d59f0b37788f75f262a87130dfdfdd245bd227dad25789ccf03bbda04",
+          "size": 1602716
+        },
+        "model.urdf": {
+          "path": "assets/expansion_batch05/t4_measure/ika_plate_rctdigital/model.urdf",
+          "sha256": "50fe42172c8aab6ee0b300f7c7b42e6e7bc8f73b2caf0a87a87fe07c081d57f8",
+          "size": 25056
+        }
+      }
+    },
+    "esco_efa5uduvw": {
+      "label": "化学通风柜 Esco Frontier Acela",
+      "files": {
+        "model.glb": {
+          "path": "assets/expansion_batch05/t2_vacuum/esco_efa5uduvw/model.glb",
+          "sha256": "92c857197f4956916eb6a03065472205a0c420c459c565a6d2079cc162506b4b",
+          "size": 624332
+        },
+        "model.urdf": {
+          "path": "assets/expansion_batch05/t2_vacuum/esco_efa5uduvw/model.urdf",
+          "sha256": "ebf86d341dc0df759a0594702263aef0282b9e9bee48b33511a851bc0e539a1b",
+          "size": 33402
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,7 @@
 import argparse
 import math
 import os
+import signal
 import sys
 import time
 
@@ -93,6 +94,8 @@ class Pedestrians(Node):
                             vx = vy = 0.
                     command.linear.x = vx*math.cos(yaw)+vy*math.sin(yaw)
                     command.linear.y = -vx*math.sin(yaw)+vy*math.cos(yaw)
+                    turn=math.atan2(math.sin(math.atan2(dy,dx)-yaw),math.cos(math.atan2(dy,dx)-yaw))
+                    command.angular.z=max(-1.2,min(1.2,2.*turn))
             person['publisher'].publish(command)
 
     def stop(self):
@@ -106,10 +109,14 @@ def main():
     parser.add_argument('--scene', choices=['normal', 'complex'], default='normal')
     parser.add_argument('--behavior', choices=['crossing', 'yielding'], default='yielding')
     args, ros_args = parser.parse_known_args()
-    rclpy.init(args=ros_args)
+    from rclpy.signals import SignalHandlerOptions
+    stopping=[False]
+    def request_stop(*_):stopping[0]=True
+    signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
+    rclpy.init(args=ros_args,signal_handler_options=SignalHandlerOptions.NO)
     node = Pedestrians(get_scene(args.scene), args.behavior)
     try:
-        rclpy.spin(node)
+        while not stopping[0] and rclpy.ok():rclpy.spin_once(node,timeout_sec=.05)
     except KeyboardInterrupt:
         pass
     finally:

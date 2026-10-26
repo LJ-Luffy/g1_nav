@@ -98,9 +98,22 @@ def prepare_model(cache):
     option = model.find('option')
     if option is None: option = ET.SubElement(model, 'option')
     option.set('timestep', '.001');option.set('integrator', 'implicitfast')
+    visual=model.find('visual')
+    if visual is None:visual=ET.SubElement(model,'visual')
+    headlight=visual.find('headlight')
+    if headlight is None:headlight=ET.SubElement(visual,'headlight')
+    headlight.set('ambient','.4 .4 .4');headlight.set('diffuse','.5 .5 .5');headlight.set('specular','.1 .1 .1')
     # Reuse the exact scene collision geometry, not a separately drawn lab.
     worldbody = model.find('worldbody')
     scene = ET.parse(cache/'lab.sdf').getroot().find('world')
+    from urllib.parse import urlparse,unquote
+    asset=model.find('asset')
+    if asset is None:asset=ET.SubElement(model,'asset')
+    meshes={}
+    ET.SubElement(asset,'texture',name='lab_floor_texture',type='2d',builtin='checker',
+                  rgb1='.82 .85 .85',rgb2='.75 .79 .79',width='256',height='256')
+    ET.SubElement(asset,'material',name='lab_floor_material',texture='lab_floor_texture',
+                  texrepeat='1 1',texuniform='true',reflectance='0')
     for item in scene.findall('model'):
         if item.get('name') == 'g1': continue
         name = item.get('name');transform = pose_matrix(item.findtext('pose'))
@@ -123,6 +136,32 @@ def prepare_model(cache):
                 elif geometry.find('sphere') is not None: geom.update(type='sphere', size=geometry.findtext('sphere/radius'))
                 else: raise ValueError('MuJoCo 不支持此场景碰撞形状：'+name)
                 ET.SubElement(body, 'geom', **geom)
+            # Previously only collision proxies were drawn, losing the entire
+            # lab's colours and instrument meshes. Visuals are separate group 2;
+            # contact and lidar retain group 0 primitives, never mesh hulls.
+            for index,element in enumerate(link.findall('visual')):
+                pose=local@pose_matrix(element.findtext('pose'))
+                q=Rotation.from_matrix(pose[:3,:3]).as_quat();geometry=element.find('geometry')
+                rgba=element.findtext('material/diffuse','.6 .65 .7 1')
+                geom=dict(name=f'{name}_{link.get("name")}_visual_{index}',pos=' '.join(map(str,pose[:3,3])),
+                    quat=' '.join(map(str,[q[3],*q[:3]])),contype='0',conaffinity='0',group='2',rgba=rgba)
+                if geometry.find('box') is not None:
+                    geom.update(type='box',size=' '.join(str(float(v)/2) for v in geometry.findtext('box/size').split()))
+                elif geometry.find('cylinder') is not None:
+                    geom.update(type='cylinder',size=f'{geometry.findtext("cylinder/radius")} {float(geometry.findtext("cylinder/length"))/2}')
+                elif geometry.find('sphere') is not None:geom.update(type='sphere',size=geometry.findtext('sphere/radius'))
+                elif geometry.find('mesh') is not None:
+                    uri=geometry.findtext('mesh/uri');scale=geometry.findtext('mesh/scale','1 1 1')
+                    path=Path(unquote(urlparse(uri).path)) if uri.startswith('file:') else Path(uri)
+                    if not path.is_absolute() or not path.is_file():raise ValueError('场景网格不存在：'+uri)
+                    key=(str(path),scale)
+                    if key not in meshes:
+                        mesh_name='lab_mesh_'+str(len(meshes));meshes[key]=mesh_name
+                        ET.SubElement(asset,'mesh',name=mesh_name,file=str(path),scale=scale)
+                    geom.update(type='mesh',mesh=meshes[key])
+                else:raise ValueError('不支持场景外观形状：'+name)
+                if name=='floor':geom['material']='lab_floor_material'
+                ET.SubElement(body,'geom',**geom)
     root = worldbody.find(f'.//body[@name="{profile["root_frame"]}"]')
     imu_quat = Rotation.from_matrix(rotation_from_rpy(hardware['mount_rpy_deg'])).as_quat()
     imu_position = np.array(hardware['imu_position_in_base'])-profile['base_to_root_xyz']
@@ -132,7 +171,7 @@ def prepare_model(cache):
     if sensors is None: sensors = ET.SubElement(model, 'sensor')
     ET.SubElement(sensors, 'gyro', name='simulation_gyro', site='simulation_imu')
     ET.SubElement(sensors, 'accelerometer', name='simulation_accel', site='simulation_imu')
-    ET.SubElement(worldbody, 'light', pos='4 4 8', dir='0 0 -1', directional='true')
+    ET.SubElement(worldbody, 'light', pos='4 4 8', dir='0 0 -1', directional='true',castshadow='false')
     document.write(cache/'mujoco.xml', encoding='unicode')
     mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
 

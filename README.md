@@ -159,6 +159,14 @@ bash scripts/start.sh camera stop     # 停止 PC2 采集
 
 两种后端均支持 **120㎡普通实验室**和 **384㎡复杂实验室**。仿真无需连接 G1，默认打开 RViz；`gui:=true` 额外打开三维窗口。
 
+场景包含实验台、通风柜、试剂柜、分析天平、磁力搅拌器、带腿椅子、推车及移动行人。首次安装真实仪器外观模型：
+
+```bash
+bash scripts/start.sh simulation assets
+```
+
+选用 [ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets) 的3种仪器，下载约3.2 MiB原始模型，转换后缓存在本机；正常启动无需联网。模型许可为CC BY-NC 4.0，署名和许可随缓存保留。未安装时使用内置简化仪器，可加 `assets:=chemlab` 要求使用已安装模型。
+
 **Gazebo：**刚体底座导航，关节运动用于显示。
 
 ```bash
@@ -196,6 +204,20 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 ```
 
 进入 RViz 后用 **2D Goal Pose** 设置目标。切换场景前按 **Ctrl+C** 退出当前仿真。大场景建议先只开 RViz。
+
+MuJoCo三维窗口按 **F** 跟随机器人，按 **O** 俯瞰整个实验室；相机移动不影响物理仿真。
+
+也可以自动执行固定目标序列，结束后自动保存评价报告。例如：
+
+```bash
+# 三个基础目标：等待导航就绪后自动执行，无需手动点目标
+bash scripts/start.sh simulation backend:=mujoco scene:=normal test:=basic
+
+# 在384㎡场景中依次靠近三个实验区的操作台，再返回起点
+bash scripts/start.sh simulation backend:=mujoco scene:=complex test:=workstations
+```
+
+`test:=basic / workstations / patrol` 分别测试基础到达、工位靠近、跨区域巡检；两种后端均支持。保留 `test:=none` 或不填即可手动选点。执行自动序列时不要同时在RViz另发目标；接触外部障碍会终止本轮并记录原因。
 
 例如第一次测试普通实验室，在导航电脑终端执行：
 

@@ -71,6 +71,10 @@ def make_robot(world, hardware, profile, urdf, share, scene, raw_range):
     child(collision, 'pose', '0 0 0.7 0 0 0')
     child(child(child(collision, 'geometry'), 'box'), 'size',
           f'{hardware["robot_length"]} {hardware["robot_width"]} 1.35')
+    contact_sensor=child(link,'sensor',name='body_contact',type='contact')
+    contact=child(contact_sensor,'contact');child(contact,'collision','walking_body')
+    child(contact,'topic','/simulation/contacts');child(contact_sensor,'always_on','true')
+    child(contact_sensor,'update_rate',50)
     # Flatten the verified URDF at zero joint positions. The TF model uses the
     # same transforms. No joint effort controllers / biped balance are simulated.
     tree = ET.fromstring(urdf)
@@ -183,52 +187,89 @@ def make_robot(world, hardware, profile, urdf, share, scene, raw_range):
         child(odometry, key, value)
 
 
-def make_map(world, folder, scene, hardware):
-    """由静态场景碰撞几何生成已知地图；动态椅子和行人只通过真实仿真雷达感知。"""
-    settings = hardware['static_map']
-    resolution = float(settings['resolution'])
-    padding = max(.15, float(settings['padding']))
-    origin = [-padding, -padding, 0.]
-    width = math.ceil((scene['width']+2*padding)/resolution)
-    height = math.ceil((scene['height']+2*padding)/resolution)
-    xx, yy = np.meshgrid(origin[0]+(np.arange(width)+.5)*resolution,
-                         origin[1]+(np.arange(height)+.5)*resolution)
-    points = np.stack([xx.ravel(), yy.ravel(), np.zeros(xx.size), np.ones(xx.size)])
-    occupied = np.zeros(xx.size, dtype=bool)
+def collision_projection(shape, transform, min_height, max_height):
+    """Project the part intersecting the robot's height band, including tilt.
+
+    Use SciPy's convex hull of clipped primitive vertices. Cylinder raster
+    proxies are circumscribed 32-gons; they never understate the round surface.
+    """
+    from scipy.spatial import ConvexHull, QhullError
+    import itertools
+    box,cylinder,sphere=shape.find('box'),shape.find('cylinder'),shape.find('sphere')
+    if sphere is not None:
+        radius=float(sphere.findtext('radius'));z=transform[2,3]
+        dz=max(min_height-z,z-max_height,0.)
+        if dz>=radius:return None
+        r=math.sqrt(radius*radius-dz*dz)/math.cos(math.pi/32)
+        angles=np.linspace(0,2*math.pi,32,endpoint=False)
+        points=np.column_stack([r*np.cos(angles),r*np.sin(angles)])+transform[:2,3]
+    else:
+        if box is not None:
+            vertices=np.array(list(itertools.product((-1,1),repeat=3)),dtype=float)
+            edges=[(i,j) for i in range(8) for j in range(i+1,8) if np.count_nonzero(vertices[i]!=vertices[j])==1]
+            vertices*=np.fromstring(box.findtext('size'),sep=' ')/2
+        elif cylinder is not None:
+            r=float(cylinder.findtext('radius'))/math.cos(math.pi/32)
+            h=float(cylinder.findtext('length'))/2
+            angle=np.linspace(0,2*math.pi,32,endpoint=False)
+            ring=np.column_stack([r*np.cos(angle),r*np.sin(angle)])
+            vertices=np.concatenate([np.column_stack([ring,np.full(32,z)]) for z in (-h,h)])
+            edges=[(i,(i+1)%32) for i in range(32)]+[(i+32,(i+1)%32+32) for i in range(32)]+[(i,i+32) for i in range(32)]
+        else:raise ValueError('场景先验仅支持 box/cylinder/sphere 基础碰撞体')
+        vertices=vertices@transform[:3,:3].T+transform[:3,3]
+        points=[v for v in vertices if min_height-1e-9<=v[2]<=max_height+1e-9]
+        for i,j in edges:
+            a,b=vertices[i],vertices[j]
+            if abs(b[2]-a[2])<1e-12:continue
+            for height in (min_height,max_height):
+                f=(height-a[2])/(b[2]-a[2])
+                if 0<=f<=1:points.append(a+f*(b-a))
+        if len(points)<3:return None
+        points=np.asarray(points)[:,:2]
+    try:return ConvexHull(points)
+    except QhullError:return None
+
+
+def scene_signature(world):
+    """Visual colours, mesh cache paths and annotations cannot change a map."""
+    data=[]
     for model in world.findall('model'):
-        if model.findtext('static', 'false') != 'true' or model.get('name') == 'floor':
-            continue
-        model_pose = pose_matrix(model.findtext('pose'))
+        if model.findtext('static','false')!='true':continue
         for link in model.findall('link'):
-            link_pose = model_pose @ pose_matrix(link.findtext('pose'))
-            for collision in link.findall('collision'):
-                transform = link_pose @ pose_matrix(collision.findtext('pose'))
-                if abs(transform[2, 2]-1.) > 1e-6:
-                    raise ValueError('地图生成目前支持直立 box/cylinder，不支持倾斜场景碰撞体')
-                geometry = collision.find('geometry')
-                box, cylinder = geometry.find('box'), geometry.find('cylinder')
-                if box is not None:
-                    sx, sy, sz = np.fromstring(box.findtext('size'), sep=' ')
-                elif cylinder is not None:
-                    sz = float(cylinder.findtext('length'))
-                else:
-                    raise ValueError('静态场景地图仅支持 box/cylinder')
-                if (transform[2, 3]+sz/2 < settings['min_height'] or
-                        transform[2, 3]-sz/2 > settings['max_height']):
-                    continue
-                # 水平刚体只需二维变换，避免每件家具都分配 4 x 全地图矩阵。
-                dx, dy = points[0]-transform[0, 3], points[1]-transform[1, 3]
-                local_x = transform[0, 0]*dx+transform[1, 0]*dy
-                local_y = transform[0, 1]*dx+transform[1, 1]*dy
-                if box is not None:
-                    occupied |= (np.abs(local_x) <= sx/2) & (np.abs(local_y) <= sy/2)
-                else:
-                    occupied |= local_x**2+local_y**2 <= float(cylinder.findtext('radius'))**2
-    image = np.where(occupied.reshape(height, width)[::-1], 0, 254).astype('u1')
-    folder.mkdir(parents=True, exist_ok=True)
+            for coll in link.findall('collision'):
+                data.append([model.findtext('pose','0 0 0 0 0 0'),link.findtext('pose','0 0 0 0 0 0'),
+                             coll.findtext('pose','0 0 0 0 0 0'),ET.tostring(coll.find('geometry'),encoding='unicode')])
+    return hashlib.sha256(json.dumps(data,separators=(',',':')).encode()).hexdigest()
+
+
+def make_map(world, folder, scene, hardware):
+    """Static collision geometry only; test its small pixel ROI, not the whole map."""
+    settings=hardware['static_map'];resolution=float(settings['resolution'])
+    padding=max(.15,float(settings['padding']));origin=[-padding,-padding,0.]
+    width=math.ceil((scene['width']+2*padding)/resolution);height=math.ceil((scene['height']+2*padding)/resolution)
+    occupied=np.zeros((height,width),dtype=bool)
+    for model in world.findall('model'):
+        if model.findtext('static','false')!='true' or model.get('name')=='floor':continue
+        for link in model.findall('link'):
+            frame=pose_matrix(model.findtext('pose'))@pose_matrix(link.findtext('pose'))
+            for coll in link.findall('collision'):
+                hull=collision_projection(coll.find('geometry'),frame@pose_matrix(coll.findtext('pose')),
+                                          settings['min_height'],settings['max_height'])
+                if hull is None:continue
+                low=np.ceil((hull.points.min(axis=0)-origin[:2])/resolution-.5-1e-8).astype(int)
+                high=np.floor((hull.points.max(axis=0)-origin[:2])/resolution-.5+1e-8).astype(int)+1
+                x0,y0=np.maximum(low,0);x1,y1=np.minimum(high,[width,height])
+                if x0>=x1 or y0>=y1:continue
+                xx,yy=np.meshgrid(origin[0]+(np.arange(x0,x1)+.5)*resolution,
+                                 origin[1]+(np.arange(y0,y1)+.5)*resolution)
+                inside=np.ones(xx.shape,dtype=bool)
+                for a,b,c in hull.equations:inside &= a*xx+b*yy+c<=1e-8
+                occupied[y0:y1,x0:x1] |= inside
+    image=np.where(occupied[::-1],0,254).astype('u1')
+    folder.mkdir(parents=True,exist_ok=True)
     (folder/'map.pgm').write_bytes(f'P5\n{width} {height}\n255\n'.encode()+image.tobytes())
-    (folder/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm', resolution=resolution,
-        origin=origin, negate=0, occupied_thresh=.65, free_thresh=.196)))
+    (folder/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm',resolution=resolution,
+        origin=origin,negate=0,occupied_thresh=.65,free_thresh=.196)))
 
 
 def make_localization_map(world, folder, hardware):
@@ -251,7 +292,7 @@ def make_localization_map(world, folder, hardware):
             for collision in link.findall('collision'):
                 transform = link_pose @ pose_matrix(collision.findtext('pose'))
                 shape = collision.find('geometry')
-                box, cylinder = shape.find('box'), shape.find('cylinder')
+                box, cylinder, sphere = shape.find('box'), shape.find('cylinder'), shape.find('sphere')
                 parts = []
                 if box is not None:
                     size = np.fromstring(box.findtext('size'), sep=' ')
@@ -274,6 +315,12 @@ def make_localization_map(world, folder, hardware):
                     mask = a*a+b*b <= r*r
                     for sign in (-1., 1.):
                         parts.append(np.column_stack([a[mask], b[mask], np.full(mask.sum(), sign*height/2)]))
+                elif sphere is not None:
+                    radius=float(sphere.findtext('radius'))
+                    angle,latitude=grid(np.linspace(0,2*math.pi,max(12,math.ceil(2*math.pi*radius/spacing)),endpoint=False),
+                                        np.linspace(-math.pi/2,math.pi/2,max(6,math.ceil(math.pi*radius/spacing))))
+                    parts.append(np.column_stack([radius*np.cos(latitude)*np.cos(angle),
+                        radius*np.cos(latitude)*np.sin(angle),radius*np.sin(latitude)]))
                 if parts:
                     points = np.concatenate(parts) @ transform[:3, :3].T + transform[:3, 3]
                     # Keep high fixed structures in the prior, with the same
@@ -292,7 +339,7 @@ def make_localization_map(world, folder, hardware):
     (folder/'map.pcd').write_bytes(header.encode()+points.tobytes())
 
 
-def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='scene', backend='gazebo', pedestrian_behavior='yielding'):
+def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='scene', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none'):
     from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
@@ -308,6 +355,8 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         raise ValueError('建图必须使用 localization:=lio，不能用真值替代里程计')
     if map_source == 'slam' and localization == 'ground_truth':
         raise ValueError('SLAM地图使用自己的地图坐标，请保持 localization:=lio')
+    from lab_assets import available
+    instruments=available(assets)
     selected = lab_scene.get_scene(scene_name)
     if backend == 'mujoco':
         selected = dict(selected, map_name='mujoco_'+scene_name)
@@ -320,7 +369,9 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     hardware.update(ros_domain_id=84, map_name=selected['map_name'])
     include_people = task != 'mapping' or pedestrians
     hardware['simulation'] = {'localization': localization, 'task': task, 'map_source': map_source, 'backend': backend,
-                              'people_included': include_people, 'pedestrian_behavior': pedestrian_behavior}
+                              'people_included': include_people, 'pedestrian_behavior': pedestrian_behavior,
+                              'assets': 'chemlab' if instruments else 'builtin','test_case':test_case,
+                              'asset_revision': instruments['revision'] if instruments else None}
     if backend == 'mujoco':
         from locomotion import policy_assets, UNITREE_COMMIT
         _, policy = policy_assets()
@@ -344,6 +395,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     # Gazebo物理周期匹配200 Hz IMU，支持50 Hz雷达子扫描。
     world.find('physics/max_step_size').text = str(1/SENSOR_MODEL['imu_rate'])
     child(world, 'plugin', filename='ignition-gazebo-imu-system', name='gz::sim::systems::Imu')
+    if backend=='gazebo':child(world,'plugin',filename='ignition-gazebo-contact-system',name='gz::sim::systems::Contact')
     # 地板、世界边界和地图必须共同改变，不能只缩放外观。
     floor = world.find("model[@name='floor']")
     floor.find('pose').text = f"{selected['width']/2} {selected['height']/2} -0.055 0 0 0"
@@ -351,9 +403,8 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         size.text = f"{selected['width']+2} {selected['height']+2} .1"
     # A quiet mapping session must not bake a stationary synthetic person
     # into the static map. Navigation's pedestrians=false still parks people.
-    lab_scene.add_lab(world, selected, pedestrians, include_people)
-    signature = hashlib.sha256(''.join(ET.tostring(m, encoding='unicode') for m in world.findall('model')
-        if m.findtext('static', 'false') == 'true').encode()).hexdigest()
+    lab_scene.add_lab(world, selected, pedestrians, include_people, instruments)
+    signature=scene_signature(world)
     make_map(world, cache/'maps'/selected['map_name'], selected, hardware)
     make_localization_map(world, cache/'maps'/selected['map_name'], hardware)
     initial_pose = list(selected['start'])
@@ -373,7 +424,12 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     metadata = dict(scene=selected['name'], scene_signature=signature, task=task, cache=str(cache),
                     initial_pose=[0., 0., 0.] if task == 'mapping' else initial_pose,
                     map_source=map_source, people_included=include_people, backend=backend, map_name=selected['map_name'],
-                    pedestrian_behavior=pedestrian_behavior)
+                    pedestrian_behavior=pedestrian_behavior,assets='chemlab' if instruments else 'builtin',
+                    asset_revision=instruments['revision'] if instruments else None,test_case=test_case,
+                    stations=selected['stations'],sensor_seed=42 if backend=='mujoco' else None,
+                    scene_statistics=dict(models=len(world.findall('model')),
+                        collisions=len(world.findall('.//collision')),
+                        mesh_instances=len(world.findall('.//visual/geometry/mesh'))))
     (cache/'simulation.json').write_text(json.dumps(metadata, indent=2))
     profile = load_profile(ROOT/'config/robot_models.yaml', PROFILE)
     share = Path(get_package_share_directory(profile['description_package']))
@@ -416,6 +472,8 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     # Only /clock, map/database paths and simulation isolation differ in these
     # algorithm files. Persist the exact source values for a reviewable audit.
     comparison = {'task': task, 'map_source': map_source, 'static_map': hardware['static_map'],
+        'scene_assets':metadata['assets'],'asset_revision':metadata['asset_revision'],
+        'scene_statistics':metadata['scene_statistics'],'test_case':test_case,
         'sensors': dict(SENSOR_MODEL, raw_ray_limit_m=raw_range,
                         navigation_range_m=hardware['scan_max_range']),
         'sensor_translation_m': sensor_in_base(hardware)[1].tolist(),

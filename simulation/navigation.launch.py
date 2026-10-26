@@ -54,7 +54,13 @@ def setup(context):
     if task == 'walking': localization = 'ground_truth'
     map_source = LaunchConfiguration('map_source').perform(context)
     pedestrian_behavior = LaunchConfiguration('pedestrian_behavior').perform(context)
-    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior)
+    assets=LaunchConfiguration('assets').perform(context)
+    test_case=LaunchConfiguration('test').perform(context)
+    from scenarios import CASES
+    if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
+    if test_case!='none' and (task!='navigation' or map_source!='scene'):
+        raise ValueError('固定场景目标测试使用 task:=navigation、map_source:=scene')
+    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case)
     metadata = json.loads((cache/'simulation.json').read_text())
     (cache.parent/'active.json').write_text(json.dumps({**metadata, 'pid': os.getpid(),
         'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
@@ -70,6 +76,7 @@ def setup(context):
                                 output='screen', sigterm_timeout='8')
     transport = Node(package='ros_gz_bridge', executable='parameter_bridge', name='gazebo_transport',
         arguments=['/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
+                   '/simulation/contacts@ros_gz_interfaces/msg/Contacts[ignition.msgs.Contacts',
                    '/simulation/odometry@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
                    '/simulation/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked',
                    '/simulation/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
@@ -89,7 +96,7 @@ def setup(context):
         '-p','cloud_topic:=/livox/obstacle_points'], output='screen')
     pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/pedestrians.py'),
         '--scene',scene['name'],'--behavior',pedestrian_behavior,'--ros-args','-p','use_sim_time:=true'],
-        output='screen',sigterm_timeout='2')
+        output='screen',sigterm_timeout='5')
     rotation, translation = sensor_in_base(hardware)
     converter = Node(package='g1_navigation', executable='livox_cloud_converter',
         name='livox_cloud_converter', output='screen', parameters=[{
@@ -152,7 +159,8 @@ def setup(context):
         SetEnvironmentVariable('OMP_NUM_THREADS','1'),
         SetEnvironmentVariable('MKL_NUM_THREADS','1'),
         LogInfo(msg=f"{backend} {scene['label']} {scene['width']:g}×{scene['height']:g} m；"
-                    f"任务 {task}；定位 {localization}；地图 {map_source}；通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
+                    f"任务 {task}；定位 {localization}；地图 {map_source}；仪器模型 {metadata['assets']}；"
+                    f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
         server,*([transport] if transport is not None else []),adapter,
         *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
     if moving_people:
@@ -186,6 +194,10 @@ def setup(context):
             '--config',str(config),'--mode',backend,'--use-sim-time',
             '--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),'--nav-config',params],
             output='screen',sigterm_timeout='20'))
+    if test_case!='none':
+        trial=ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/scenarios.py'),test_case],output='screen',sigterm_timeout='5')
+        actions.extend([trial,RegisterEventHandler(OnProcessExit(target_action=trial,
+            on_exit=[EmitEvent(event=Shutdown(reason='固定目标仿真测试结束'))]))])
     if duration:
         actions.append(TimerAction(period=duration,
             actions=[EmitEvent(event=Shutdown(reason='本次仿真达到指定的墙钟时长'))]))
@@ -205,6 +217,8 @@ def generate_launch_description():
         DeclareLaunchArgument('evaluation',default_value='true',description='保存仿真导航评价'),
         DeclareLaunchArgument('pedestrians',default_value='true',description='启动自动移动的实验室行人'),
         DeclareLaunchArgument('pedestrian_behavior',default_value='yielding',description='yielding 行人近距离避免主动撞人；crossing 不让行压力测试'),
+        DeclareLaunchArgument('assets',default_value='auto',description='auto 使用已安装化学模型；builtin 内置简化；chemlab 必须加载已安装模型'),
+        DeclareLaunchArgument('test',default_value='none',description='none 手动选点；basic 基础到达；workstations 工位靠近；patrol 跨区域巡检'),
         DeclareLaunchArgument('localization',default_value='lio',
                              description='lio 使用实机 FAST-LIO + GICP；ground_truth 仅用于规划调试'),
         OpaqueFunction(function=setup)])

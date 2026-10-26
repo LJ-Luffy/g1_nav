@@ -124,6 +124,10 @@ class WalkingDisplay:
         return [self.positions[name] for name in self.names]
 
 
+class TrialFailure(RuntimeError):
+    """An explicitly observed physical trial failure, not a programming error."""
+
+
 def active_mapping():
     marker = Path.home()/'.cache/g1_nav/simulation/active.json'
     if not marker.is_file():
@@ -265,7 +269,7 @@ def mapping_command(command, arguments):
 
 def move_obstacle(arguments):
     parser = argparse.ArgumentParser(description='移动当前仿真中的行人或椅子；坐标单位 m')
-    parser.add_argument('name', choices=['chair', 'person_1', 'person_2', 'person_3'])
+    parser.add_argument('name', choices=['chair','cart', 'person_1', 'person_2', 'person_3'])
     parser.add_argument('x', type=float)
     parser.add_argument('y', type=float)
     args = parser.parse_args(arguments)
@@ -300,6 +304,7 @@ def run():
     import rclpy
     from rclpy.signals import SignalHandlerOptions
     from rclpy.node import Node
+    from rclpy.clock import Clock,ClockType
     from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
     from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist, TwistStamped, PoseArray, Pose
     from nav_msgs.msg import Odometry
@@ -353,6 +358,11 @@ def run():
             self.joint_pub = self.create_publisher(JointState, '/joint_states', 5)
             if self.backend == 'gazebo':
                 self.visual_pub = self.create_publisher(PoseArray, '/simulation/body_visual_poses', 1)
+                from ros_gz_interfaces.msg import Contacts
+                self.contact_failure=None
+                self.simulation_failure_pub=self.create_publisher(String,'/simulation/locomotion_status',latched)
+                self.create_subscription(Contacts,'/simulation/contacts',self.on_contacts,best)
+                self.create_timer(.05,self.check_contact_failure,clock=Clock(clock_type=ClockType.STEADY_TIME))
             else:
                 self.create_subscription(JointState, '/simulation/joint_states', self.on_joints, best)
             self.drive_pub = self.create_publisher(Twist, '/simulation/drive', 1)
@@ -392,6 +402,26 @@ def run():
             if set(msg.name) != set(self.joint_names) or len(msg.position) != len(msg.name): return
             if not all(math.isfinite(x) for x in msg.position): return
             self.joint_pub.publish(msg)
+
+        def on_contacts(self,msg):
+            if self.contact_failure is not None:return
+            links=[]
+            for contact in msg.contacts:
+                if contact.depths and max(contact.depths)<=1e-6:continue
+                other=[c.name for c in (contact.collision1,contact.collision2) if c.name and 'walking_body' not in c.name]
+                if other and all('floor' in name.split('::') for name in other):continue
+                links.append(dict(robot_link='base_footprint',obstacle=' / '.join(other) or 'unknown_contact'))
+            if not links:return
+            reason='pedestrian_contact' if any('person_' in x['obstacle'] for x in links) else 'obstacle_contact'
+            self.contact_failure=time.monotonic()
+            self.drive_pub.publish(Twist())
+            value=String(data=json.dumps(dict(ready=False,failed=True,reason=reason,contact_links=links)))
+            self.simulation_failure_pub.publish(value)
+            self.get_logger().error('Gazebo 碰撞检测：'+value.data)
+
+        def check_contact_failure(self):
+            if self.contact_failure is not None and time.monotonic()-self.contact_failure>.2:
+                raise TrialFailure('Gazebo 检测到机器人与外部物体接触，终止本轮测试')
 
         def on_imu(self, msg):
             values = [msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z,
@@ -437,6 +467,7 @@ def run():
             return msg
 
         def on_odom(self, msg):
+            if getattr(self,'contact_failure',None) is not None:return
             stamp = msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
             p,q = msg.pose.pose.position,msg.pose.pose.orientation
             if stamp <= 0 or not all(math.isfinite(v) for v in [p.x,p.y,p.z,q.x,q.y,q.z,q.w]):
@@ -505,7 +536,7 @@ def run():
                 now = time.monotonic()
                 age = self.get_clock().now().nanoseconds*1e-9-self.command_stamp
                 valid = (now-self.last_command_wall <= .25 and now-self.last_odom_wall <= .25
-                         and 0 <= age <= .25)
+                         and 0 <= age <= .25 and getattr(self,'contact_failure',None) is None)
                 self.drive_pub.publish(self.command if valid else Twist())
 
         def stop(self):
@@ -524,15 +555,19 @@ def run():
     signal.signal(signal.SIGTERM,request_stop)
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = Adapter()
+    failed=False
     try:
         while not stopping and rclpy.ok():
             rclpy.spin_once(node,timeout_sec=.05)
+    except TrialFailure:
+        failed=True
     except KeyboardInterrupt:
         pass
     finally:
         node.stop()
         node.destroy_node()
         if rclpy.ok(): rclpy.shutdown()
+    if failed:raise SystemExit(2)
 
 
 if __name__ == '__main__':

@@ -23,6 +23,8 @@ Gazebo、MuJoCo 会额外只读监听 `/simulation/odometry`：对齐到定位�
 
 例如某目标的定位估计误差为2 cm、真值误差为8 cm，且真值超出容差，会醒目标注“系统成功、真值超出容差”。仿真目标表有真值时优先显示真值误差，没有时注明“定位估计”；两者的完整对照可展开查看，不能把系统成功率当作真实作业精度。
 
+仿真使用 `test:=basic / workstations / patrol` 时，报告概况还会显示固定目标测试的名称与序列是否执行完。接触行人、桌椅或设备导致仿真终止时，概况会明确标注，即使当时没有活动目标也会记录。接触检查是物理引擎提供的试验结果，不代表能提前避免所有碰撞；两种后端检查的碰撞体范围见仿真说明。
+
 ```bash
 bash scripts/start.sh report
 bash scripts/start.sh report logs/evaluation/某次测试目录

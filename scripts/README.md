@@ -28,8 +28,14 @@
 | `bash scripts/start.sh simulation setup` | 安装MuJoCo独立依赖和关节策略 |
 | `bash scripts/start.sh simulation backend:=mujoco scene:=normal` | MuJoCo普通实验室导航 |
 | `bash scripts/start.sh simulation backend:=mujoco scene:=complex` | MuJoCo复杂实验室导航 |
+| `bash scripts/start.sh simulation assets` | 一次性安装3种化学仪器模型，两种后端共用 |
+| `bash scripts/start.sh simulation backend:=mujoco test:=basic` | 自动执行三个基础目标，结束后生成评价 |
+| `bash scripts/start.sh simulation backend:=gazebo scene:=complex test:=workstations` | 384㎡场景依次靠近操作台并返回起点 |
+| `bash scripts/start.sh simulation route patrol` | 在当前仿真中执行固定巡检序列 |
 
 默认只开RViz。末尾加 `gui:=true` 打开对应三维窗口；切换前先按Ctrl+C退出。仿真建图、保存、手动控制见 [仿真说明](../simulation/README.md)。
+
+MuJoCo三维窗口按F跟随机器人，按O俯瞰场景。自动测试期间不要同时手动发目标；每个目标的原始状态、真值误差和速度仍由原评价系统记录。
 
 ## 相机
 

@@ -21,6 +21,16 @@ bash scripts/start.sh simulation setup
 
 MuJoCo依赖位于 `~/.cache/g1_nav/locomotion/`，不安装到PC2。资产使用固定版本和SHA256校验，来源见 [policy_assets.json](policy_assets.json)。
 
+**化学实验室模型（两种后端共用）：**
+
+```bash
+bash scripts/start.sh simulation assets
+```
+
+选取 [ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets) 的 Esco 通风柜、METTLER TOLEDO 分析天平和 IKA 磁力搅拌器，使用固定数据版本与SHA256校验。只下载选中的GLB/URDF及许可，约3.2 MiB；trimesh转换工具安装在独立缓存环境，不修改ROS、PC2或步态策略环境。启动仿真不下载文件。
+
+模型与派生网格采用 **CC BY-NC 4.0**，仅适用于该许可允许的非商业用途；原作者、许可、修改说明保存在 `~/.cache/g1_nav/lab_assets/converted/`。本项目只接入外观和原始基础碰撞代理，不运行上游的化学反应、仪器按钮或液体模型。几何尺寸来自其公开模型，并非经过本机实物标定。清单见 [lab_assets.json](lab_assets.json)。
+
 ## 导航
 
 两种后端都支持 **12×10 m普通实验室（120㎡、1名行人）**和 **24×16 m复杂实验室（384㎡、三个实验区、3名行人）**。选择一条命令：
@@ -59,13 +69,44 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 | `pedestrian_behavior:=crossing` | 行人不主动让行的压力测试 |
 | `localization:=ground_truth` | 真值定位，仅调试规划与控制，不能验证定位算法 |
 | `map_source:=slam` | 使用本后端、本场景已保存的SLAM地图 |
+| `assets:=auto` | 默认：已安装则加载ChemLab仪器，否则使用内置简化仪器 |
+| `assets:=chemlab` | 必须加载已安装的ChemLab模型，缺失或校验失败时提示修复 |
+| `assets:=builtin` | 仅使用内置复合家具与简化仪器，便于轻量对照 |
+| `test:=basic` | 自动执行三个固定位置/朝向目标，结束后自动关闭并生成报告 |
+| `test:=workstations` | 依次靠近本场景的三个操作工位，再返回起点 |
+| `test:=patrol` | 跨区域巡检目标序列 |
 
 默认 `yielding` 行人按既定路线移动，距机器人约75 cm且迎面走近时让行。行人位置真值只用于人物移动，不提供给导航。可在另一终端挪动障碍：
 
 ```bash
 bash scripts/start.sh simulation obstacle person_1 5 3
 bash scripts/start.sh simulation obstacle chair 5 4
+bash scripts/start.sh simulation obstacle cart 7 3
 ```
+
+实验台由台面、柜体和下部空间组成；椅子有座面、椅背及四条腿；推车有两层板、立柱和轮子。内置标线仅用于显示，不作为障碍。地图从相同的静态碰撞几何生成，支持倾斜部件与高度范围裁剪；椅子、推车及行人不写入静态先验，只由实时雷达发现。改变场景结构或切换仪器模型集后，旧仿真SLAM地图需要重新建图；实机地图不受影响。
+
+## 固定目标复测
+
+```bash
+# 普通场景，自动测试基础到达；可加 gui:=true 看三维窗口
+bash scripts/start.sh simulation backend:=mujoco scene:=normal test:=basic
+
+# 384㎡场景，自动测试工位靠近
+bash scripts/start.sh simulation backend:=mujoco scene:=complex test:=workstations
+
+# Gazebo同样支持
+bash scripts/start.sh simulation backend:=gazebo scene:=normal test:=basic
+
+# 已打开一套导航后，在另一终端执行一次序列；不会另开仿真
+bash scripts/start.sh simulation route workstations
+```
+
+自动序列等待定位和Nav2激活后，通过与RViz相同的目标话题发送目标。全程只使用已有导航控制；已有目标在执行时拒绝抢占。手动运行 `route` 时按Ctrl+C会取消该序列自己的活动目标。不要同时在RViz另发目标。
+
+预设操作台目标位于台面前约0.75～0.8 m，并指定面向台面的朝向，用于测试靠近与停稳，不包含机械臂操作。`patrol` 检查绕台及穿过实验区门洞。目标序列和几何固定，便于前后对照；不是逐帧完全相同的回放。MuJoCo传感器噪声使用种子42，Gazebo噪声仍由引擎生成。
+
+每个测试目标墙钟上限180秒，仅作为自动试验的结束条件，不修改导航本身的等待策略。未完成会取消该测试目标，并在摘要中说明；原始Action状态保留。接触行人、椅子或设备会终止仿真并报告碰撞；Gazebo仅检查其刚体底座碰撞体，MuJoCo检查关节机器人碰撞体。序列完成不等于真实精度达标，仍应查看评价报告的真值误差。
 
 ## 真实关节步态（MuJoCo）
 
@@ -78,6 +119,8 @@ bash scripts/start.sh simulation obstacle chair 5 4
 ```
 
 双肩、肘、腕及腿部由策略控制。三维窗口在独立进程中渲染物理状态快照，避免渲染等待阻塞传感器和控制。
+
+三维窗口默认跟随机器人，可按 **F** 切换跟随、**O** 切换全景；滚轮调整距离。跟随视角中的墙体半透明，便于看清机器人；全景恢复完整墙体。这些改变只发生在独立渲染进程中。碰撞代理只在渲染器中隐藏，物理和雷达检测保留。MuJoCo现在显示同一SDF中的家具颜色、仪器网格和标线，独立显示不会改变导航坐标。退出时在本次运行缓存保存 `final_state.npz` 原生状态快照，便于核对实际最终姿态与接触，不回灌给导航。
 
 只测试步态，不启动雷达、定位与避障导航：
 
@@ -158,6 +201,8 @@ python3 -m unittest discover -s simulation -p 'test_*.py'
 | 文件 | 职责 |
 |---|---|
 | `lab_scene.py` / `lab.sdf` | 布局、物体、人物与基础世界 |
+| `lab_assets.py` / `lab_assets.json` | 固定版本化学仪器下载、校验和一次性转换 |
+| `scenarios.py` | 固定目标序列、启动等待和本轮测试摘要 |
 | `prepare.py` | 场景、先验地图、仿真运行配置 |
 | `navigation.launch.py` | 后端选择和进程启动 |
 | `bridge.py` | 传感器适配、关节反馈转发、手动控制与保存 |
@@ -165,3 +210,12 @@ python3 -m unittest discover -s simulation -p 'test_*.py'
 | `pedestrians.py` | 行人移动及让行 |
 | `locomotion.py` / `policy_assets.json` | 策略资产、独立环境、MuJoCo模型 |
 | `mujoco_bridge.py` | 力矩、动力学传感器和ROS接口 |
+
+## 参考与范围
+
+- [ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets)：直接复用3种仪器网格和URDF碰撞代理；保留原始米制、Z向上坐标，不任意缩放。
+- [Chemistry3D](https://github.com/huangyan28/Chemistry3D)：参考化学操作区、实验台和仪器组织方式；本项目继续使用Gazebo/MuJoCo导航链。
+- [Gazebo原生Contact示例](https://github.com/gazebosim/gz-sim/blob/ign-gazebo6/examples/worlds/contact_sensor.sdf)：使用现成接触系统和ROS桥接记录底座碰撞。
+- [trimesh](https://trimesh.org/)：加载GLB、应用节点变换、按颜色合并网格并导出，避免重写模型格式解析。
+
+实验台、推车和建筑布局为本项目的轻量场景设计；模型增加了形状与遮挡复杂度，仍不等同于真实实验室的反射、透明材质、地面摩擦或闭源实机步态。

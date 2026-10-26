@@ -510,6 +510,7 @@ class Metrics:
         if goal is None:
             return
         reason={'pedestrian_contact':'仿真检测到机器人与行人发生接触',
+                'obstacle_contact':'仿真检测到机器人与桌椅或设备发生接触',
                 'fallen_or_invalid_state':'仿真检测到跌倒或物理状态异常'}.get(
                     data.get('reason'),'仿真进程明确报告试验失败')
         links=data.get('contact_links') or []
@@ -1273,6 +1274,15 @@ def build_report(directory, context=None):
     page += '<p class="muted">先看目标是否完成，再看误差与行走是否连续。点击目标编号可查看详细记录。</p></header>'
     page += '<nav aria-label="报告导航"><a href="#overview">测试概况</a><a href="#goal-results">目标结果</a><a href="#trajectory">行走轨迹</a><a href="#motion-speed">速度趋势</a><a href="#diagnostics">详细诊断</a></nav>'
     page += '<section id="overview"><h2>测试概况</h2><p class="lead">'+(f'{len(eligible)} 个已完成目标：{len(success)} 个成功，{failed} 个未到达。' if eligible else '本轮尚无可计入成功率的已完成目标。')+'</p>'
+    if context.get('simulation_test'):
+        test=context['simulation_test']
+        page += '<p class="muted">固定目标测试：'+esc(test.get('label',''))+' · '+esc(
+            '目标序列执行完成' if test.get('action_sequence_completed') else '未执行完：'+str(test.get('error') or '测试中断'))+'。精度仍按下方误差与真值核验判断。</p>'
+    if context.get('simulation_failure'):
+        failure=context['simulation_failure']
+        reason={'pedestrian_contact':'与行人发生接触','obstacle_contact':'与桌椅或设备发生接触',
+                'fallen_or_invalid_state':'跌倒或物理状态异常'}.get(failure.get('reason'),'物理引擎报告试验失败')
+        page += '<p class="notice"><strong>仿真已终止：</strong>'+esc(reason)+'。即使当时没有活动目标，也不作为一次正常完成的测试。</p>'
     if other: page += '<p class="muted">另有 '+str(other)+' 个取消、换目标、中断或中途加入的记录，单独保留，不计入上述成功率。</p>'
     if not context.get('finished_at'): page += '<p class="notice">记录尚未结束，当前仅为已保存数据的快照。</p>'
     if context.get('recording_error') or context.get('dropped_samples') or context.get('trace_limit_reached'):
@@ -1503,6 +1513,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.recovery = None
             self.camera = None
             self.camera_summary = {}
+            self.simulation_failure=None
             self.controller_timing = None
             self.obstacle_status = {}
             self.quality = None
@@ -1534,7 +1545,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.create_subscription(String, '/g1_navigation/controller_timing', self.on_controller_timing, best)
             self.create_subscription(String, '/g1_navigation/obstacle_status', self.on_obstacle_status, best)
             self.create_subscription(String, '/localization_status', self.on_quality, best)
-            if mode == 'mujoco':
+            if mode in ('gazebo','mujoco'):
                 self.create_subscription(String, '/simulation/locomotion_status',self.on_simulation,
                     QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             self.create_subscription(Log, '/rosout', self.on_log, best)
@@ -1726,6 +1737,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
         def on_simulation(self, message):
             value=self.decode(message)
             if value and value.get('failed'):
+                self.simulation_failure=value
                 pose=self.pose()
                 self.metrics.simulation_failure(value,time.monotonic(),pose,self.ros_time(),
                     self.truth_snapshot().get('pose'))
@@ -1829,6 +1841,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                            recorded_samples=node.metrics.samples, source_metrics=node.source_stats,
                            recorder_max_sample_gap_s=node.metrics.max_sample_gap_s,
                            camera_receiver_summary=node.camera_summary,
+                           simulation_failure=node.simulation_failure,
                            goal_pose_requests=node.metrics.target_requests,
                            unmatched_goal_pose_requests=node.metrics.target_requests-sum(
                                goal.get('target_source') == 'goal_pose' for goal in node.metrics.goals.values()),
@@ -1847,6 +1860,13 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
         if context.get('unmatched_goal_pose_requests'):
             context['warnings'].append(f"有 {context['unmatched_goal_pose_requests']} 次目标话题请求未关联到已接受任务，"
                                        '可能未被导航接受或相关消息缺失。')
+        if mode in ('gazebo','mujoco'):
+            trial=Path(config_path).resolve().parent.parent/'scenario_results.json'
+            if trial.is_file() and trial.stat().st_size<=1024*1024:
+                try:
+                    value=json.loads(trial.read_text())
+                    if isinstance(value,dict) and value.get('backend')==mode:context['simulation_test']=value
+                except (OSError,ValueError):context['warnings'].append('固定目标测试摘要读取失败；目标CSV仍是原始记录。')
         print('正在生成导航评价报告……', flush=True)
         basic_report(directory, context, '记录已结束，图表正在生成；CSV 已保存。')
         path = build_report(directory, context)

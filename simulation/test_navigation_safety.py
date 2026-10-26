@@ -259,16 +259,18 @@ class EvaluationReportTests(unittest.TestCase):
         self.assertAlmostEqual(row['end_localization_error_m'],.02)
 
     def test_physics_contact_is_failure_even_if_action_has_no_terminal_status(self):
-        writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)
-        m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
-        m.simulation_failure(dict(failed=True,reason='pedestrian_contact',
-            contact_links=[dict(robot_link='left_elbow_link',obstacle='person_1')]),101.,None,1.)
-        m.close(102.,None,2.)
-        rows=[row for kind,row in writer.rows if kind=='goal']
-        self.assertEqual(len(rows),1)
-        self.assertEqual(rows[0]['result'],'failed')
-        self.assertEqual(rows[0]['failure_source'],'simulation_contact')
-        self.assertIn('left_elbow_link',rows[0]['failure_reason'])
+        for mode,reason,obstacle in [('mujoco','pedestrian_contact','person_1'),('gazebo','obstacle_contact','chair')]:
+            with self.subTest(mode=mode):
+                writer=self.Writer();m=Metrics(expand_config({}),mode,0.,writer,start_mono=100.)
+                m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
+                m.simulation_failure(dict(failed=True,reason=reason,
+                    contact_links=[dict(robot_link='left_elbow_link',obstacle=obstacle)]),101.,None,1.)
+                m.close(102.,None,2.)
+                rows=[row for kind,row in writer.rows if kind=='goal']
+                self.assertEqual(len(rows),1)
+                self.assertEqual(rows[0]['result'],'failed')
+                self.assertEqual(rows[0]['failure_source'],'simulation_contact')
+                self.assertIn('left_elbow_link',rows[0]['failure_reason'])
 
     def test_records_explicit_terminal_reason_without_turning_cancellation_into_failure(self):
         writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)

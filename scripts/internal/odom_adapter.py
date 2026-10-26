@@ -2,6 +2,7 @@
 """将FAST-LIO传感器里程计转换为机器人导航里程计，并发布平面与机身TF。"""
 import copy
 import math
+import signal
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -115,10 +116,18 @@ class OdomAdapter(Node):
 
 if __name__ == '__main__':
     config, ros_args = read_config_argument()
-    rclpy.init(args=ros_args)
+    from rclpy.signals import SignalHandlerOptions
+    stopping=False
+    def request_stop(*_):
+        global stopping
+        stopping=True
+    signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
+    # Finish any in-flight odometry callback before destroying DDS handles.
+    # Normal pose, velocity, TF, filtering and QoS calculations are unchanged.
+    rclpy.init(args=ros_args,signal_handler_options=SignalHandlerOptions.NO)
     node = OdomAdapter(config)
     try:
-        rclpy.spin(node)
+        while not stopping and rclpy.ok():rclpy.spin_once(node,timeout_sec=.05)
     except KeyboardInterrupt:
         pass
     finally:

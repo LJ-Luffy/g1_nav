@@ -9,6 +9,7 @@ import json
 import math
 import multiprocessing
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ import yaml
 from locomotion import JointPolicy, ROOT
 from prepare import SENSOR_MODEL
 from lab_scene import get_scene
+from bridge import TrialFailure
 sys.path.insert(0, str(ROOT/'scripts/internal'))
 from common import sensor_in_base, rotation_from_rpy
 from unitree_joint_state_bridge import load_profile
@@ -52,15 +54,42 @@ def render_scene(cache, state, state_lock, stopped):
     flags=mujoco.mjtState.mjSTATE_INTEGRATION
     with state_lock: initial=np.array(state[:])
     mujoco.mj_setState(model,data,initial,flags);mujoco.mj_forward(model,data)
+    scene=get_scene(json.loads((cache/'simulation.json').read_text())['scene'])
+    mode={'value':'follow'}
+    architecture=np.array([i for i in range(model.ngeom) if model.geom_group[i]==2 and
+        (mujoco.mj_id2name(model,mujoco.mjtObj.mjOBJ_GEOM,i) or '').startswith(
+            ('north_wall_','south_wall_','east_wall_','west_wall_','partition_'))],dtype=int)
+    wall_alpha=model.geom_rgba[architecture,3].copy()
+    def keypress(key):
+        if key in (ord('F'),ord('f')):mode['value']='follow'
+        elif key in (ord('O'),ord('o')):mode['value']='overview'
+    selected=None
     try:
-        with viewer.launch_passive(model,data) as window:
-            window.cam.lookat[:]=[*data.qpos[:2],.8];window.cam.distance=4.
+        with viewer.launch_passive(model,data,key_callback=keypress) as window:
+            # Hide proxies only in this viewer. Physics and mj_multiRay keep
+            # their original masks; an invisible ray blind spot is not added.
+            window.opt.geomgroup[0]=0;window.opt.geomgroup[1]=0;window.opt.geomgroup[2]=1
+            free=np.flatnonzero(model.jnt_type==mujoco.mjtJoint.mjJNT_FREE)
+            track_body=int(model.jnt_bodyid[free[0]])
             while not stopped.is_set() and window.is_running():
                 started=time.monotonic()
                 with state_lock: snapshot=np.array(state[:])
                 with window.lock():
                     mujoco.mj_setState(model,data,snapshot,flags)
                     mujoco.mj_forward(model,data)
+                    if selected!=mode['value']:
+                        selected=mode['value']
+                        if selected=='follow':
+                            window.cam.type=mujoco.mjtCamera.mjCAMERA_TRACKING;window.cam.trackbodyid=track_body
+                            window.cam.lookat[:]=data.subtree_com[track_body]
+                            window.cam.distance=6.;window.cam.elevation=-32.;window.cam.azimuth=-110.
+                            model.geom_rgba[architecture,3]=.18
+                        else:
+                            window.cam.type=mujoco.mjtCamera.mjCAMERA_FREE
+                            window.cam.lookat[:]=[scene['width']/2,scene['height']/2,.4]
+                            window.cam.distance=max(scene['width'],scene['height'])*1.25
+                            window.cam.elevation=-65.;window.cam.azimuth=-90.
+                            model.geom_rgba[architecture,3]=wall_alpha
                 window.sync()
                 stopped.wait(max(0.,1/30-(time.monotonic()-started)))
     except KeyboardInterrupt:
@@ -70,8 +99,9 @@ def render_scene(cache, state, state_lock, stopped):
 
 
 class Simulation(Node):
-    def __init__(self, cache):
+    def __init__(self, cache, shutdown_requested=None):
         super().__init__('g1_mujoco_simulation')
+        self.shutdown_requested=shutdown_requested if shutdown_requested is not None else [False]
         if os.getenv('ROS_DOMAIN_ID')!='84' or not self.get_parameter('use_sim_time').value:
             raise RuntimeError('MuJoCo只允许通信域84和仿真时钟，不连接实机')
         self.hardware=yaml.safe_load((cache/'config/hardware.yaml').read_text())
@@ -126,7 +156,7 @@ class Simulation(Node):
         for person in self.scene['people']:
             body=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,person['name'])
             if body<0: continue  # Quiet mapping omits people entirely.
-            item=dict(mocap=int(self.model.body_mocapid[body]),command=np.zeros(2),received=-math.inf)
+            item=dict(mocap=int(self.model.body_mocapid[body]),command=np.zeros(3),received=-math.inf)
             item['publisher']=self.create_publisher(Odometry,'/simulation/'+person['name']+'/odometry',1)
             self.create_subscription(Twist,'/simulation/'+person['name']+'/cmd_vel',
                 lambda msg,p=item:self.on_person(p,msg),1)
@@ -144,8 +174,8 @@ class Simulation(Node):
 
     @staticmethod
     def on_person(person,msg):
-        values=np.array([msg.linear.x,msg.linear.y])
-        if np.all(np.isfinite(values)) and np.linalg.norm(values)<1.5:
+        values=np.array([msg.linear.x,msg.linear.y,msg.angular.z])
+        if np.all(np.isfinite(values)) and np.linalg.norm(values[:2])<1.5 and abs(values[2])<=1.5:
             person['command']=values;person['received']=time.monotonic()
 
     def on_parameters(self,params):
@@ -153,7 +183,7 @@ class Simulation(Node):
             if parameter.name!='obstacle_pose': continue
             try:
                 info=json.loads(parameter.value)
-                if info['name'] not in ('chair','person_1','person_2','person_3'): raise ValueError('只允许移动测试障碍')
+                if info['name'] not in ('chair','cart','person_1','person_2','person_3'): raise ValueError('只允许移动测试障碍')
                 body=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,info['name'])
                 if body<0: raise ValueError('当前场景没有此障碍')
                 mid=int(self.model.body_mocapid[body])
@@ -233,15 +263,17 @@ class Simulation(Node):
                 contact_links=contact_links,
                 real_time_factor=d.time/max(.001,time.monotonic()-self.wall_start)))))
             self.last_status_sim=d.time
-        if d.time>=2. and any(name.startswith('person_') for name in obstacle_contacts):
+        if d.time>=2. and obstacle_contacts:
             # A mocap person has prescribed motion/infinite effective mass.
             # Record contact as a failed trial before it pushes the G1 away;
             # never pause/teleport the person and count that as avoidance.
-            self.fail_trial('pedestrian_contact',contact_links)
+            self.fail_trial('pedestrian_contact' if any(name.startswith('person_') for name in obstacle_contacts) else 'obstacle_contact',contact_links)
         for person in self.people.values():
             msg=Odometry();msg.header=odom.header;msg.child_frame_id='person'
             msg.pose.pose.position.x,msg.pose.pose.position.y,msg.pose.pose.position.z=map(float,d.mocap_pos[person['mocap']])
-            msg.pose.pose.orientation.w=1.;person['publisher'].publish(msg)
+            q=d.mocap_quat[person['mocap']]
+            msg.pose.pose.orientation.w,msg.pose.pose.orientation.x,msg.pose.pose.orientation.y,msg.pose.pose.orientation.z=map(float,q)
+            person['publisher'].publish(msg)
 
     def simulate(self,gui):
         renderer=None
@@ -256,7 +288,7 @@ class Simulation(Node):
             renderer.start()
         step=0;next_wall=time.monotonic();last_snapshot=-math.inf
         try:
-            while rclpy.ok() and (renderer is None or (renderer.is_alive() and not stopped.is_set())):
+            while not self.shutdown_requested[0] and rclpy.ok() and (renderer is None or (renderer.is_alive() and not stopped.is_set())):
                 if step%5==0:
                     for _ in range(5): rclpy.spin_once(self,timeout_sec=0.)
                 command=self.command if time.monotonic()-self.command_at<=.25 and self.data.time>=2. else np.zeros(3)
@@ -264,7 +296,10 @@ class Simulation(Node):
                 self.policy.torque(self.data)
                 for person in self.people.values():
                     if time.monotonic()-person['received']<=.3:
-                        self.data.mocap_pos[person['mocap'],:2]+=person['command']*.001
+                        mid=person['mocap'];q=self.data.mocap_quat[mid]
+                        yaw=2*math.atan2(q[3],q[0]);vx,vy,wz=person['command']
+                        self.data.mocap_pos[mid,:2]+=np.array([vx*math.cos(yaw)-vy*math.sin(yaw),vx*math.sin(yaw)+vy*math.cos(yaw)])*.001
+                        yaw+=wz*.001;self.data.mocap_quat[mid]=[math.cos(yaw/2),0,0,math.sin(yaw/2)]
                 mujoco.mj_step(self.model,self.data)
                 # 100 Hz /clock is enough for the 10/20/50 Hz consumers;
                 # acquisition stamps and the 200 Hz IMU remain unchanged.
@@ -294,6 +329,12 @@ class Simulation(Node):
             if renderer:
                 stopped.set();renderer.join(timeout=3)
                 if renderer.is_alive(): renderer.terminate();renderer.join(timeout=2)
+            # Native state snapshot for inspecting the actual final posture or
+            # contact. One write at exit, no recording work in the step loop.
+            flags=mujoco.mjtState.mjSTATE_INTEGRATION
+            state=np.empty(mujoco.mj_stateSize(self.model,flags))
+            mujoco.mj_getState(self.model,self.data,state,flags)
+            np.savez_compressed(Path(self.metadata['cache'])/'final_state.npz',state=state,spec=int(flags))
 
     def fail_trial(self,reason,contacts):
         # Freeze physics at the actual failure; allow reliable DDS diagnostics
@@ -302,16 +343,22 @@ class Simulation(Node):
         self.status_pub.publish(value)
         self.get_logger().error('仿真失败：'+value.data)
         until=time.monotonic()+.20
-        while rclpy.ok() and time.monotonic()<until:
+        while not self.shutdown_requested[0] and rclpy.ok() and time.monotonic()<until:
             rclpy.spin_once(self,timeout_sec=.02)
-        raise RuntimeError('MuJoCo试验失败：'+value.data)
+        raise TrialFailure('MuJoCo试验失败：'+value.data)
 
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--cache',type=Path,required=True);parser.add_argument('--gui',action='store_true')
-    args,ros_args=parser.parse_known_args();rclpy.init(args=ros_args)
-    node=Simulation(args.cache)
+    args,ros_args=parser.parse_known_args()
+    from rclpy.signals import SignalHandlerOptions
+    stopping=[False]
+    def request_stop(*_):stopping[0]=True
+    signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
+    rclpy.init(args=ros_args,signal_handler_options=SignalHandlerOptions.NO)
+    node=Simulation(args.cache,stopping)
     try: node.simulate(args.gui)
+    except TrialFailure:raise SystemExit(2)
     except KeyboardInterrupt: pass
     finally:
         node.destroy_node()
