@@ -1,9 +1,14 @@
 """Offline regression checks; never load the SDK or connect to a robot."""
 import sys
 import unittest
+from unittest import mock
+import importlib.util
 import csv
 import tempfile
 import math
+import threading
+import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 import yaml
 from pathlib import Path
@@ -11,12 +16,283 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts/internal'))
-from common import expand_config
-from motion_safety import MotionSafety, ramp_rearmed_command
+from common import expand_config, sensor_in_base, rotation_from_rpy
+from motion_safety import (MotionSafety, ramp_rearmed_command, validate_navigation_fsm,
+                           acquire_command_lock, SdkSendMetrics, read_navigation_fsm)
 from navigation_metrics import (Metrics, navigation_fault, goal_end_reason, navigation_setup,
                                 report_setup, add_failure_evidence,GroundTruthSamples,
-                                report_speed_trend,report_arrival_values,build_report,context_from_report)
-from stations import StationStore
+                                report_speed_trend,report_arrival_values,build_report,context_from_report,
+                                command_snapshot,control_diagnostics_summary)
+from stations import StationStore, navigation_display
+
+
+class NavigationFsmTests(unittest.TestCase):
+    def test_stationary_or_recovery_state_cannot_be_displayed_as_arrived(self):
+        self.assertIn('not arrived',navigation_display(2,'following')[0])
+        self.assertIn('WAITING',navigation_display(2,'waiting_route')[0])
+        self.assertIn('RECOVERING',navigation_display(2,'escaping')[0])
+        self.assertEqual(navigation_display(4,'inactive')[0],'ARRIVED')
+        self.assertEqual(navigation_display(6,'arrived')[0],'NOT REACHED')
+        self.assertEqual(navigation_display(5,'arrived')[0],'CANCELLED')
+    def test_startup_retries_discovery_timeout_without_changing_mode(self):
+        for fsm in (801, 802):
+            with self.subTest(fsm=fsm):
+                read=mock.Mock(side_effect=[(3104,None),(0,fsm)]);pause=mock.Mock()
+                self.assertEqual(read_navigation_fsm(read,pause),fsm)
+                self.assertEqual(read.call_count,2);pause.assert_called_once_with(.25)
+
+    def test_updated_walkrun_802_is_ready_on_first_successful_read(self):
+        read=mock.Mock(return_value=(0,802));pause=mock.Mock()
+        self.assertEqual(read_navigation_fsm(read,pause),802)
+        read.assert_called_once_with();pause.assert_not_called()
+
+    def test_startup_never_retries_an_unsupported_state_or_firmware_error(self):
+        for reply in ((0,0),(0,803),(7301,None)):
+            read=mock.Mock(return_value=reply);pause=mock.Mock()
+            with self.assertRaises(RuntimeError):read_navigation_fsm(read,pause)
+            read.assert_called_once();pause.assert_not_called()
+
+    def test_startup_connection_retry_is_bounded(self):
+        read=mock.Mock(return_value=(3102,None));pause=mock.Mock()
+        with self.assertRaisesRegex(RuntimeError,'3102'):read_navigation_fsm(read,pause)
+        self.assertEqual(read.call_count,3);self.assertEqual(pause.call_count,2)
+
+    def test_existing_walk_and_walkrun_states_pass_startup_check(self):
+        for fsm in (500, 501, 801, 802):
+            with self.subTest(fsm=fsm):
+                validate_navigation_fsm(0, fsm)
+
+    def test_other_states_and_failed_reads_cannot_enable_navigation(self):
+        for fsm in (0, 1, 2, 3, 4, 702, 706, 803, 999, None, '801', '802', 801.0, 802.0, True):
+            with self.subTest(fsm=fsm):
+                with self.assertRaisesRegex(RuntimeError, 'fsm='):
+                    validate_navigation_fsm(0, fsm)
+        for code in (1, -1, 7301):
+            for fsm in (500, 501, 801, 802):
+                with self.subTest(code=code, fsm=fsm):
+                    with self.assertRaises(RuntimeError):
+                        validate_navigation_fsm(code, fsm)
+
+
+class CommandOwnershipTests(unittest.TestCase):
+    def test_duplicate_sender_is_refused_and_exit_releases_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first=acquire_command_lock('test0',directory)
+            try:
+                with self.assertRaisesRegex(RuntimeError,'已有实机速度发送进程'):
+                    acquire_command_lock('test0',directory)
+                other=acquire_command_lock('test1',directory);other.close()
+            finally:first.close()
+            replacement=acquire_command_lock('test0',directory);replacement.close()
+
+    def test_navigation_guard_does_not_compete_with_its_own_sdk_sender(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launch=acquire_command_lock('test0',directory,role='navigation')
+            sender=acquire_command_lock('test0',directory)
+            try:
+                with self.assertRaisesRegex(RuntimeError,'导航正在运行'):
+                    acquire_command_lock('test0',directory,role='navigation')
+            finally:sender.close();launch.close()
+
+
+class SdkDiagnosticsTests(unittest.TestCase):
+    def test_real_call_spacing_and_failures_not_configured_frequency(self):
+        stats=SdkSendMetrics()
+        for i in range(5):stats.record(i*.08,i*.08+.08,0 if i<4 else 3104,'motion')
+        data=stats.snapshot(.4)
+        self.assertAlmostEqual(data['send_hz'],12.5)
+        self.assertAlmostEqual(data['call_max_ms'],80.)
+        self.assertEqual(data['error_count'],1)
+        self.assertEqual(stats.snapshot(2.)['send_hz'],0.)
+
+    def test_statistics_window_is_bounded_and_missing_is_unknown(self):
+        stats=SdkSendMetrics()
+        self.assertIsNone(stats.snapshot(0.)['send_hz'])
+        for i in range(400):stats.record(i*.05,i*.05+.002,0,'motion')
+        self.assertEqual(len(stats.starts),200)
+        self.assertEqual(stats.snapshot(20.)['send_count'],400)
+
+    def test_report_keeps_sdk_data_hardware_only_and_zeros_are_not_faults(self):
+        dry=command_snapshot(dict(control_diagnostics=dict(nav2_zero_count=0)),0.,{})
+        self.assertIsNone(dry['sdk_send_hz'])
+        data=dict(control_diagnostics=dict(fsm_id=801,fsm_age_s=.2,fsm_read_code=0,
+                  send_hz=19.5,send_count=30,call_max_ms=7.,send_max_gap_ms=55.,error_count=0,
+                  nav2_zero_count=5),output_reason='nav2_zero')
+        row=command_snapshot(data,0.,{})
+        summary=control_diagnostics_summary([dry,row])
+        self.assertEqual(summary['fsm_ids'],[801])
+        self.assertEqual(summary['nav2_zeros'],5)
+        self.assertFalse(navigation_fault(row,'controller'))
+        self.assertIsNone(control_diagnostics_summary([dict(t_s=0)])['sdk_hz'])
+        expired=command_snapshot(data,2.,{})
+        self.assertNotIn('fsm_id',expired)
+
+
+class BridgePipelineTests(unittest.TestCase):
+    """运行实际桥接方法，SDK始终由本地假客户端替代；需要ROS Python环境。"""
+    def bridge(self):
+        try:
+            from g1_cmd_bridge import CommandBridge
+        except ImportError as error:
+            self.skipTest('source ROS环境后运行桥接方法检查：'+str(error))
+        node=object.__new__(CommandBridge)
+        node.output_stop=threading.Event();node.output_lock=threading.Lock()
+        node.diagnostics_lock=threading.Lock();node.send_metrics=SdkSendMetrics()
+        node.safe_output=((.3,0.,0.),time.monotonic()-1.)
+        node.output_reason='motion';node.sdk_code=None
+        node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=int(time.monotonic()*1e9)))
+        return node
+
+    def perception_bridge(self):
+        node=self.bridge();node.config=expand_config({})
+        node.received={'cloud':-math.inf};node.stamps={'cloud':None};node.last_valid_stamps={}
+        node.invalid_inputs={};node.input_metrics={};node.marking_received=-math.inf
+        node.safety=SimpleNamespace(add_cloud=mock.Mock())
+        node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=100_000_000_000))
+        return node
+
+    def obstacle_scan(self,sec=100,frame='livox_frame'):
+        from sensor_msgs.msg import PointCloud2,PointField
+        msg=PointCloud2();msg.header.frame_id=frame;msg.header.stamp.sec=sec
+        msg.height=1;msg.width=0;msg.point_step=12;msg.row_step=0
+        msg.fields=[PointField(name=n,offset=i*4,datatype=7,count=1) for i,n in enumerate(('x','y','z'))]
+        return msg
+
+    def test_valid_obstacle_evidence_refreshes_required_cloud_without_clearing_reader(self):
+        node=self.perception_bridge();node.on_marking(self.obstacle_scan())
+        self.assertTrue(math.isfinite(node.received['cloud']))
+        self.assertEqual(node.stamps['cloud'],100.)
+        node.safety.add_cloud.assert_called_once()
+        # Empty marking is a valid observation; an absent clearing message
+        # cannot manufacture a sensor outage on this collision-evidence path.
+        self.assertEqual(node.input_metrics['cloud']['count'],1)
+
+    def test_stale_wrong_frame_or_malformed_obstacles_cannot_refresh_safety(self):
+        malformed=self.obstacle_scan();malformed.width=1;malformed.row_step=12
+        for msg in (self.obstacle_scan(99),self.obstacle_scan(frame='wrong'),malformed):
+            node=self.perception_bridge();node.on_marking(msg)
+            self.assertEqual(node.received['cloud'],-math.inf)
+            self.assertEqual(node.safe_output[0],(0.,0.,0.))
+            node.safety.add_cloud.assert_not_called()
+
+    def test_required_obstacle_timeout_has_not_been_relaxed(self):
+        from g1_cmd_bridge import blocking_reasons
+        node=self.perception_bridge();node.on_marking(self.obstacle_scan())
+        now=node.received['cloud'];node.received.update(cmd=now,odom=now,localization=now)
+        self.assertNotIn('cloud',blocking_reasons((.1,0.,0.),now+.39,node.received,node.config))
+        self.assertIn('cloud',blocking_reasons((.1,0.,0.),now+.41,node.received,node.config))
+
+    def test_replayed_obstacle_stamp_is_rejected_without_new_heartbeat(self):
+        node=self.perception_bridge();scan=self.obstacle_scan();node.on_marking(scan)
+        received=node.received['cloud'];node.on_marking(scan)
+        self.assertEqual(node.received['cloud'],received)
+        self.assertEqual(node.marking_received,-math.inf)
+        self.assertEqual(node.safe_output[0],(0.,0.,0.))
+
+    def test_expired_approval_still_sends_zero_without_ros_executor(self):
+        node=self.bridge();calls=[]
+        def send(*velocity,duration):
+            calls.append((velocity,duration));node.output_stop.set();return 0
+        node.client=SimpleNamespace(SetVelocity=send)
+        node.send_loop()
+        self.assertEqual(calls,[((0.,0.,0.),.2)])
+        self.assertEqual(node.send_metrics.last_reason,'approval_timeout')
+        self.assertEqual(node.send_metrics.approval_timeout_stops,1)
+
+    def test_slow_sdk_call_is_measured_and_cannot_keep_old_speed_alive(self):
+        node=self.bridge();node.safe_output=((.3,0.,0.),time.monotonic());calls=[]
+        def send(*velocity,duration):
+            calls.append(velocity)
+            if len(calls)==1:time.sleep(.17)
+            else:node.output_stop.set()
+            return 0
+        node.client=SimpleNamespace(SetVelocity=send)
+        node.send_loop()
+        self.assertEqual(calls,[(.3,0.,0.),(0.,0.,0.)])
+        self.assertGreaterEqual(node.send_metrics.max_gap_ms,150.)
+
+    def test_stop_releases_ownership_even_if_final_rpc_fails(self):
+        node=self.bridge();node.output_thread=node.mode_thread=None
+        def send(*args,**kwargs):raise RuntimeError('fake SDK unavailable')
+        node.client=SimpleNamespace(SetVelocity=send)
+        with tempfile.TemporaryDirectory() as directory:
+            node.command_lock=acquire_command_lock('test0',directory)
+            with self.assertRaises(RuntimeError):node.stop()
+            self.assertIsNone(node.command_lock)
+            replacement=acquire_command_lock('test0',directory);replacement.close()
+
+    def test_explicit_nav2_stop_and_invalid_command_remain_immediate(self):
+        node=self.bridge();node.controller_zero=False;node.nav2_zero_count=0;node.input_metrics={}
+        msg=SimpleNamespace(linear=SimpleNamespace(x=0.,y=0.),angular=SimpleNamespace(z=0.))
+        node.on_controller_command(msg)
+        self.assertEqual(node.safe_output[0],(0.,0.,0.))
+        self.assertEqual(node.nav2_zero_count,1)
+        node.on_controller_command(msg);self.assertEqual(node.nav2_zero_count,1)
+        msg.linear.x=float('nan');node.on_controller_command(msg)
+        self.assertTrue(node.controller_invalid)
+        self.assertEqual(node.output_reason,'invalid_controller')
+
+    def test_mode_observer_only_reads_without_changing_velocity_or_mode(self):
+        for fsm in (801, 802):
+            with self.subTest(fsm=fsm):
+                node=self.bridge();before=node.safe_output
+                def read():node.output_stop.set();return 0,fsm
+                node.mode_client=SimpleNamespace(GetFsmId=read)
+                node.observe_mode()
+                self.assertEqual(node.fsm_id,fsm)
+                self.assertEqual(node.safe_output,before)
+
+    def test_raw_escape_service_is_read_only_and_rejects_stale_requests(self):
+        from nav_msgs.srv import GetPlan
+        node=self.bridge();node.measured_velocity=(0.,0.,0.)
+        node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=1_100_000_000))
+        node.safety=MotionSafety(expand_config({}))
+        node.safety.history.append((1.,np.zeros(3),np.eye(3),np.array([0,0,0,1.])))
+        node.safety.cloud_stamp=1.;node.safety.points=np.array([[.15,0.,.8]])
+        request=GetPlan.Request();request.start.header.frame_id=request.goal.header.frame_id='odom'
+        request.start.header.stamp.sec=1;request.start.pose.orientation.w=1.
+        request.goal.pose.position.x=-.2
+        before=node.safe_output
+        self.assertEqual(len(node.check_escape(request,GetPlan.Response()).plan.poses),2)
+        self.assertEqual(node.safe_output,before)
+        request.start.header.stamp.sec=0
+        self.assertEqual(len(node.check_escape(request,GetPlan.Response()).plan.poses),0)
+
+    def test_escape_intent_requires_an_active_fresh_well_formed_recovery(self):
+        import json
+        node=self.bridge();node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000))
+        intent=dict(frame='odom',stamp=10.,start=[0.,0.,0.],target=[-.2,0.])
+        node.on_recovery(SimpleNamespace(data=json.dumps(dict(state='escaping',escape=intent))))
+        self.assertEqual(node.escape_intent,intent)
+        for data in (dict(state='waiting_route',escape=intent),dict(state='escaping',escape={}),
+                     dict(state='escaping',escape={**intent,'stamp':0.}),
+                     dict(state='escaping',escape={**intent,'start':['bad',0.,0.]})):
+            node.on_recovery(SimpleNamespace(data=json.dumps(data)));self.assertIsNone(node.escape_intent)
+
+    def test_duplicate_navigation_fails_before_creating_any_nodes(self):
+        self.bridge()  # 确认ROS Python环境可用；不创建ROS节点或SDK客户端。
+        path=Path(__file__).resolve().parents[1]/'launch/navigation.launch.py'
+        spec=importlib.util.spec_from_file_location('navigation_lock_regression',path)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        self.assertEqual(module.bridge_exited(SimpleNamespace(returncode=1),SimpleNamespace(is_shutdown=True)),[])
+        self.assertEqual(len(module.bridge_exited(SimpleNamespace(returncode=1),SimpleNamespace(is_shutdown=False))),2)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);folder=root/'maps/room_01';folder.mkdir(parents=True)
+            for name in ('map.pcd','map.pgm','map.yaml'):(folder/name).touch()
+            config=expand_config(dict(network_interface='test0'))
+            for role in ('navigation','command'):
+                owner=acquire_command_lock('test0',directory,role=role)
+                try:
+                    with self.subTest(role=role), mock.patch.multiple(module,ROOT=root), \
+                         mock.patch.object(module,'ready_config',return_value=config), \
+                         mock.patch.object(module,'launch_boolean',side_effect=lambda c,n:n!='enable_motion'), \
+                         mock.patch.object(module,'LaunchConfiguration',return_value=SimpleNamespace(perform=lambda c:'test')), \
+                         mock.patch.object(module,'acquire_command_lock',side_effect=lambda iface,role='command':acquire_command_lock(iface,directory,role)), \
+                         mock.patch.object(module,'Node') as node, mock.patch.object(module,'ExecuteProcess') as process:
+                        with self.assertRaisesRegex(RuntimeError,'已有'):module.setup(None)
+                        node.assert_not_called();process.assert_not_called()
+                finally:owner.close()
+                probe=acquire_command_lock('test0',directory,role='navigation');probe.close()
 
 
 class StationTests(unittest.TestCase):
@@ -105,6 +381,38 @@ class PrecisionSamplingTests(unittest.TestCase):
             self.assertGreater(config['gicp']['scan_voxel_size'],0)
 
 
+class SensorExtrinsicsTests(unittest.TestCase):
+    def test_internal_imu_offset_is_inverted_for_lidar_to_imu_conversion(self):
+        config=expand_config({})
+        rotation=np.asarray(config['lidar_in_imu_rotation']).reshape(3,3)
+        # Livox specifies the IMU origin expressed in the LiDAR frame.
+        imu_in_lidar=-rotation.T@np.asarray(config['lidar_in_imu_translation'])
+        np.testing.assert_allclose(imu_in_lidar,[.011,.02329,-.04412],atol=1e-9)
+
+    def test_sensor_geometry_agrees_with_selected_official_urdf_at_zero_waist(self):
+        root=Path(__file__).resolve().parents[1]
+        profile=yaml.safe_load((root/'config/robot_models.yaml').read_text())['profiles']['g1_29dof_rev_1_0']
+        tree=ET.parse(root/'ros2_ws/src/g1_description'/profile['urdf_relative_path']).getroot()
+        frames={'pelvis':np.eye(4)};pending=list(tree.findall('joint'))
+        while pending:
+            changed=False
+            for joint in pending[:]:
+                parent=joint.find('parent').get('link')
+                if parent not in frames:continue
+                origin=joint.find('origin');matrix=np.eye(4)
+                if origin is not None:
+                    matrix[:3,3]=[float(v) for v in origin.get('xyz','0 0 0').split()]
+                    matrix[:3,:3]=rotation_from_rpy(np.rad2deg([float(v) for v in origin.get('rpy','0 0 0').split()]))
+                frames[joint.find('child').get('link')]=frames[parent]@matrix
+                pending.remove(joint);changed=True
+            self.assertTrue(changed)
+        base_root=np.eye(4);base_root[:3,3]=profile['base_to_root_xyz']
+        base_root[:3,:3]=rotation_from_rpy(profile['base_to_root_rpy_deg'])
+        expected=base_root@frames['mid360_link'];rotation,position=sensor_in_base(expand_config({}))
+        np.testing.assert_allclose(rotation,expected[:3,:3],atol=1e-8)
+        np.testing.assert_allclose(position,expected[:3,3],atol=1e-6)
+
+
 class TruthAssociationTests(unittest.TestCase):
     def test_use_same_timestamp_instead_of_latest_truth(self):
         s=GroundTruthSamples();s.add(1.,(2.,3.,math.radians(179)),(.2,0.,.1))
@@ -175,6 +483,131 @@ class GeometryTests(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertEqual(output,(.5,0,0))
 
+    def test_existing_margin_overlap_can_only_exit_with_a_checked_escape(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        intent=dict(start=[0.,0.,0.],target=[-.2,0.])
+        self.assertEqual(safety.limit((.05,0.,0.),(0.,0.,0.),1.1,1.)[1],'collision_stopping_distance')
+        self.assertTrue(safety.escape_preflight(intent['start'],intent['target'],1.1,(0.,0.,0.)))
+        output,reason,_=safety.limit((-.05,0.,0.),(0.,0.,0.),1.1,2.,escape=intent)
+        self.assertIsNone(reason);self.assertEqual(output,(-.05,0.,0.))
+        self.assertTrue(safety.observation['margin_exit'])
+        import json
+        json.dumps(safety.observation,allow_nan=False)
+
+    def test_margin_overlap_does_not_block_a_slow_motion_away_from_obstacle(self):
+        safety=self.safety();safety.points=np.array([[-.15,0.,.8]])
+        out,reason,_=safety.limit((.4,0.,0.),(0.,0.,0.),1.1,1.)
+        self.assertIsNone(reason);self.assertGreater(out[0],0);self.assertLessEqual(out[0],.1)
+        self.assertTrue(safety.observation['receding_margin_exit'])
+        self.assertEqual(safety.limit((-.05,0.,0.),(0.,0.,0.),1.1,2.)[1],'collision_stopping_distance')
+
+    def test_receding_exception_keeps_body_budget_and_new_obstacle_padding(self):
+        for points in ([[-.11,0.,.8]],[[-.15,0.,.8],[.16,0.,.8]]):
+            safety=self.safety();safety.points=np.array(points)
+            self.assertEqual(safety.limit((.05,0.,0.),(0.,0.,0.),1.1,1.)[1],
+                             'collision_stopping_distance')
+
+    def test_margin_exit_cannot_turn_toward_obstacle_or_cruise_parallel_to_a_wall(self):
+        safety=self.safety();safety.points=np.array([[0.,.275,.8]])
+        for command in ((0.,.05,0.),(.05,0.,0.)):
+            self.assertEqual(safety.limit(command,(0.,0.,0.),1.1,1.)[1],
+                             'collision_stopping_distance')
+
+    def test_escape_does_not_allow_moving_toward_or_along_a_blocked_margin(self):
+        for point,command in (([.15,0.,.8],(.05,0.,0.)),([0.,.27,.8],(0.,.05,0.))):
+            safety=self.safety();safety.points=np.array([point])
+            intent=dict(start=[0.,0.,0.],target=[-.2,0.])
+            self.assertEqual(safety.limit(command,(0.,0.,0.),1.1,1.,escape=intent)[1],'collision_stopping_distance')
+
+    def test_escape_requires_the_body_and_uncertainty_budget_to_be_clear(self):
+        for x in (.09,.11):
+            safety=self.safety();safety.points=np.array([[x,0.,.8]])
+            self.assertIsNone(safety.escape_geometry([0.,0.,0.],[-.2,0.],1.1))
+
+    def test_escape_rejects_a_new_obstacle_or_an_endpoint_without_full_padding(self):
+        for points in ([[.15,0.,.8],[-.25,0.,.8]],[[.15,0.,.8],[-.35,0.,.8]]):
+            safety=self.safety();safety.points=np.array(points)
+            self.assertIsNone(safety.escape_geometry([0.,0.,0.],[-.2,0.],1.1))
+
+    def test_escape_has_bounded_extent_and_keeps_original_sensor_deadline(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        self.assertIsNone(safety.escape_geometry([0.,0.,0.],[-.8,0.],1.1))
+        self.assertTrue(safety.escape_preflight([0.,0.,0.],[-.5,0.],1.1,(0.,0.,0.)))
+        self.assertIsNone(safety.escape_geometry([0.,0.,0.],[-.2,0.],1.41))
+        self.assertFalse(safety.escape_preflight([.1,0.,0.],[-.2,0.],1.1,(0.,0.,0.)))
+
+    def test_escape_checks_measured_stopping_motion_and_command_limits(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        intent=dict(start=[0.,0.,0.],target=[-.2,0.])
+        self.assertFalse(safety.escape_preflight(intent['start'],intent['target'],1.1,(.3,0.,0.)))
+        for command in ((-.11,0.,0.),(-.05,0.,.2)):
+            self.assertEqual(safety.limit(command,(0.,0.,0.),1.1,1.,escape=intent)[1],'collision_stopping_distance')
+
+    def test_escape_preflight_never_changes_the_guard_or_sends_output(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        before=(safety.blocked_until,safety.observation.copy())
+        self.assertTrue(safety.escape_preflight([0.,0.,0.],[-.2,0.],1.1,(0.,0.,0.)))
+        self.assertEqual((safety.blocked_until,safety.observation),before)
+
+    def test_raw_preflight_proves_clearance_for_a_raster_padding_area_increase(self):
+        safety=self.safety();safety.points=np.array([[.175,.324,.8]])
+        self.assertTrue(safety.escape_preflight([0.,0.,0.],[-.3,.03],1.1,(0.,0.,0.)))
+
+    def test_longer_exit_is_checked_in_full_and_cannot_cross_a_new_obstacle(self):
+        safety=self.safety()
+        safety.points=np.array([[x,y,.8] for x in np.linspace(-.3,.3,13) for y in (-.29,.29)])
+        self.assertTrue(safety.escape_preflight([0.,0.,0.],[.5,0.],1.1,(0.,0.,0.)))
+        safety.points=np.vstack([safety.points,[.4,0.,.8]])
+        self.assertFalse(safety.escape_preflight([0.,0.,0.],[.5,0.],1.1,(0.,0.,0.)))
+
+    def test_recovery_cannot_trade_current_clearance_for_a_closer_obstacle(self):
+        safety=self.safety();safety.points=np.array([[0.,.45,.8],[.45,0.,.8]])
+        # Moving forward remains collision-free at 6 cm, but reduces clearance
+        # from 22.5 cm to 15 cm: it is not an escape from a blocked position.
+        self.assertFalse(safety.escape_preflight([0.,0.,0.],[.2,0.],1.1,(0.,0.,0.)))
+        self.assertTrue(safety.escape_preflight([0.,0.,0.],[-.2,0.],1.1,(0.,0.,0.)))
+
+    def test_map_only_blockage_does_not_authorize_blind_recovery_in_empty_raw_space(self):
+        safety=self.safety();safety.points=np.array([[2.,0.,.8]])
+        self.assertFalse(safety.escape_preflight([0.,0.,0.],[-.2,0.],1.1,(0.,0.,0.)))
+
+    def test_lateral_escape_needs_full_margin_for_an_opposite_startup_step(self):
+        safety=self.safety();safety.points=np.array([[0.,.275,.8]])
+        intent=dict(start=[0.,0.,0.],target=[0.,-.2])
+        measured=(0.,.001,.003)
+        self.assertFalse(safety.escape_preflight(intent['start'],intent['target'],1.1,measured))
+        out,reason,_=safety.limit((0.,-.04,0.),measured,1.1,1.,escape=intent)
+        self.assertEqual(out,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
+        self.assertEqual(safety.observation['blocking_stage'],'escape_lateral_gait_margin')
+        # With the existing full 6 cm margin, a lateral exit remains available.
+        safety.points=np.array([[0.,.32,.8]])
+        self.assertTrue(safety.escape_preflight(intent['start'],intent['target'],1.1,measured))
+        out,reason,_=safety.limit((0.,-.04,0.),measured,1.1,2.,escape=intent)
+        self.assertIsNone(reason);self.assertEqual(out,(0.,-.04,0.))
+
+    def test_escape_rotation_cannot_cut_closer_than_the_measured_braking_envelope(self):
+        safety=self.safety();safety.points=np.array([[.155,.20,.8]])
+        intent=dict(start=[0.,0.,0.],target=[-.2,0.])
+        out,reason,_=safety.limit((-.01,0.,-.12),(0.,0.,0.),1.1,1.,escape=intent)
+        self.assertEqual(out,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
+
+    def test_safe_acceleration_lag_toward_escape_endpoint_does_not_cancel_action(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        intent=dict(start=[0.,0.,0.],target=[-.2,0.])
+        # Small bearing corrections can continue; a significant lateral
+        # request near an existing overlap needs the full gait margin.
+        out,reason,_=safety.limit((-.04,.004,0.),(0.,0.,0.),1.1,1.,escape=intent)
+        self.assertIsNone(reason);self.assertEqual(out,(-.04,.004,0.))
+        out,reason,_=safety.limit((-.04,.02,0.),(0.,0.,0.),1.1,2.,escape=intent)
+        self.assertEqual(out,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
+        out,reason,_=safety.limit((.04,0.,0.),(0.,0.,0.),1.1,2.,escape=intent)
+        self.assertEqual(out,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
+
+    def test_malformed_escape_intent_fails_closed_without_exception(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,.8]])
+        self.assertEqual(safety.limit((-.04,0.,0.),(0.,0.,0.),1.1,1.,escape={})[1],
+                         'collision_stopping_distance')
+
     def test_actual_obstacle_in_braking_sweep_stops(self):
         safety=self.safety();safety.points=np.array([[.35,0.,1.]])
         output,reason,_=safety.limit((.5,0,0),(.5,0,0),1.1,1.)
@@ -196,9 +629,9 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(output,(.025,-.02,0.))
         self.assertTrue(safety.observation['exact_recheck'])
 
-    def test_original_six_cm_margin_remains_a_stop(self):
+    def test_original_six_cm_margin_still_blocks_approaching_an_existing_overlap(self):
         safety=self.safety();safety.points=np.array([[.082,.275,.86]])
-        output,reason,_=safety.limit((.025,-.02,0.),(0.,0.,0.),1.1,1.)
+        output,reason,_=safety.limit((0.,.02,0.),(0.,0.,0.),1.1,1.)
         self.assertEqual(output,(0.,0.,0.))
         self.assertEqual(reason,'collision_stopping_distance')
 
@@ -234,9 +667,27 @@ class ResumeTests(unittest.TestCase):
     def test_emergency_zero_is_not_delayed(self):
         self.assertEqual(ramp_rearmed_command((0.,0.,0.),(.5,.2,.5),.05,expand_config({})),(0.,0.,0.))
 
-    def test_reversal_passes_through_zero(self):
-        result=ramp_rearmed_command((-.2,0.,0.),(.1,0.,0.),.05,expand_config({}))
-        self.assertEqual(result,(0.,0.,0.))
+    def test_reversal_decelerates_instead_of_suddenly_clearing_an_axis(self):
+        previous=(.1,0.,0.);config=expand_config({});values=[]
+        for _ in range(8):
+            output=ramp_rearmed_command((-.2,0.,0.),previous,.05,config)
+            self.assertLessEqual(abs(output[0]-previous[0]),.025+1e-9)
+            values.append(output[0]);previous=output
+        self.assertAlmostEqual(values[0],.075)
+        self.assertLess(values[-1],0.)
+
+    def test_stopping_translation_while_turning_is_gradual(self):
+        result=ramp_rearmed_command((0.,0.,.2),(.2,.1,.2),.05,expand_config({}))
+        np.testing.assert_allclose(result,(.175,.08,.2))
+
+    def test_collision_protection_can_override_normal_ramp_immediately(self):
+        safety=MotionSafety(expand_config({}));safety.cloud_stamp=1.
+        safety.history.append((1.,np.zeros(3),np.eye(3),np.array([0,0,0,1])))
+        safety.points=np.array([[.35,0.,1.]])
+        ramp=ramp_rearmed_command((.2,0.,0.),(.5,0.,0.),.05,expand_config({}))
+        output,reason,_=safety.limit(ramp,(.5,0.,0.),1.1,1.)
+        self.assertEqual(output,(0.,0.,0.))
+        self.assertEqual(reason,'collision_stopping_distance')
 
 
 class WaitingMetricsTests(unittest.TestCase):
@@ -419,6 +870,31 @@ class EvaluationReportTests(unittest.TestCase):
         self.assertEqual(setup['global_planner'],'navfn')
         self.assertIsNone(setup['frequencies']['local_update_frequency'])
         self.assertIsNone(setup['frequencies']['replan_single'])
+
+
+class SimulationConfigParityTests(unittest.TestCase):
+    def test_hidden_simulation_tuning_is_rejected(self):
+        from prepare import compare_algorithm_config
+        a = dict(controller_frequency=10., footprint=[[-.175, -.3], [.175, .3]],
+                 sensor_timeout=.4)
+        for changed in (dict(a, controller_frequency=20.), dict(a, sensor_timeout=.8),
+                        dict(a, footprint=[[-.175, -.2], [.175, .2]])):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                compare_algorithm_config(a, changed)
+
+    def test_only_clock_and_same_resource_type_paths_may_differ(self):
+        from prepare import compare_algorithm_config
+        changes=[]
+        a=dict(use_sim_time=False, map_file='/robot/maps/room/map.pcd', resolution=.05)
+        b=dict(use_sim_time=True, map_file='/sim/maps/lab/map.pcd', resolution=.050000000745)
+        self.assertEqual(compare_algorithm_config(a,b,overrides=changes),2)
+        self.assertEqual(len(changes),2)
+        with self.assertRaises(ValueError):
+            compare_algorithm_config(a,dict(b,resolution=.1))
+        with self.assertRaises(ValueError):
+            compare_algorithm_config(a,dict(b,extra_override=True))
+        with self.assertRaises(ValueError):
+            compare_algorithm_config(a,dict(b,use_sim_time=False))
 
 
 if __name__=='__main__': unittest.main()

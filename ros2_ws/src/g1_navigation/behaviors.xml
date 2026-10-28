@@ -1,0 +1,5 @@
+<library path="g1_navigation_bt">
+  <class name="g1_navigation/G1Escape" type="g1_navigation::G1Escape" base_class_type="nav2_core::Behavior">
+    <description>Bounded, footprint-checked omnidirectional escape using Nav2 action lifecycle.</description>
+  </class>
+</library>

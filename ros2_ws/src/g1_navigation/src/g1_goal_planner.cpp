@@ -59,7 +59,12 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     const auto began=std::chrono::steady_clock::now();
     for(unsigned attempt=0;attempt<5;++attempt) {
       auto plan=primary_->createPlan(start,goal);
-      if(plan.poses.empty())return plan;
+      if(plan.poses.empty()) {
+        RCLCPP_WARN_THROTTLE(logger_,*clock_,2000,
+            "Native route search failed on attempt %u (%s)",attempt,
+            attempt?"temporary rectangular detour exclusions":"unchanged live map");
+        return plan;
+      }
       // Grid search returns cell centres, not necessarily the Action goal.
       // Correct only a short, free connection; never bridge an occupied cell
       // or turn a tolerance fallback on the far side of a wall into success.
@@ -75,6 +80,9 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       else plan.poses.back()=goal;
       // Keep the exact requested orientation even for the same-cell branch.
       plan.poses.back().header.frame_id=plan.header.frame_id;
+      // The target is fixed in map. It is not a historical odom target at
+      // the time the user clicked RViz; use the current TF correction.
+      plan.poses.back().header.stamp=builtin_interfaces::msg::Time();
       std::vector<recovery::Point> points;points.reserve(plan.poses.size());
       for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
       const auto blocked=recovery::blockedTransit(grid,body_,points);
@@ -92,7 +100,9 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
           for(int x=std::max(0,int(gx)-reach);x<=std::min(int(grid.width)-1,int(gx)+reach);++x) {
             const double wx=grid.x+(x+.5)*grid.resolution,wy=grid.y+(y+.5)*grid.resolution;
             if(std::hypot(wx-p.first,wy-p.second)>.20||
-               std::hypot(wx-start.pose.position.x,wy-start.pose.position.y)<.40||
+               // Protect the start cell and immediate neighbours, not a 40 cm
+               // disk which prevented rejecting an unusable departure route.
+               std::hypot(wx-start.pose.position.x,wy-start.pose.position.y)<1.5*grid.resolution||
                std::hypot(wx-goal.pose.position.x,wy-goal.pose.position.y)<.40)continue;
             const unsigned index=unsigned(y)*grid.width+unsigned(x);
             if(map->getCost(x,y)>=253)continue;

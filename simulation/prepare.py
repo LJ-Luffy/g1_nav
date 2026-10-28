@@ -29,6 +29,73 @@ SENSOR_MODEL = dict(horizontal_samples=256, vertical_samples=16, packet_rate=50,
                     gyro_sigma_rps=.001, accel_sigma_mps2=.01)
 
 
+def compare_algorithm_config(reference, simulated, path=(), overrides=None):
+    """Reject hidden simulation tuning; only clock and resource paths may differ."""
+    overrides = [] if overrides is None else overrides
+    allowed_paths = {'map_file', 'yaml_filename', 'database_path',
+                     'default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'}
+    if isinstance(reference, dict) and isinstance(simulated, dict):
+        keys = set(reference) | set(simulated)
+        count = 0
+        for key in sorted(keys):
+            a, b = reference.get(key), simulated.get(key)
+            if key == 'use_sim_time':
+                if b is not True:
+                    raise ValueError('仿真时钟未启用：'+'.'.join((*path, key)))
+                overrides.append(dict(parameter='.'.join((*path, key)), hardware=a, simulation=b))
+            elif key not in reference or key not in simulated:
+                raise ValueError('仿真与实机参数结构不同：'+'.'.join((*path, key)))
+            else:
+                count += compare_algorithm_config(a, b, (*path, key), overrides)
+        return count
+    if path and path[-1] in allowed_paths:
+        if Path(reference).name != Path(simulated).name:
+            raise ValueError('仿真资源类型与实机不同：'+'.'.join(path))
+        if path[-1].endswith('_bt_xml') and Path(reference).read_bytes() != Path(simulated).read_bytes():
+            raise ValueError('仿真与实机行为树内容不同：'+'.'.join(path))
+        if reference != simulated:
+            overrides.append(dict(parameter='.'.join(path), hardware=reference, simulation=simulated))
+        return 1
+    if isinstance(reference, list) and isinstance(simulated, list):
+        if len(reference) != len(simulated):
+            raise ValueError('仿真与实机参数长度不同：'+'.'.join(path))
+        return sum(compare_algorithm_config(a, b, (*path, str(i)), overrides)
+                   for i, (a, b) in enumerate(zip(reference, simulated)))
+    numeric = all(isinstance(x, (float, int)) and not isinstance(x, bool)
+                  for x in (reference, simulated))
+    if not (math.isclose(reference, simulated, rel_tol=1e-7, abs_tol=1e-6) if numeric
+            else type(reference) is type(simulated) and reference == simulated):
+        raise ValueError('仿真与实机算法参数不同：'+'.'.join(path)+f' ({reference!r} / {simulated!r})')
+    return 1
+
+
+def audit_configuration(cache, template, simulated_hardware):
+    """Generate a hardware reference from the same snapshot and inspect actual files."""
+    reference = cache/'hardware_reference'
+    (reference/'config').mkdir(parents=True)
+    shutil.copy2(ROOT/'config/hardware.yaml', reference/'config/hardware.yaml')
+    (reference/'config/bt').symlink_to(ROOT/'config/bt', target_is_directory=True)
+    original = yaml.safe_load((reference/'config/hardware.yaml').read_text())
+    source_map = ROOT/'maps'/original['map_name']/'map.yaml'
+    if source_map.is_file():
+        dest = reference/'maps'/original['map_name']
+        dest.mkdir(parents=True)
+        shutil.copy2(source_map, dest/'map.yaml')
+    generate(reference, template, ROOT/'ros2_ws/src')
+    validate_config(original)
+    comparable = {k: v for k, v in simulated_hardware.items()
+                  if k not in ('ros_domain_id', 'map_name', 'simulation')}
+    original = {k: v for k, v in original.items() if k not in ('ros_domain_id', 'map_name')}
+    count = compare_algorithm_config(original, comparable, ('hardware',))
+    overrides = []
+    files = ['nav2.yaml', 'fastlio.yaml', 'gicp_localization.yaml', 'rtabmap_mapping.yaml']
+    for name in files:
+        a = yaml.safe_load((reference/'config/generated'/name).read_text())
+        b = yaml.safe_load((cache/'config/generated'/name).read_text())
+        count += compare_algorithm_config(a, b, (name,), overrides)
+    return dict(status='passed', checked_values=count, files=files, expected_overrides=overrides)
+
+
 def child(parent, tag, text=None, **attrs):
     result = ET.SubElement(parent, tag, attrs)
     if text is not None:
@@ -379,11 +446,18 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
             commit=UNITREE_COMMIT, sha256=json.loads((ROOT/'simulation/policy_assets.json').read_text())['policy.onnx']['sha256'],
             gait_phase='proportional below command norm 0.1; zero command remains standing')
         ranges = policy['commands']['base_velocity']['ranges']
-        # Respect the policy's supported command range in the planner as well
-        # as the actuator; hardware configuration remains untouched. The
-        # chosen mjlab policy covers the project's 0.5 rad/s yaw limit.
-        hardware['max_yaw_speed'] = min(hardware['max_yaw_speed'], ranges['ang_vel_z'][1], -ranges['ang_vel_z'][0])
-    hardware['dds'] = dict(navigation='cyclonedds', camera='cyclonedds')
+        # Do not silently lower simulation limits: unsupported settings must be
+        # explicit instead of producing a different planner than the real G1.
+        from common import expand_config
+        limits = expand_config(hardware)
+        requested = {'lin_vel_x': (-min(limits['max_forward_speed'], .25), limits['max_forward_speed']),
+                     'lin_vel_y': (-limits['max_lateral_speed'], limits['max_lateral_speed']),
+                     'ang_vel_z': (-limits['max_yaw_speed'], limits['max_yaw_speed'])}
+        for name, (low, high) in requested.items():
+            if low < ranges[name][0] or high > ranges[name][1]:
+                raise ValueError(f'实机速度配置超出 MuJoCo 策略支持范围：{name}；不会静默改变仿真导航参数')
+    if hardware.get('dds', {}).get('navigation') != 'cyclonedds':
+        raise ValueError('当前隔离仿真使用 CycloneDDS；请先统一 hardware.yaml 的导航 DDS，避免仿真与实机不一致')
     validate_config(hardware)
     (cache/'config').mkdir()
     (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware, allow_unicode=True))
@@ -460,8 +534,8 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                         '--prepare', str(cache)], check=True, timeout=45)
     params = cache/'config/generated/nav2.yaml'
     nav = yaml.safe_load(params.read_text())
-    for role in ('local_costmap', 'global_costmap'):
-        nav[role][role]['ros__parameters']['obstacle_layer']['plugin'] = 'g1_navigation::ReliableSimulationObstacleLayer'
+    # Keep the hardware evidence/expiry policy. The shared layer selects
+    # reliable bounded readers when use_sim_time is enabled below.
     def simulation_time(value):
         if isinstance(value, dict):
             for key in value:
@@ -481,7 +555,8 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         path.write_text(yaml.safe_dump(data, sort_keys=False))
     # Only /clock, map/database paths and simulation isolation differ in these
     # algorithm files. Persist the exact source values for a reviewable audit.
-    comparison = {'task': task, 'map_source': map_source, 'static_map': hardware['static_map'],
+    comparison = {'algorithm_audit': audit_configuration(cache, template, hardware),
+        'task': task, 'map_source': map_source, 'static_map': hardware['static_map'],
         'scene_assets':metadata['assets'],'asset_revision':metadata['asset_revision'],
         'scene_statistics':metadata['scene_statistics'],'test_case':test_case,
         'sensors': dict(SENSOR_MODEL, raw_ray_limit_m=raw_range,
@@ -495,6 +570,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
             ('保留物理身体回波及自身过滤' if backend == 'mujoco' else
              'GPU雷达排除自身显示网格；不验证实机自身遮挡，外部障碍仍保留'),
             '场景先验地图' if map_source == 'scene' else '仿真传感器经实机建图算法导出',
+            '仿真定位先等待已知起点确认；实机保留默认自动初始化及人工初值入口',
             ('MuJoCo 29关节动力学与公开RL策略，不是宇树内置SDK步态；碰撞体采用策略原配胶囊近似' if backend == 'mujoco' else '底座为刚体，关节仅运动显示，不含平衡控制'),
             ('物理1000 Hz、策略50 Hz、真实关节反馈50 Hz、RViz目标30 FPS' if backend == 'mujoco' else '物理200 Hz、模型关节25 Hz、RViz目标30 FPS'),
             '仿真使用回环UDP和可靠的过滤点云QoS；实机保留原通信配置',

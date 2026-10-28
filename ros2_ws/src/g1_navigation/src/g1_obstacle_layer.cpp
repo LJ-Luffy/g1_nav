@@ -12,8 +12,40 @@
 #include <pluginlib/class_list_macros.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <std_msgs/msg/string.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 namespace g1_navigation {
+
+// tf2_sensor_msgs transforms XYZ but leaves extra fields untouched. These
+// explicitly named origins are in odom, regardless of the cloud's target
+// frame. Transform them once per scan, not once per return.
+bool measuredRayOrigins(const nav2_costmap_2d::Observation& observation,
+    const std::string& frame,tf2_ros::Buffer* buffer,std::vector<geometry_msgs::msg::Point>& origins) {
+  const auto& cloud=*observation.cloud_;origins.clear();unsigned present=0;
+  for(const auto* name:{"ray_odom_x","ray_odom_y","ray_odom_z"}) {
+    const auto field=std::find_if(cloud.fields.begin(),cloud.fields.end(),[&](const auto& f){return f.name==name;});
+    if(field==cloud.fields.end())continue;
+    if(field->datatype!=sensor_msgs::msg::PointField::FLOAT32||field->count!=1||field->offset+4>cloud.point_step)return false;
+    ++present;
+  }
+  if(!present)return true; // Existing instantaneous/synthetic observation.
+  if(present!=3)return false;
+  tf2::Transform transform=tf2::Transform::getIdentity();
+  try {
+    if(frame!="odom") {
+      if(!buffer)return false;
+      tf2::fromMsg(buffer->lookupTransform(frame,"odom",rclcpp::Time(cloud.header.stamp)).transform,transform);
+    }
+    sensor_msgs::PointCloud2ConstIterator<float> x(cloud,"ray_odom_x"),y(cloud,"ray_odom_y"),z(cloud,"ray_odom_z");
+    origins.reserve(size_t(cloud.width)*cloud.height);
+    for(;x!=x.end();++x,++y,++z) {
+      if(!std::isfinite(*x+*y+*z))return false;
+      const auto p=transform*tf2::Vector3(*x,*y,*z);geometry_msgs::msg::Point value;
+      value.x=p.x();value.y=p.y();value.z=p.z();origins.push_back(value);
+    }
+    return true;
+  }catch(const std::exception&) {return false;}
+}
 
 // Preserve Humble's standard obstacle algorithm. Only its hardcoded
 // SensorDataQoS changes for the simulator's reliable dense-cloud publishers.
@@ -27,7 +59,7 @@ class ReliableSimulationObstacleLayer final : public nav2_costmap_2d::ObstacleLa
     for (const auto& subscriber : observation_subscribers_) {
       const auto cloud=std::dynamic_pointer_cast<message_filters::Subscriber<
           sensor_msgs::msg::PointCloud2,rclcpp_lifecycle::LifecycleNode>>(subscriber);
-      if (cloud) cloud->subscribe(node,cloud->getTopic(),rclcpp::QoS(1).reliable().get_rmw_qos_profile());
+      if (cloud) cloud->subscribe(node,cloud->getTopic(),rclcpp::QoS(3).reliable().get_rmw_qos_profile());
     }
     RCLCPP_INFO(logger_, "Standard obstacle algorithm with reliable simulation cloud readers");
   }
@@ -40,9 +72,9 @@ class ReliableSimulationObstacleLayer final : public nav2_costmap_2d::ObstacleLa
 // Near and far cells have separately bounded evidence holds. Fresh hits and
 // foreground occlusion refresh the corresponding observation history.
 // Expiry of unsupported evidence is not a measurement of free space.
-// Optional implementation: generated runtime configs do not load this layer.
-// Simulation selects ReliableSimulationObstacleLayer; hardware uses the
-// upstream ObstacleLayer. Their behavior is separate from this height memory.
+// Hardware and simulation share this evidence policy. A single labelled scan
+// provides both occupied endpoints and measured free rays; no cross-topic
+// synchronization or independent clearing heartbeat is required.
 class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
  public:
   void onInitialize() override {
@@ -56,6 +88,13 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     declareParameter("near_obstacle_hold_distance", rclcpp::ParameterValue(0.9));
     auto node = node_.lock();
     if (!node) throw std::runtime_error("obstacle layer node expired");
+    if (node->get_parameter("use_sim_time").as_bool()) {
+      for (const auto& subscriber : observation_subscribers_) {
+        const auto cloud=std::dynamic_pointer_cast<message_filters::Subscriber<
+            sensor_msgs::msg::PointCloud2,rclcpp_lifecycle::LifecycleNode>>(subscriber);
+        if (cloud) cloud->subscribe(node,cloud->getTopic(),rclcpp::QoS(3).reliable().get_rmw_qos_profile());
+      }
+    }
     node->get_parameter(name_ + ".clearing_confirmations", confirmations_);
     node->get_parameter(name_ + ".max_observation_age", max_age_);
     node->get_parameter(name_ + ".clearing_window", clearing_window_);
@@ -163,6 +202,8 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     const auto& cloud = *observation.cloud_;
     const int64_t stamp = rclcpp::Time(cloud.header.stamp).nanoseconds();
     if (!cloud.width || !cloud.height || !fresh(stamp) || stamp <= last_clear_stamp_) return;
+    std::vector<geometry_msgs::msg::Point> origins;
+    if(!measuredRayOrigins(observation,global_frame_,tf_,origins))return;
     // The classification and all rays belong to this same measurement. Reading
     // two independently queued marking/clearing topics can mix different scans
     // and erase a visible foreground object using a newer background ray.
@@ -170,9 +211,10 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     checked_in_scan_.resize(columns_.size(), 0);
     for (const size_t index : active_columns_) checked_in_scan_[index] = 0;
     sensor_msgs::PointCloud2ConstIterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
-    for (; x != x.end(); ++x, ++y, ++z) {
+    size_t point_index=0;
+    for (; x != x.end(); ++x, ++y, ++z,++point_index) {
       if (std::isfinite(*x) && std::isfinite(*y) && std::isfinite(*z)) {
-        observeRay(observation, *x, *y, *z, stamp);
+        observeRay(observation, origins.empty()?observation.origin_:origins[point_index], *x, *y, *z, stamp);
       }
     }
     // A ray may never revisit an old height (no background return, sparse
@@ -181,7 +223,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     // Age only on fresh, validated sensor observations;
     // an input outage must not empty the map. Foreground occlusion extends the
     // memory instead of treating a hidden object as observed free space.
-    expireUnobserved(observation, stamp);
+    expireUnobserved(observation, stamp,origins);
     for (const size_t index : active_columns_) {
       auto& column = columns_[index];
       const bool occupied = !column.empty();
@@ -321,7 +363,8 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     return enter <= leave;
   }
 
-  void expireUnobserved(const nav2_costmap_2d::Observation& observation, int64_t stamp) {
+  void expireUnobserved(const nav2_costmap_2d::Observation& observation, int64_t stamp,
+                       const std::vector<geometry_msgs::msg::Point>& origins) {
     // Most cells are empty or freshly seen. Build an angular index only when
     // old evidence actually needs a decision, keeping the normal update cheap.
     bool old = false;
@@ -336,12 +379,13 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     if (!old) return;
     constexpr double angle_step = 0.008726646259971648;  // Half a degree.
     constexpr int azimuth_bins = 720, elevation_bins = 361;
-    struct Return { double x, y, z, range; };
+    struct Return { double x, y, z, range; geometry_msgs::msg::Point origin; };
     std::vector<int> return_index(azimuth_bins * elevation_bins, -1);
     std::vector<Return> returns;
     returns.reserve(observation.cloud_->width * observation.cloud_->height);
     double closest_return = std::numeric_limits<double>::infinity();
     const auto& origin = observation.origin_;
+    double origin_motion=0.;
     const auto bin = [&](double dx, double dy, double dz) {
       int azimuth = static_cast<int>(std::floor((std::atan2(dy, dx) + M_PI) / angle_step));
       azimuth = (azimuth % azimuth_bins + azimuth_bins) % azimuth_bins;
@@ -351,10 +395,13 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     };
     sensor_msgs::PointCloud2ConstIterator<float> x(*observation.cloud_, "x"),
         y(*observation.cloud_, "y"), z(*observation.cloud_, "z");
-    for (; x != x.end(); ++x, ++y, ++z) {
+    size_t point_index=0;
+    for (; x != x.end(); ++x, ++y, ++z,++point_index) {
       if (!std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*z)) continue;
       const double dx = *x - origin.x, dy = *y - origin.y, dz = *z - origin.z;
       const double range = std::sqrt(dx * dx + dy * dy + dz * dz);
+      const auto& ray_origin=origins.empty()?origin:origins[point_index];
+      origin_motion=std::max(origin_motion,std::hypot(std::hypot(ray_origin.x-origin.x,ray_origin.y-origin.y),ray_origin.z-origin.z));
       if (range < height_resolution_ || range > observation.raytrace_max_range_) continue;
       closest_return = std::min(closest_return, range);
       const auto cell = bin(dx, dy, dz);
@@ -362,8 +409,8 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
       auto& slot = return_index[key];
       if (slot < 0) {
         slot = static_cast<int>(returns.size());
-        returns.push_back({*x, *y, *z, range});
-      } else if (range < returns[slot].range) returns[slot] = {*x, *y, *z, range};
+        returns.push_back({*x, *y, *z, range,ray_origin});
+      } else if (range < returns[slot].range) returns[slot] = {*x, *y, *z, range,ray_origin};
     }
     const double half = getResolution() / 2;
     const double radius = std::sqrt(2 * half * half + height_resolution_ * height_resolution_ / 4);
@@ -387,7 +434,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
         const double range = std::sqrt(dx * dx + dy * dy + dz * dz);
         const auto direction = bin(dx, dy, dz);
         const int spread = std::min(90, 1 + static_cast<int>(std::ceil(
-            std::atan2(radius, std::max(range, radius)) / angle_step)));
+            std::atan2(radius+origin_motion, std::max(range, radius)) / angle_step)));
         bool occluded = false;
         // No measured foreground can cast a shadow on a nearer voxel. This
         // also bounds work for old points very close to the sensor origin.
@@ -401,11 +448,12 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
             if (slot < 0 || returns[slot].range + height_resolution_ >= range - radius) continue;
             const auto& p = returns[slot];
             double enter = 0, leave = std::numeric_limits<double>::infinity();
+            constexpr double epsilon = 1e-5;  // FLOAT32 ray/TF rounding at voxel faces.
             // Extend the measured ray only to test its shadow; it never counts
             // as a clearing ray or invents a measurement behind the endpoint.
-            if (clipAxis(origin.x, p.x - origin.x, cx - half, cx + half, enter, leave) &&
-                clipAxis(origin.y, p.y - origin.y, cy - half, cy + half, enter, leave) &&
-                clipAxis(origin.z, p.z - origin.z, bottom, bottom + height_resolution_, enter, leave) &&
+            if (clipAxis(p.origin.x, p.x - p.origin.x, cx - half - epsilon, cx + half + epsilon, enter, leave) &&
+                clipAxis(p.origin.y, p.y - p.origin.y, cy - half - epsilon, cy + half + epsilon, enter, leave) &&
+                clipAxis(p.origin.z, p.z - p.origin.z, bottom - epsilon, bottom + height_resolution_ + epsilon, enter, leave) &&
                 enter > 1.0 + height_resolution_ / p.range) occluded = true;
           }
         }
@@ -426,8 +474,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
   }
 
   void observeRay(const nav2_costmap_2d::Observation& observation,
-                  double x, double y, double z, int64_t stamp) {
-    const auto& o = observation.origin_;
+                  const geometry_msgs::msg::Point& o,double x, double y, double z, int64_t stamp) {
     const double dx = x - o.x, dy = y - o.y, dz = z - o.z;
     const double length = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (length < height_resolution_) return;

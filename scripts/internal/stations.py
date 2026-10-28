@@ -27,6 +27,19 @@ SESSION='/g1_navigation/session'
 REQUEST='/g1_navigation/goal_request'
 
 
+def navigation_display(status, recovery_state=''):
+    """An actual Action success is distinct from a stationary robot."""
+    if status==4:return 'ARRIVED', (0.1, .9, .3)
+    if status==5:return 'CANCELLED', (.65, .65, .65)
+    if status==6:return 'NOT REACHED', (1., .2, .2)
+    if status in (1,2,3):
+        if status==3:return 'CANCELLING', (1., .65, .1)
+        if recovery_state=='escaping':return 'RECOVERING (not arrived)', (1., .65, .1)
+        if recovery_state.startswith('waiting'):return 'WAITING (not arrived)', (1., .65, .1)
+        return 'NAVIGATING (not arrived)', (1., .65, .1)
+    return '', (0.,0.,0.)
+
+
 def checked_pose(pose):
     if not isinstance(pose,(list,tuple)) or len(pose)!=3:
         raise ValueError('标定点需要有限的 x、y、朝向')
@@ -158,12 +171,15 @@ def run_ros(args,config,store):
             self.session=None;self.session_at=-math.inf;self.selected=None
             self.quality=None;self.quality_at=-math.inf;self.velocity=None;self.odom_at=-math.inf
             self.statuses={};self.buffer=Buffer()
+            self.navigation_key=(-1,-1,'');self.navigation_status=None;self.recovery_state=''
             self.create_subscription(String,SESSION,self.on_session,latched)
             self.create_subscription(String,'/localization_status',self.on_quality,qos_profile_sensor_data)
             self.create_subscription(Odometry,'/odom',self.on_odom,qos_profile_sensor_data)
             self.create_subscription(TFMessage,'/tf',lambda m:self.on_tf(m,False),qos_profile_sensor_data)
             self.create_subscription(TFMessage,'/tf_static',lambda m:self.on_tf(m,True),latched)
             self.create_subscription(PoseStamped,'/g1_navigation/station_pose',self.on_selected,1)
+            if args.command=='serve':
+                self.create_subscription(String,'/g1_navigation/recovery_status',self.on_recovery,latched)
             for action in ('navigate_to_pose','navigate_through_poses'):
                 self.create_subscription(GoalStatusArray,f'/{action}/_action/status',self.on_status,history)
 
@@ -186,9 +202,18 @@ def run_ros(args,config,store):
 
         def on_status(self,msg):
             for value in msg.status_list:
-                self.statuses[bytes(value.goal_info.goal_id.uuid).hex()]=value.status
+                goal_id=bytes(value.goal_info.goal_id.uuid).hex()
+                self.statuses[goal_id]=value.status
+                stamp=value.goal_info.stamp
+                key=(stamp.sec,stamp.nanosec,goal_id)
+                if key>=self.navigation_key:
+                    self.navigation_key=key;self.navigation_status=value.status
             if len(self.statuses)>1000:
                 self.statuses={k:v for k,v in self.statuses.items() if v in (1,2,3)}
+
+        def on_recovery(self,msg):
+            try:self.recovery_state=json.loads(msg.data).get('state','')
+            except (ValueError,AttributeError):self.recovery_state=''
 
         def on_selected(self,msg):
             q=msg.pose.orientation
@@ -262,6 +287,14 @@ def run_ros(args,config,store):
                         m.scale.x=.45;m.scale.y=.07;m.scale.z=.20 if is_text else .07
                         m.color.r=1.;m.color.g=.65;m.color.b=.08;m.color.a=1.;m.text=name
                         markers.markers.append(m)
+                label,color=navigation_display(node.navigation_status,node.recovery_state)
+                pose=node.pose()
+                if label and pose is not None:
+                    m=Marker();m.header.frame_id='map';m.header.stamp=node.get_clock().now().to_msg()
+                    m.ns='navigation_status';m.id=0;m.type=Marker.TEXT_VIEW_FACING;m.action=Marker.ADD
+                    m.pose=message(pose,node).pose;m.pose.position.z=1.6;m.scale.z=.18
+                    m.color.r,m.color.g,m.color.b=color;m.color.a=1.;m.text=label
+                    markers.markers.append(m)
                 marker_pub.publish(markers)
             node.create_timer(1.,tick)
             node.get_logger().info('标定点显示已启动：'+str(store.path))

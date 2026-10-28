@@ -35,21 +35,39 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
     if (!have_reference_ || !sameGoalReference(reference_,reference)) window_.reset();
     reference_=reference;have_reference_=true;reset_pending_=false;
   }
+  void setGoalError(double distance,double angle) override {
+    observation_expected_=true;distance_=distance;angle_=angle;
+    observation_ready_=std::isfinite(distance+angle)&&distance>=0;
+  }
   bool isGoalReached(const geometry_msgs::msg::Pose& query, const geometry_msgs::msg::Pose& goal,
       const geometry_msgs::msg::Twist& velocity) override {
     if (reset_pending_) { window_.reset(); reset_pending_=false; }
     // Use the freshly transformed goal for the actual error, NEVER as task
     // identity. Map corrections must still invalidate an out-of-range pose.
-    const double angle = tf2::getYaw(query.orientation) - tf2::getYaw(goal.orientation);
-    const bool valid = std::hypot(query.position.x - goal.position.x,
-        query.position.y - goal.position.y) <= xy_ &&
+    // Humble transforms the path endpoint at its stored timestamp, whereas
+    // the controller uses the current map->odom correction. A zero command
+    // and a different arrival test can otherwise disagree indefinitely.
+    // Consume one fresh error observation from that same controller cycle.
+    const double angle = observation_expected_?angle_:tf2::getYaw(query.orientation)-tf2::getYaw(goal.orientation);
+    const double distance=observation_expected_?distance_:
+        std::hypot(query.position.x-goal.position.x,query.position.y-goal.position.y);
+    const bool valid = (!observation_expected_||observation_ready_) && distance <= xy_ &&
         std::abs(std::atan2(std::sin(angle), std::cos(angle))) <= yaw_ &&
         std::hypot(velocity.linear.x, velocity.linear.y) <= linear_ &&
         std::abs(velocity.angular.z) <= angular_;
-    const bool reached=window_.update(valid, clock_->now().seconds(), duration_);
+    observation_ready_=false;
+    const double now=clock_->now().seconds();
+    const bool reached=window_.update(valid, now, duration_);
+    if(!reached && std::isfinite(distance+angle) && distance<=2*xy_) {
+      RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
+          "到达确认中：位置 %.1f/%.1f cm，朝向 %.1f/%.1f deg，平移 %.3f/%.3f m/s，转向 %.3f/%.3f rad/s；连续合格 %.2f/%.2f s",
+          100*distance,100*xy_,180/M_PI*std::abs(std::remainder(angle,2*M_PI)),180/M_PI*yaw_,
+          std::hypot(velocity.linear.x,velocity.linear.y),linear_,std::abs(velocity.angular.z),angular_,
+          valid&&std::isfinite(window_.began)?now-window_.began:0.,duration_);
+    }
     if(reached && !reported_) {
       RCLCPP_INFO(logger_,"目标位姿已达标，连续停稳确认完成：位置误差 %.1f cm，朝向误差 %.1f deg",
-          100*std::hypot(query.position.x-goal.position.x,query.position.y-goal.position.y),
+          100*distance,
           180/M_PI*std::abs(std::atan2(std::sin(angle),std::cos(angle))));
     }
     reported_=reached;
@@ -69,6 +87,8 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
   ArrivalWindow window_;
   GoalReference reference_;
   bool have_reference_=false, reset_pending_=true, reported_=false;
+  bool observation_expected_=false,observation_ready_=false;
+  double distance_=0.,angle_=0.;
   double xy_ = .1, yaw_ = .15, linear_ = .02, angular_ = .03, duration_ = .8;
 };
 }

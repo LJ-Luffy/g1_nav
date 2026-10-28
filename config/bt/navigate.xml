@@ -1,17 +1,33 @@
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <!-- Temporary blockage keeps this task active. BackUp is a separate,
+    <!-- Temporary blockage keeps this task active. Escape is a separate,
          checked branch after FollowPath has been halted. -->
     <G1NavigationSupervisor>
       <PipelineSequence name="PlanAndFollow">
         <RateController hz="1.0">
-          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          <!-- ComputePath clears its output on failure. Keep the active route
+               separate, and continue ONLY if Nav2 validates it on the live map.
+               The supervisor clears path on a new goal, so it cannot be reused. -->
+          <Fallback>
+            <Sequence>
+              <ComputePathToPose goal="{goal}" path="{candidate_path}" planner_id="GridBased"/>
+              <SetBlackboard output_key="path" value="{candidate_path}"/>
+            </Sequence>
+            <!-- The final 0.5 m is the same pose-adjustment region used by
+                 the rectangular route audit. Its exact endpoint can need a
+                 small offset inside the goal tolerance; it must not cancel
+                 collision-free tracking several metres before the table. -->
+            <Sequence>
+              <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
+              <IsPathValid path="{validation_path}"/>
+            </Sequence>
+          </Fallback>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
       </PipelineSequence>
-      <Sequence name="OneCheckedBacktrack">
-        <G1CanBacktrack/>
-        <BackUp backup_dist="0.20" backup_speed="0.12" time_allowance="6.0" server_timeout="500"/>
+      <Sequence name="OneCheckedEscape">
+        <G1CanEscape dx="{escape_dx}" dy="{escape_dy}"/>
+        <G1Escape dx="{escape_dx}" dy="{escape_dy}" server_timeout="500"/>
       </Sequence>
     </G1NavigationSupervisor>
   </BehaviorTree>

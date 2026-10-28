@@ -1,0 +1,11 @@
+version: 1
+frame_id: map
+map_sha256: 3e86f226c89030e08a04ce777f8f06fd95e46a9f11a2aff0378ee15295818868
+points:
+  bench_a:
+    pose:
+    - 2.140857891885401
+    - -0.4321830693188773
+    - -0.028988079500197998
+    source: localized_base_footprint
+    saved_at: '2026-10-28T23:38:37+08:00'

@@ -1,9 +1,13 @@
+import atexit
 import sys
 from pathlib import Path
 import yaml
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
+                            RegisterEventHandler, EmitEvent)
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -14,6 +18,7 @@ from launch_common import (ready_config, frontend, localization_backend, python_
                            robot_visualization, sdk_environment, rviz, dds_launch_actions)
 from camera_control import load_config as load_camera_config, DISPLAY_TOPIC
 from common import dds_environment, dds_settings
+from motion_safety import acquire_command_lock
 
 
 def launch_boolean(context, name):
@@ -21,6 +26,13 @@ def launch_boolean(context, name):
     if value not in ('true', 'false'):
         raise ValueError(f'{name} 只能是 true 或 false')
     return value == 'true'
+
+
+def bridge_exited(event, context):
+    if context.is_shutdown:
+        return []
+    return [LogInfo(msg=f'速度桥接进程退出（code={event.returncode}），停止本次导航；请查看上方G1速度接口错误及ROS日志'),
+            EmitEvent(event=Shutdown(reason='速度执行链已退出，不能继续导航'))]
 
 
 def setup(context):
@@ -37,8 +49,22 @@ def setup(context):
         raise RuntimeError('实机导航需要机器人模型和实时关节反馈进行自身过滤；请保留 enable_robot_model:=true 和 enable_joint_feedback:=true')
     if enabled and not (Path(config['cyclonedds_prefix']).expanduser() / 'lib' / 'libddsc.so').exists():
         raise RuntimeError('找不到配置指定的原生 Cyclone DDS 库')
+    # 在创建所有导航节点之前拒绝重复启动，避免两套Nav2给同一个速度桥接发指令。
+    # 保留至launch进程退出；速度桥接另有发送锁，覆盖节点退出期间的交接。
+    navigation_lock = acquire_command_lock(config['network_interface'], role='navigation')
+    try:
+        # 原launch退出但SDK节点尚在时，也不能先启动另一套Nav2。
+        with acquire_command_lock(config['network_interface']):
+            pass
+    except BaseException:
+        navigation_lock.close()
+        raise
+    atexit.register(navigation_lock.close)
     params = str(ROOT / 'config' / 'generated' / 'nav2.yaml')
+    command_bridge = python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
+        ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')], sdk_environment(config) if enabled else {})
     nav_nodes = [
+        RegisterEventHandler(OnProcessExit(target_action=command_bridge, on_exit=bridge_exited)),
         ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/stations.py'),
             '--motion-mode','hardware' if enabled else 'dry_run','serve'],output='screen'),
         Node(package='nav2_map_server', executable='map_server', name='map_server',
@@ -58,10 +84,7 @@ def setup(context):
              parameters=[{'use_sim_time': False, 'autostart': True, 'node_names': [
                  'map_server', 'controller_server', 'planner_server', 'velocity_smoother', 'behavior_server', 'bt_navigator']}],
              output='screen'),
-        python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
-            ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true'),
-             '-p', 'cloud_topic:=/livox/obstacle_points'],
-            sdk_environment(config) if enabled else {})]
+        command_bridge]
     if model_enabled:
         nav_nodes.extend(robot_visualization(ROOT, config, robot_profile, feedback_enabled))
     evaluation_arg = LaunchConfiguration('evaluation').perform(context).lower()

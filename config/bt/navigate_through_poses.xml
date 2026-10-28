@@ -7,14 +7,23 @@
             <!-- Preserve original goals; prune only the remaining targets. -->
             <RemovePassedGoals input_goals="{remaining_goals}" output_goals="{remaining_goals}" radius="0.5"
                                global_frame="map" robot_base_frame="base_footprint"/>
-            <ComputePathThroughPoses goals="{remaining_goals}" path="{path}" planner_id="GridBased"/>
+            <Fallback>
+              <Sequence>
+                <ComputePathThroughPoses goals="{remaining_goals}" path="{candidate_path}" planner_id="GridBased"/>
+                <SetBlackboard output_key="path" value="{candidate_path}"/>
+              </Sequence>
+              <Sequence>
+                <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
+                <IsPathValid path="{validation_path}"/>
+              </Sequence>
+            </Fallback>
           </ReactiveSequence>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
       </PipelineSequence>
-      <Sequence name="OneCheckedBacktrack">
-        <G1CanBacktrack/>
-        <BackUp backup_dist="0.20" backup_speed="0.12" time_allowance="6.0" server_timeout="500"/>
+      <Sequence name="OneCheckedEscape">
+        <G1CanEscape dx="{escape_dx}" dy="{escape_dy}"/>
+        <G1Escape dx="{escape_dx}" dy="{escape_dy}" server_timeout="500"/>
       </Sequence>
     </G1NavigationSupervisor>
   </BehaviorTree>

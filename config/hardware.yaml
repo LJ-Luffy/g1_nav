@@ -30,10 +30,10 @@ collision_guard:
 # 搬运物体后，长和宽需要覆盖实际占用的空间。
 
 # ── 4. 障碍物周围留多大的绕行区域 ──
-# 障碍周围 40 cm 内增加绕行代价；并非这 40 cm 全部不能走。
-inflation_radius: 0.40
+# 障碍周围 50 cm 内增加绕行代价；并非这 50 cm 全部不能走。
+inflation_radius: 0.50
 # 越大：代价更集中在障碍附近；越小：离障碍较远的位置也有较高代价。
-cost_scaling_factor: 10.0
+cost_scaling_factor: 5.0
 
 # ── 5. 多高的物体算作实时障碍 ──
 # 离地 12～170 cm 的回波用于实时避障；低于下限的物体可能漏检。
@@ -42,6 +42,7 @@ obstacle_min_height: 0.12     # 最低 12 cm。
 obstacle_max_height: 1.70     # 最高 170 cm。
 
 # ── 6. 最多走多快、转多快 ──
+# 这里设置的是上限；转弯、避障、末段位姿调整及运控实际响应会降低全程平均速度。
 max_forward_speed: 0.50       # 前进最快 0.5 m/s；实际会根据路线和障碍减速。
 max_yaw_speed: 0.50           # 转向最快约 28.6°/s。
 
@@ -58,7 +59,9 @@ navigation:
   xy_goal_tolerance: 0.05     # 距目标不超过 5 cm。
   yaw_goal_tolerance: 0.1     # 与目标朝向相差不超过约 5.7°。
   blocked_wait_timeout: 0    # 临时堵路时保留目标等待。0=一直等到通路恢复或手动取消；也可填秒数。
-  enable_backtrack_recovery: true  # 近障卡住且后方安全时，允许沿刚走过的直路低速后退20 cm一次。
+  enable_backtrack_recovery: true  # 持续无进展且重试后才检查脱困；每次20～50 cm，先选最短安全出口，上限10 cm/s。
+  # 剩余距离≤15 cm（或两倍到达容差）时交给末段调整；侧向脱困须保留完整6 cm边距。
+  # 无有效位移或遇到新障碍会停止当前方向，站稳后重查其他方向；不强行挤过。
 
 # ── 8. 是否保存测试结果 ──
 # 每次导航结束后，在 logs/evaluation/ 中查看 report.html。

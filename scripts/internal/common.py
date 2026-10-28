@@ -32,8 +32,12 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
  'dds': {'navigation': 'cyclonedds', 'camera': 'cyclonedds'},
  'evaluation': {'enabled': True, 'sample_rate': 5.0},
  'map_name': 'room_01',
+ # Selected Unitree g1_29dof_rev_1_0 URDF: inverted, pitch 0.05112069379 rad.
+ # Legacy g1_29dof uses 2.3 deg; do not mix the two model/calibration frames.
  'mount_rpy_deg': [180.0, 2.929, 0.0],
  'imu_position_in_base': [0.00956, -0.02326, 1.308934],
+ # Livox gives IMU-in-LiDAR [+0.011,+0.02329,-0.04412]. FAST-LIO needs
+ # LiDAR-in-IMU, its inverse (rotation is identity). Apply mounting only in TF.
  'lidar_in_imu_translation': [-0.011, -0.02329, 0.04412],
  'lidar_in_imu_rotation': [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
  'time_offset_lidar_to_imu': 0.0,
@@ -70,10 +74,7 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
                 'controller_retry_timeout': 0.6,
                 'blocked_wait_timeout': 0.0,
                 'enable_backtrack_recovery': True,
-                'minimum_motion_speed': 0.12,
                 'natural_walking': True,
-                'heading_align_threshold': 0.70,
-                'heading_release_threshold': 0.26,
                 'goal_heading_distance': 0.80},
  'static_map': {'min_height': 0.08,
                 'max_height': 1.4,
@@ -104,7 +105,12 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
           'transform_hold_time': 3.0,
           'max_iterations': 30,
           'max_correspondence_distance': 1.5,
-          'tracking_correspondence_distance': 0.35},
+          # First try the close prior even at startup. Only an unsuccessful
+          # initialization may try broad association, then validate/refine.
+          'tracking_correspondence_distance': 0.35,
+          # 3 map voxels: keep surfaces supported by the static localization
+          # map for fine registration; obstacle/safety clouds are untouched.
+          'static_correspondence_distance': 0.15},
  'robot_length': 0.20,
  'robot_width': 0.45}
 
@@ -356,15 +362,11 @@ def validate_config(c, require_verified=False):
         raise ValueError('navigation.blocked_wait_timeout 须为非负秒数；0表示持续等待')
     if not isinstance(navigation.get('enable_backtrack_recovery', True), bool):
         raise ValueError('navigation.enable_backtrack_recovery 须为 true/false')
-    minimum = navigation['minimum_motion_speed']
-    if not isinstance(minimum, (int, float)) or not math.isfinite(minimum) or not 0 <= minimum <= c['max_forward_speed']:
-        raise ValueError('navigation.minimum_motion_speed 必须非负且不超过前向速度上限')
     if not isinstance(navigation['natural_walking'], bool):
         raise ValueError('navigation.natural_walking 必须是 true 或 false')
-    enter, release = navigation['heading_align_threshold'], navigation['heading_release_threshold']
     distance = navigation['goal_heading_distance']
-    if not all(math.isfinite(v) for v in (enter, release, distance)) or not 0 < release < enter <= math.pi or distance < 0.60:
-        raise ValueError('朝向阈值须满足 0 < release < align <= pi，目标朝向距离须不小于 0.60 m')
+    if not math.isfinite(distance) or distance < 0.60:
+        raise ValueError('目标朝向距离须为不小于 0.60 m 的有限数')
     if not math.isfinite(c['time_offset_lidar_to_imu']) or abs(c['time_offset_lidar_to_imu']) > 0.5:
         raise ValueError('time_offset_lidar_to_imu 必须是绝对值不超过 0.5 秒的有限数')
     static = c['static_map']
@@ -401,6 +403,9 @@ def validate_config(c, require_verified=False):
     max_height = gicp.get('max_height', c['obstacle_max_height'])
     if not 0 <= gicp.get('min_height', c['obstacle_min_height']) < max_height:
         raise ValueError('gicp 高度范围无效')
+    if not (gicp['static_correspondence_distance'] <= gicp['tracking_correspondence_distance'] <=
+            gicp['max_correspondence_distance']):
+        raise ValueError('gicp 对应距离须满足：静态支持 ≤ 紧匹配 ≤ 宽匹配')
     if c['localization_timeout'] >= gicp['transform_hold_time']:
         raise ValueError('localization_timeout 必须短于 gicp.transform_hold_time')
     if require_verified and not c['hardware_verified']:

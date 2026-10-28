@@ -3,40 +3,113 @@
 #include "../src/precision_control.hpp"
 
 using namespace g1_navigation::recovery;
+static Grid freeMap();
 
-TEST(HeadingHandoff, GaitSwayAtApproachBoundaryDoesNotRestartRotation) {
-  g1_navigation::PathHeadingHandoff gate;
-  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
-  for (double distance : {.79, .81, .78, .84, .80, .82}) {
-    EXPECT_FALSE(gate.allow(distance, .8, .3, false));
+TEST(RecoveryGeometry, FinalPoseAdjustmentDoesNotStartALargerTranslationEscape) {
+  EXPECT_FALSE(translationRecoveryNeeded(.082,.05));
+  EXPECT_FALSE(translationRecoveryNeeded(.149,.05));
+  EXPECT_TRUE(translationRecoveryNeeded(.30,.05));
+  EXPECT_FALSE(translationRecoveryNeeded(.30,.20));
+  EXPECT_FALSE(translationRecoveryNeeded(std::numeric_limits<double>::quiet_NaN(),.05));
+}
+
+TEST(EscapeGeometry, ClippedBoundaryIsOnlyACandidateForMandatoryRawPointChecks) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;grid.x=grid.y=-2.48;
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  grid.cells[grid.index(0.,.269)]=254;
+  EXPECT_FALSE(escapePathFree(grid,body,padded,0.,0.,0.,0.,-.3));
+  EXPECT_TRUE(escapePathFree(grid,body,padded,0.,0.,0.,0.,-.3,0.,nullptr,true));
+  EXPECT_FALSE(escapePathFree(grid,body,padded,0.,0.,0.,0.,.3,0.,nullptr,true));
+  grid.cells[grid.index(0.,-.3)]=255;
+  EXPECT_FALSE(escapePathFree(grid,body,padded,0.,0.,0.,0.,-.3,0.,nullptr,true));
+}
+
+TEST(EscapeGeometry, RecordedRightFrontPointsExplainARasterStartVetoWithoutBodyContact) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  const double x=4.2414,y=2.9192,yaw=-.9202,c=std::cos(yaw),s=std::sin(yaw);
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  // Recorded near points, not a reconstruction of the entire scene.
+  for(const auto& p:std::vector<Point>{{.132,-.187},{.192,-.265},{.192,-.272},
+      {.204,-.286},{.207,-.288},{.214,-.296},{.216,-.303},{.216,-.305}}) {
+    EXPECT_GT(pointClearance(body,p.first,p.second),.015);
+    grid.cells[grid.index(x+c*p.first-s*p.second,y+s*p.first+c*p.second)]=254;
   }
-  // A genuine detour outside the approach region may face the path again.
-  EXPECT_TRUE(gate.allow(1.11, .8, .3, false));
+  const double dx=c*(-.2/std::sqrt(2.))-s*(.2/std::sqrt(2.));
+  const double dy=s*(-.2/std::sqrt(2.))+c*(.2/std::sqrt(2.));
+  EXPECT_FALSE(escapePathFree(grid,body,padded,x,y,yaw,dx,dy));
+  EXPECT_TRUE(escapePathFree(grid,body,padded,x,y,yaw,dx,dy,0.,nullptr,true));
+  EXPECT_FALSE(escapePathFree(grid,body,padded,x,y,yaw,-dx,-dy,0.,nullptr,true));
 }
-TEST(HeadingHandoff, BoundaryCannotInterruptAnAlreadyCommittedTurn) {
-  g1_navigation::PathHeadingHandoff gate;
-  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
-  EXPECT_TRUE(gate.allow(.84, .8, .3, true));
-  EXPECT_TRUE(gate.allow(.79, .8, .3, true));
-  EXPECT_TRUE(gate.allow(.76, .8, .3, true));
-  EXPECT_FALSE(gate.allow(.78, .8, .3, false));
-  EXPECT_FALSE(gate.allow(.83, .8, .3, false));
+
+TEST(StuckEvidence, TransientPlannerFailureMustRetryBeforeEscape) {
+  StuckEvidence s;s.observe(1.,2.,0.,0.);++s.failures;
+  EXPECT_FALSE(s.persistent(.6));EXPECT_FALSE(s.persistent(6.));
+  ++s.failures;EXPECT_FALSE(s.persistent(5.9));EXPECT_TRUE(s.persistent(6.));
+  EXPECT_FALSE(s.persistent(6.,10.)); // Follow the configured progress window.
+  s.observe(1.01,2.,0.,6.1);EXPECT_TRUE(s.persistent(6.1)); // Small odom noise.
+  s.observe(1.04,2.,0.,6.2);EXPECT_FALSE(s.persistent(10.)); // Actual progress.
+  s.failures=2;s.observe(1.04,2.,.06,6.3);EXPECT_FALSE(s.persistent(20.));
+  s.failures=2;s.observe(1.04,2.,.06,1.);EXPECT_FALSE(s.persistent(1.));
 }
-TEST(HeadingHandoff, NewGoalClearsPreviousApproachButReplansDoNot) {
-  g1_navigation::PathHeadingHandoff gate;
-  EXPECT_FALSE(gate.allow(.3, .8, .3, false));
-  EXPECT_FALSE(gate.allow(.95, .8, .3, false));
-  gate.reset();
-  EXPECT_TRUE(gate.allow(1.5, .8, .3, false));
-  EXPECT_FALSE(gate.allow(.2, .8, .3, false));
+
+TEST(EscapeGeometry, DoNotApproachAnObstacleBeforeReachingAClearEndpoint) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  grid.cells[46*grid.width+43]=254; // Outside body, at planning margin corner.
+  ASSERT_TRUE(poseFree(grid,body,2.,2.,0.));
+  EXPECT_TRUE(escapePathFree(grid,body,padded,2.,2.,0.,0.,-.20));
+  // The final position would be clear, but it first presses further into the
+  // top-right obstacle's padding. It must not be accepted as an exit.
+  std::string reason;
+  EXPECT_FALSE(escapePathFree(grid,body,padded,2.,2.,0.,-.30,.10,0.,&reason));
+  EXPECT_EQ(reason,"padding_approach");
 }
-TEST(HeadingHandoff, ShortReturnDoesNotForceTwoOpposingHalfTurns) {
-  g1_navigation::PathHeadingHandoff gate;
-  EXPECT_FALSE(gate.allow(.84, .8, .3, false));
-  EXPECT_FALSE(gate.allow(.82, .8, .3, false));
-  EXPECT_FALSE(gate.allow(.79, .8, .3, false));
-  gate.reset();
-  EXPECT_FALSE(gate.allow(.95, .8, .3, false));
+
+TEST(GoalRotation, SymmetricEndpointsDoNotProveThatTheIntermediateTurnFits) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(int x=35;x<45;++x)grid.cells[46*grid.width+x]=254;
+  const std::vector<Point> footprint{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  const double before=100*M_PI/180,after=-98*M_PI/180;
+  const auto fits=[&](double yaw){return poseFree(grid,footprint,2.,2.,yaw);};
+  ASSERT_TRUE(fits(before));ASSERT_TRUE(fits(after));
+  EXPECT_TRUE(g1_navigation::goalRotationNeedsRoom(before,after,fits));
+  EXPECT_FALSE(g1_navigation::goalRotationNeedsRoom(before,after,[](double){return true;}));
+  EXPECT_TRUE(g1_navigation::goalRotationNeedsRoom(before,M_PI/6,fits));
+}
+
+TEST(EscapeGeometry, DifferentLengthsOfTheSameWorldDirectionShareOneAttempt) {
+  EXPECT_EQ(escapeSector(.2,0),escapeSector(.3,0));
+  EXPECT_EQ(escapeSector(-.2,-.2),escapeSector(-.3,-.3));
+  unsigned mask=0;
+  for(double a:{0.,M_PI/4,M_PI/2,3*M_PI/4,M_PI,-3*M_PI/4,-M_PI/2,-M_PI/4})
+    mask|=1u<<escapeSector(std::cos(a),std::sin(a));
+  EXPECT_EQ(mask,255u);
+}
+TEST(EscapeGeometry, ALongerCheckedExitCanClearTheEndOfTwoCloseObstacles) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(int x=34;x<46;++x) {
+    grid.cells[45*grid.width+x]=254; // y=2.25..2.30
+    grid.cells[34*grid.width+x]=254; // y=1.70..1.75
+  }
+  const std::vector<Point> physical{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> planning{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  const auto choices=escapeCandidates(grid,physical,planning,2.,2.,0.,{3.,2.});
+  ASSERT_FALSE(choices.empty());
+  EXPECT_GT(std::hypot(choices.front().dx,choices.front().dy),.3);
+  EXPECT_LE(std::hypot(choices.front().dx,choices.front().dy),escapeMaxDistance+1e-9);
+  EXPECT_TRUE(poseFree(grid,planning,2.+choices.front().dx,2.+choices.front().dy,0.));
+}
+
+TEST(FinalYaw, BrakingAndAccelerationAreSymmetricAndRespectTheConfiguredLimit) {
+  using g1_navigation::finalYawSpeed;
+  EXPECT_NEAR(finalYawSpeed(1.,0.,.1,.3,.5,.1),.05,1e-9);
+  EXPECT_NEAR(finalYawSpeed(-1.,0.,.1,.3,.5,.1),-.05,1e-9);
+  EXPECT_LE(finalYawSpeed(2.,.3,.1,.3,.5,.1),.3);
+  EXPECT_LT(finalYawSpeed(.06,.1,.1,.3,.5,.1),finalYawSpeed(.5,.1,.1,.3,.5,.1));
+  EXPECT_DOUBLE_EQ(finalYawSpeed(.04,0.,.1,.3,.5,.1),0.);
 }
 
 TEST(PrecisionArrival, MotionOrPoseExcursionRestartsDwell) {
@@ -61,11 +134,131 @@ TEST(PrecisionArrival, OriginalGoalCostsLessThanToleranceEdgeAndOvershoot) {
   EXPECT_DOUBLE_EQ(precisionPoseCost(.03,-.08,.05,.1),precisionPoseCost(.03,.08,.05,.1));
 }
 
+TEST(PrecisionArrival, GoalHeadingScoreEntersContinuouslyAndKeepsFullFinalPrecision) {
+  using g1_navigation::goalHeadingBlend;
+  EXPECT_DOUBLE_EQ(goalHeadingBlend(.5,.5,.05),0.);
+  EXPECT_NEAR(goalHeadingBlend(.49,.5,.05),.025,1e-9);
+  EXPECT_DOUBLE_EQ(goalHeadingBlend(.1,.5,.05),1.);
+  EXPECT_DOUBLE_EQ(goalHeadingBlend(0.,.5,.05),1.);
+}
+TEST(PrecisionArrival, FixedMeasuredHeadingWeightCannotRewardStayingFartherAway) {
+  const double weight=g1_navigation::goalHeadingBlend(.3,.5,.05);
+  using g1_navigation::precisionPoseCost;
+  EXPECT_LT(precisionPoseCost(.2,1.,.05,.1,weight),precisionPoseCost(.3,1.,.05,.1,weight));
+  EXPECT_GT(precisionPoseCost(.02,.2,.05,.1,1.),precisionPoseCost(.02,0.,.05,.1,1.));
+  EXPECT_DOUBLE_EQ(precisionPoseCost(0.,0.,.05,.1,1.),0.);
+}
+
+TEST(CruisePreference, ClearStraightTransitOnlyAndContinuousBoundaries) {
+  using g1_navigation::cruisePreferenceScale;
+  EXPECT_DOUBLE_EQ(cruisePreferenceScale(.8,0.,0.,2.),1.);
+  EXPECT_DOUBLE_EQ(cruisePreferenceScale(.4,0.,0.,2.),0.);
+  EXPECT_DOUBLE_EQ(cruisePreferenceScale(.8,.26,0.,2.),0.);
+  EXPECT_DOUBLE_EQ(cruisePreferenceScale(.8,0.,.35,2.),0.);
+  EXPECT_DOUBLE_EQ(cruisePreferenceScale(.8,0.,0.,.8),0.);
+  EXPECT_GT(cruisePreferenceScale(.6,0.,0.,2.),0.);
+  EXPECT_LT(cruisePreferenceScale(.6,0.,0.,2.),1.);
+  EXPECT_NEAR(cruisePreferenceScale(.40001,0.,0.,2.),0.,1e-8);
+}
+TEST(CruisePreference, SignedProgressDoesNotRewardSidewaysOrReverseSpeed) {
+  using g1_navigation::cruiseShortfall;
+  EXPECT_DOUBLE_EQ(cruiseShortfall(.35,.35),0.);
+  EXPECT_DOUBLE_EQ(cruiseShortfall(.5,.35),0.);
+  EXPECT_LT(cruiseShortfall(.3,.35),cruiseShortfall(.12,.35));
+  EXPECT_DOUBLE_EQ(cruiseShortfall(0.,.35),1.);
+  EXPECT_DOUBLE_EQ(cruiseShortfall(-.3,.35),1.);
+  EXPECT_DOUBLE_EQ(cruiseShortfall(0.,0.),0.);
+}
+TEST(CruisePreference, StartupAndSteeringDoNotReceiveCruisePressure) {
+  using g1_navigation::steadyCruiseScale;
+  EXPECT_DOUBLE_EQ(steadyCruiseScale(0.,0.,.35),0.);
+  EXPECT_DOUBLE_EQ(steadyCruiseScale(-.3,0.,.35),0.);
+  EXPECT_DOUBLE_EQ(steadyCruiseScale(.3,.15,.35),0.);
+  EXPECT_DOUBLE_EQ(steadyCruiseScale(.3,-.15,.35),0.);
+  EXPECT_DOUBLE_EQ(steadyCruiseScale(.3,0.,.35),1.);
+  EXPECT_GT(steadyCruiseScale(.2,0.,.35),0.);
+  EXPECT_LT(steadyCruiseScale(.2,0.,.35),1.);
+}
+
 static Grid freeMap() {
   Grid grid;grid.width=100;grid.height=100;grid.resolution=.05;
   grid.cells.assign(10000,0);return grid;
 }
 static const std::vector<Point> body{{.175,.30},{.175,-.30},{-.175,-.30},{-.175,.30}};
+static const std::vector<Point> actualBody{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+
+TEST(RecoveryGeometry, AnUnusableDepartureCannotHideInsideTheFirstHalfMetre) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.15,2.275)]=254;
+  const std::vector<Point> route{{2.,2.},{4.,2.}};
+  EXPECT_FALSE(blockedTransit(grid,body,route).empty());
+}
+
+TEST(EscapeGeometry, CapturedChairPaddingOverlapCanLeaveWithoutHistory) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(1.775,2.025)]=254;
+  const double x=1.486,y=2.188,yaw=-1.535;
+  EXPECT_TRUE(poseFree(grid,actualBody,x,y,yaw));EXPECT_FALSE(poseFree(grid,body,x,y,yaw));
+  const auto escape=selectEscape(grid,actualBody,body,x,y,yaw,{1.43,1.14});
+  ASSERT_TRUE(escape);EXPECT_TRUE(escapePathFree(grid,actualBody,body,x,y,yaw,escape->dx,escape->dy));
+  EXPECT_TRUE(poseFree(grid,body,x+escape->dx,y+escape->dy,yaw));
+}
+TEST(EscapeGeometry, CurrentFreeSideIsAvailableEvenWhenForwardAndReverseAreBlocked) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.175,2.275)]=254;grid.cells[grid.index(1.775,1.975)]=254;
+  const auto escape=selectEscape(grid,actualBody,body,2.,2.,0.,{2.,1.});
+  ASSERT_TRUE(escape);EXPECT_LT(escape->dy,-.1);
+}
+TEST(EscapeGeometry, ActualBodyCollisionAndUnknownPaddingNeverPermitEscape) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.,2.)]=254;
+  EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
+  grid.cells[grid.index(2.,2.)]=0;grid.cells[grid.index(2.175,2.275)]=255;
+  EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
+}
+TEST(EscapeGeometry, NoRoomMeansWaitRatherThanInventingFreeSpace) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(unsigned y=0;y<grid.height;++y)for(unsigned x=0;x<grid.width;++x)
+    if(x<37||x>42||y<34||y>45)grid.cells[y*grid.width+x]=254;
+  ASSERT_TRUE(poseFree(grid,actualBody,2.,2.,0.));
+  EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
+}
+TEST(EscapeGeometry, MotionCannotHitActualBodyOrEnterANewObstacle) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.175,2.275)]=254;
+  EXPECT_FALSE(escapePathFree(grid,actualBody,body,2.,2.,0.,.2,0.));
+  EXPECT_TRUE(escapePathFree(grid,actualBody,body,2.,2.,0.,-.2,0.));
+  grid.cells[grid.index(1.775,2.)]=254;
+  EXPECT_FALSE(escapePathFree(grid,actualBody,body,2.,2.,0.,-.2,0.));
+}
+TEST(EscapeGeometry, DistantBlockageDoesNotTriggerUnnecessaryShuffling) {
+  auto grid=freeMap();grid.cells[grid.index(4.,2.)]=100;
+  EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{4.5,2.}));
+}
+TEST(EscapeGeometry, HeadingCorrectionMustFitItsFullSweptEnvelope) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.175,1.775)]=254;
+  EXPECT_TRUE(escapePathFree(grid,actualBody,body,2.02,2.,0.,-.2,0.));
+  // At x=2.02, rotating the lower-front BODY corner reaches this cell.
+  EXPECT_FALSE(escapePathFree(grid,actualBody,body,2.02,2.,0.,-.2,0.,.15));
+}
+TEST(EscapeGeometry, RasterPaddingAreaIsNotMistakenForPhysicalApproach) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  grid.cells[grid.index(2.175,2.325)]=254;
+  const double area=contacts(grid,body,2.,2.001,0.).area;
+  EXPECT_GT(contacts(grid,body,1.99,2.002,0.).area,area);
+  // The existing padding clips more of a cell while the physical body moves
+  // backwards away from its corner. Raw-point admission is checked separately.
+  EXPECT_TRUE(escapePathFree(grid,actualBody,body,2.,2.001,0.,-.3,.03));
+  EXPECT_TRUE(poseFree(grid,body,1.7,2.031,0.));
+}
+TEST(SensorInterruption, BriefLossRetainsActionButPersistentLossMustCancel) {
+  SensorInterruption pause;
+  EXPECT_TRUE(pause.retain(false,true,1.));EXPECT_TRUE(pause.retain(false,true,1.2));
+  EXPECT_FALSE(pause.retain(false,true,1.26));
+  EXPECT_FALSE(pause.retain(true,true,1.3));EXPECT_TRUE(pause.retain(false,true,2.));
+  EXPECT_FALSE(pause.retain(false,false,2.1));
+}
 
 TEST(RecoveryGeometry, StaticGoalInsideWallIsRejected) {
   auto grid=freeMap();grid.cells[grid.index(2.,2.)]=100;

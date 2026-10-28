@@ -20,7 +20,8 @@ from prepare import prepare, SENSOR_MODEL
 from lab_scene import get_scene
 from bridge import PARTITION, DDS_URI
 sys.path.insert(0, str(ROOT/'scripts/internal'))
-from common import sensor_in_base, DDS_PROFILE_VARIABLES
+from common import DDS_PROFILE_VARIABLES
+from launch_common import cloud_converter_parameters
 
 
 def boolean(context, name):
@@ -93,29 +94,19 @@ def setup(context):
         '-p','localization:='+localization, '-p','task:='+task, '-p','backend:='+backend,
         '-p','spawn_pose:='+str(metadata['initial_pose'])], output='screen')
     safety = ExecuteProcess(cmd=['/usr/bin/python3', str(ROOT/'scripts/internal/g1_cmd_bridge.py'),
-        '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true',
-        '-p','cloud_topic:=/livox/obstacle_points'], output='screen')
+        '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true'], output='screen')
     pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/pedestrians.py'),
         '--scene',scene['name'],'--behavior',pedestrian_behavior,'--ros-args','-p','use_sim_time:=true'],
         output='screen',sigterm_timeout='5')
-    rotation, translation = sensor_in_base(hardware)
     converter = Node(package='g1_navigation', executable='livox_cloud_converter',
         name='livox_cloud_converter', output='screen', parameters=[{
-            'use_sim_time': True, 'simulation_cloud_topic': '/simulation/lidar/points',
+            **cloud_converter_parameters(hardware, task == 'navigation', geometry, use_sim_time=True),
+            'simulation_cloud_topic': '/simulation/lidar/points',
             'simulation_livox': True,
-            'simulation_packets_per_scan': SENSOR_MODEL['packets_per_scan'],
-            'navigation_filter': task == 'navigation', 'min_range': hardware['scan_min_range'],
-            'navigation_min_range': hardware['collision_guard']['min_range'],
-            'max_range': hardware['scan_max_range'],
-            'obstacle_min_height': hardware['obstacle_min_height'],
-            'obstacle_max_height': hardware['obstacle_max_height'],
-            'sensor_in_base_translation': translation.tolist(),
-            'sensor_in_base_rotation': rotation.reshape(-1).tolist(),
-            'max_navigation_cloud_age': float(hardware['sensor_timeout']),
-            'self_filter_footprint': [float(value) for point in hardware['body_footprint'] for value in point],
-            **geometry}])
+            'simulation_packets_per_scan': SENSOR_MODEL['packets_per_scan']}])
     model = Node(package='robot_state_publisher', executable='robot_state_publisher',
-        parameters=[{'robot_description': urdf, 'use_sim_time': True, 'publish_frequency':25.}],
+        parameters=[{'robot_description': urdf, 'use_sim_time': True,
+                     'publish_frequency': float(profile['publish_rate_hz'])}],
         output='screen')
     estimation = []
     if localization == 'lio':
@@ -126,7 +117,8 @@ def setup(context):
             ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/odom_adapter.py'),
                 '--config',str(config),'--ros-args','-p','use_sim_time:=true'], output='screen'),
             (Node(package='g1_navigation', executable='gicp_localizer', name='gicp_localizer',
-                 parameters=[str(cache/'config/generated/gicp_localization.yaml')], output='screen')
+                 parameters=[str(cache/'config/generated/gicp_localization.yaml'),
+                             {'require_initial_pose': True}], output='screen')
              if task == 'navigation' else
              Node(package='rtabmap_slam', executable='rtabmap', name='rtabmap', namespace='rtabmap',
                  parameters=[str(cache/'config/generated/rtabmap_mapping.yaml')],

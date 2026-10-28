@@ -225,6 +225,9 @@ truth_end_x_m truth_end_y_m truth_end_yaw_rad truth_position_error_m truth_yaw_e
 truth_measurement truth_arrival_ok end_localization_error_m target_name target_cycle'''.split()
 TRACE_FIELDS = '''t_s sample_gap_s goal_id x_m y_m yaw_rad pose_valid odom_x_m odom_y_m vx_mps vy_mps wz_rps
 request_vx_mps request_vy_mps request_wz_rps output_vx_mps output_vy_mps output_wz_rps
+output_reason nav2_zero_count fsm_id fsm_age_s fsm_read_code sdk_send_hz sdk_send_count
+sdk_call_max_ms sdk_send_max_gap_ms sdk_error_count
+sdk_approval_timeout_stops sdk_output_reason
 state blocked recovery_state recovery_reason route_wait_s route_attempts
 guard_scale guard_observed_points guard_retained_points guard_nearest_m guard_braking_time_s
 cmd_age_s controller_age_s odom_age_s cloud_age_s marking_age_s
@@ -314,7 +317,15 @@ def command_snapshot(data, age, rates):
         return row
     row.update(state=data.get('state', ''), blocked='|'.join(data.get('blocked', [])),
                guard_scale=data.get('collision_guard_scale'),
+               output_reason=data.get('output_reason'),
                _no_motion_s=data.get('requested_without_motion_s', 0))
+    diagnostic = data.get('control_diagnostics') or {}
+    for key in ('nav2_zero_count', 'fsm_id', 'fsm_age_s', 'fsm_read_code'):
+        row[key] = diagnostic.get(key)
+    for key in ('send_hz', 'send_count', 'call_max_ms', 'send_max_gap_ms', 'error_count',
+                'approval_timeout_stops'):
+        row['sdk_'+key] = diagnostic.get(key)
+    row['sdk_output_reason'] = diagnostic.get('last_reason')
     observation = data.get('collision_observation', {})
     nearest = observation.get('nearest_points', [])
     row.update(guard_observed_points=observation.get('observed_points'),
@@ -330,6 +341,26 @@ def command_snapshot(data, age, rates):
         row[name+'_age_s'] = number(info.get('age_s', data.get('last_valid_age_s', {}).get(name)))
         row[name+'_hz'] = rates.get(name)
     return row
+
+
+def control_diagnostics_summary(trace):
+    """只汇总实际观测；硬件SDK信息缺失时不为仿真或旧报告补零。"""
+    def values(key):
+        return [v for row in trace if (v := number(row.get(key))) is not None]
+    def increments(key):
+        samples = values(key)
+        return sum(b-a if b>=a else b for a,b in zip(samples,samples[1:])) if len(samples)>1 else None
+    modes = []
+    for row in trace:
+        mode, age = number(row.get('fsm_id')), number(row.get('fsm_age_s'))
+        if mode is not None and age is not None and 0<=age<=3 and int(mode) not in modes:
+            modes.append(int(mode))
+    rates = values('sdk_send_hz')
+    return dict(fsm_ids=modes, sdk_hz=statistics.median(rates) if rates else None,
+                call_max_ms=max(values('sdk_call_max_ms'), default=None),
+                gap_max_ms=max(values('sdk_send_max_gap_ms'), default=None),
+                errors=increments('sdk_error_count'), nav2_zeros=increments('nav2_zero_count'),
+                approval_stops=increments('sdk_approval_timeout_stops'))
 
 
 def navigation_fault(row, source):
@@ -1377,6 +1408,18 @@ def build_report(directory, context=None):
     if not raw_speed_figure and len(figures)<=1: page += '<p>本轮没有可绘制的过程数据。</p>'
     page += '</details>'
     page += '<details class="panel" id="configuration"><summary>本次配置与运行频率 <small>规划器、重规划、控制及地图设置</small></summary>'+setup_html+'<p class="muted">到达容差：'+esc(tolerance)+'。</p></details>'
+    control = control_diagnostics_summary(trace)
+    if control['sdk_hz'] is not None or control['fsm_ids'] or control['nav2_zeros'] is not None:
+        page += '<details class="panel" id="motion-diagnostics"><summary>运动指令诊断 <small>运控编号、发送状态与清零记录</small></summary>'
+        if control['sdk_hz'] is not None or control['fsm_ids']:
+            modes = '、'.join(str(v) for v in control['fsm_ids']) or '未记录'
+            page += '<p>观测到的实机 FSM：'+esc(modes)+'。</p><p>SDK实测调用频率中位数：'+fmt(control['sdk_hz'],1)+' Hz；最慢一次调用：'+fmt(control['call_max_ms'],1)+' ms；最大调用间隔：'+fmt(control['gap_max_ms'],1)+' ms。</p>'
+            page += '<p>记录期间新增SDK调用失败：'+fmt(control['errors'],0)+' 次。</p><p class="muted">频率包含零速度调用，是速度发送线程的观测，不是导航控制频率。FSM仅作低频只读观测；本报告不据此认定固件或步态已验证。</p>'
+            if control['approval_stops'] is not None:
+                page += '<p>输出批准结果过期后停车：'+fmt(control['approval_stops'],0)+' 段。这表示保护检查没有及时更新；具体时段需与状态时间线核对。</p>'
+        if control['nav2_zeros'] is not None:
+            page += '<p>记录期间新增Nav2发零片段：'+fmt(control['nav2_zeros'],0)+' 段。</p><p class="muted">包含正常到达、等待与故障停车，不等于异常次数。具体清零原因见trace.csv的output_reason；缺失字段不补零。</p>'
+        page += '</details>'
     if details: page += '<details class="panel" id="goal-details"><summary>各目标详细记录 <small>路程、等待、恢复与人工备注</small></summary><p class="guide">规划请求包含正常的周期重规划，不是失败次数。</p>'+''.join(details)+'</details>'
     page += '<details class="panel" id="method"><summary>这些数据如何理解</summary><dl><dt>系统成功率</dt><dd>成功目标 / 已完成目标。取消、换目标、中断和中途加入记录单独保留。</dd><dt>到达误差</dt><dd>脚下导航中心与原始目标的距离、朝向差。优先取站稳后 0.8 秒均值；否则取结束快照。</dd><dt>里程计速度</dt><dd>导航使用的速度估计。平移包含前进、后退和横移，转向另列。</dd><dt>速度趋势</dt><dd>按图注时间窗口取平均，方便看加速、减速和停顿。短时变化仍保存在原始对照图与 CSV。</dd><dt>仿真真值</dt><dd>物理引擎提供的额外参考。机身瞬时速度可能包含步态摆动；不能把尖峰直接当成指令变化。</dd><dt>途中停顿</dt><dd>运动开始后，平移低于 0.02 m/s、转向低于 0.03 rad/s 持续至少 1 秒，排除目标 30 cm 内调整。</dd><dt>缺失数据</dt><dd>显示“—”或曲线空白，不当作零误差、零速度或零异常。</dd></dl>'
     if manual_errors: page += '<p>人工实测平均位置误差：'+fmt(statistics.mean(manual_errors),1)+' cm，'+str(len(manual_errors))+' 个有效样本。</p>'

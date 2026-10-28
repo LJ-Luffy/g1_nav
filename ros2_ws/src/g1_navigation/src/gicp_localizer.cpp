@@ -22,6 +22,7 @@
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
+#include "localization_registration.hpp"
 
 using Cloud = pcl::PointCloud<pcl::PointXYZ>;
 using Matrix = Eigen::Matrix4f;
@@ -44,45 +45,12 @@ static Matrix matrix_from_pose(const geometry_msgs::msg::Pose& pose) {
   return matrix_from_transform(t);
 }
 
-struct AlignmentQuality {
-  double fitness = std::numeric_limits<double>::infinity();
-  double all_points_fitness = std::numeric_limits<double>::infinity();
-  double inlier_ratio = 0.0;
-  std::size_t inliers = 0;
-};
-
-static AlignmentQuality alignment_quality(
-    const Cloud& aligned, const pcl::search::KdTree<pcl::PointXYZ>::Ptr& target,
-    double squared_correspondence_distance) {
-  AlignmentQuality quality;
-  if (aligned.empty() || !target) return quality;
-  double inlier_sum = 0.0, all_sum = 0.0;
-  std::size_t finite_points = 0;
-  std::vector<int> indices(1);
-  std::vector<float> distances(1);
-  for (const auto& point : aligned) {
-    if (!pcl::isFinite(point) || target->nearestKSearch(point, 1, indices, distances) != 1 ||
-        !std::isfinite(distances[0])) continue;
-    all_sum += distances[0];
-    ++finite_points;
-    // PCL returns squared distances. Evaluate the same correspondences admitted
-    // by GICP, rather than penalizing observations outside the saved map.
-    if (distances[0] <= squared_correspondence_distance) {
-      inlier_sum += distances[0];
-      ++quality.inliers;
-    }
-  }
-  if (quality.inliers) quality.fitness = inlier_sum / quality.inliers;
-  if (finite_points) quality.all_points_fitness = all_sum / finite_points;
-  quality.inlier_ratio = double(quality.inliers) / aligned.size();
-  return quality;
-}
-
 class GicpLocalizer final : public rclcpp::Node {
  public:
   GicpLocalizer()
       : Node("gicp_localizer"), buffer_(get_clock()), listener_(buffer_), broadcaster_(this) {
     const auto map_path = declare_parameter<std::string>("map_file", "");
+    require_initial_pose_=declare_parameter("require_initial_pose",false);
     const double map_leaf = declare_parameter("map_voxel_size", 0.05);
     source_leaf_ = declare_parameter("scan_voxel_size", 0.10);
     map_radius_ = declare_parameter("map_radius", 14.0);
@@ -100,10 +68,13 @@ class GicpLocalizer final : public rclcpp::Node {
     const double correspondence = declare_parameter("max_correspondence_distance", 1.5);
     initial_correspondence_=correspondence;
     tracking_correspondence_=declare_parameter("tracking_correspondence_distance",.35);
+    support_correspondence_=declare_parameter("static_correspondence_distance",.15);
     if (map_path.empty() || map_leaf <= 0 || source_leaf_ <= 0 || map_radius_ <= 0 ||
         max_age_ <= 0 || min_interval_ <= 0 || hold_time_ <= 0 ||
         !std::isfinite(correspondence) || correspondence <= 0 ||
         !std::isfinite(tracking_correspondence_) || tracking_correspondence_ <= 0 ||
+        !std::isfinite(support_correspondence_) || support_correspondence_ <= 0 ||
+        support_correspondence_ > tracking_correspondence_ || tracking_correspondence_ > correspondence ||
         !std::isfinite(min_inlier_ratio_) || min_inlier_ratio_ <= 0 || min_inlier_ratio_ > 1) {
       throw std::runtime_error("invalid GICP localization parameters");
     }
@@ -118,12 +89,18 @@ class GicpLocalizer final : public rclcpp::Node {
     voxel.filter(*map_);
     if (map_->size() < 200) throw std::runtime_error("optimized PCD has too few points");
     RCLCPP_INFO(get_logger(), "GICP map: %zu points, %zu voxels", raw->size(), map_->size());
-    gicp_.setMaximumIterations(iterations);
-    gicp_.setMaxCorrespondenceDistance(correspondence);
-    gicp_.setTransformationEpsilon(1e-4);
-    gicp_.setEuclideanFitnessEpsilon(1e-4);
+    match_options_.iterations=iterations;
+    match_options_.local_gate=tracking_correspondence_;
+    match_options_.wide_gate=initial_correspondence_;
+    match_options_.support_gate=support_correspondence_;
+    match_options_.min_ratio=min_inlier_ratio_;
+    match_options_.max_fitness=max_fitness_;
+    match_options_.max_correction=max_correction_;
+    match_options_.max_rotation=max_rotation_;
     pose_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("/localization_pose", 10);
-    quality_pub_ = create_publisher<std_msgs::msg::String>("/localization_status", rclcpp::QoS(1).best_effort());
+    // Reliable status also acknowledges initialization delivery. Existing
+    // best-effort diagnostics remain compatible; depth 1 bounds backlog.
+    quality_pub_ = create_publisher<std_msgs::msg::String>("/localization_status", rclcpp::QoS(1).reliable());
     scan_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         "/cloud_registered_body", rclcpp::SensorDataQoS(),
         [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { on_scan(*msg); });
@@ -132,7 +109,11 @@ class GicpLocalizer final : public rclcpp::Node {
         [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { on_initial_pose(*msg); });
     tf_group_=create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     timer_ = create_wall_timer(std::chrono::milliseconds(50), [this]() { publish_tf(); },tf_group_);
-    RCLCPP_INFO(get_logger(), "Matching starts from the map/odom identity guess. Send /initialpose to reseed after a restart or relocation.");
+    if (require_initial_pose_) {
+      RCLCPP_INFO(get_logger(), "Waiting for timestamped /initialpose before the first GICP match");
+    } else {
+      RCLCPP_INFO(get_logger(), "Matching starts from the map/odom identity guess. Send /initialpose to reseed after a restart or relocation.");
+    }
   }
 
  private:
@@ -143,28 +124,56 @@ class GicpLocalizer final : public rclcpp::Node {
   }
 
   void on_initial_pose(const geometry_msgs::msg::PoseWithCovarianceStamped& msg) {
-    if (msg.header.frame_id != "map" ||
+    if (msg.header.frame_id != "map" || msg.header.stamp.sec < 0 ||
         (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)) {
       RCLCPP_WARN(get_logger(), "/initialpose requires frame map and a real timestamp");
       return;
     }
     try {
+      const auto stamp = rclcpp::Time(msg.header.stamp).nanoseconds();
+      if (seed_ledger_.duplicate(stamp)) {
+        // Delivery acknowledgement is not a new scan or renewed health.
+        publish_seed_status("seed_acknowledged", stamp);
+        return;
+      }
+      if (seed_ledger_.superseded(stamp)) {
+        publish_seed_status("seed_superseded", stamp);
+        return;
+      }
       const Matrix map_base = matrix_from_pose(msg.pose.pose);
+      if (!map_base.allFinite()) throw std::runtime_error("nonfinite initial pose");
       const Matrix odom_base = lookup("odom", "base_footprint", rclcpp::Time(msg.header.stamp));
       {
         std::lock_guard<std::mutex> lock(state_mutex_);
         map_odom_ = map_base * odom_base.inverse();
         has_match_ = false;  // A seed is only a guess, never localization health.
       }
+      seed_ledger_.accepted_stamp_ns = stamp;
       last_processed_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      publish_seed_status("seeded", stamp);
       RCLCPP_INFO(get_logger(), "Received timestamped /initialpose; waiting for GICP confirmation");
     } catch (const std::exception& e) {
+      // A failed sensor-time TF lookup is NOT an accepted seed. The sender
+      // can retry with a fresh stamp rather than resetting a healthy match.
+      publish_seed_status("seed_rejected", rclcpp::Time(msg.header.stamp).nanoseconds());
       RCLCPP_WARN(get_logger(), "Cannot apply /initialpose at its timestamp: %s", e.what());
     }
   }
 
+  void publish_seed_status(const char* state, int64_t request_stamp) {
+    std_msgs::msg::String status;
+    status.data=std::string("{\"state\":\"")+state+"\",\"seed_stamp_ns\":"+
+        std::to_string(seed_ledger_.accepted_stamp_ns)+",\"request_stamp_ns\":"+
+        std::to_string(request_stamp)+"}";
+    quality_pub_->publish(status);
+  }
+
   void on_scan(const sensor_msgs::msg::PointCloud2& msg) {
     if (msg.header.frame_id.empty() || (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)) return;
+    // Simulation knows the spawn prior but its first odometry/seed arrives
+    // asynchronously. Do not first accept identity and then reset it. Real
+    // deployments retain automatic identity initialization unless requested.
+    if (require_initial_pose_ && seed_ledger_.accepted_stamp_ns == 0) return;
     const rclcpp::Time stamp(msg.header.stamp);
     const double age = (get_clock()->now() - stamp).seconds();
     if (age < -0.2 || age > max_age_) {
@@ -213,33 +222,28 @@ class GicpLocalizer final : public rclcpp::Node {
       auto target = Cloud::Ptr(new Cloud);
       crop.filter(*target);
       if (target->size() < 200) return;
-      gicp_.setInputSource(source);
-      gicp_.setInputTarget(target);
-      // Initialization/reseeding needs a broader search. Once odometry gives
-      // a close prediction, ignore distant correspondences (e.g. people or
-      // another face of nearby furniture) rather than pulling the pose to them.
-      const double correspondence=has_match_ ? std::min(initial_correspondence_,tracking_correspondence_) :
-                                             initial_correspondence_;
-      gicp_.setMaxCorrespondenceDistance(correspondence);
-      Cloud aligned;
-      gicp_.align(aligned, guess);
-      if (!gicp_.hasConverged()) return;
-      const auto quality = alignment_quality(
-          aligned, gicp_.getSearchMethodTarget(), correspondence*correspondence);
+      const auto match=g1_localization::align(gicp_,source,target,guess,!has_match_,match_options_);
+      const auto& quality=match.quality;
       const double fitness = quality.fitness;
-      const Matrix result = gicp_.getFinalTransformation();
+      const Matrix result = match.transform;
       const Matrix correction = result * guess.inverse();
       const Eigen::AngleAxisf angle(correction.block<3, 3>(0, 0));
-      const bool rejected = !std::isfinite(fitness) || fitness > max_fitness_ ||
-          quality.inliers < 100 || quality.inlier_ratio < min_inlier_ratio_ ||
-          correction.block<3, 1>(0, 3).norm() > max_correction_ ||
-          std::abs(angle.angle()) > max_rotation_;
-      // Small, observational diagnostics only. Keep the acceptance criteria unchanged.
+      const bool rejected = !match.accepted;
+      const bool initializing = !has_match_;
+      if (!rejected) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        map_odom_ = result * odom_body.inverse();
+        has_match_ = true;
+        last_match_time_ = get_clock()->now();
+      }
       if (quality_pub_->get_subscription_count() != 0) {
         std::ostringstream text;
         text << "{\"state\":\"" << (rejected ? "rejected" : "matched") << "\",\"fitness_m2\":";
         if (std::isfinite(fitness)) text << fitness; else text << "null";
         text << ",\"inlier_ratio\":" << quality.inlier_ratio
+             << ",\"seed_stamp_ns\":" << seed_ledger_.accepted_stamp_ns
+             << ",\"registration\":\"" << (match.wide ? "wide_refined" : "local_refined") << "\""
+             << ",\"static_points\":" << match.supported_points
              << ",\"source_stamp_s\":" << std::fixed << stamp.seconds() << "}";
         std_msgs::msg::String status;
         status.data = text.str();
@@ -249,7 +253,7 @@ class GicpLocalizer final : public rclcpp::Node {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
                              "GICP rejected: fitness %.3f, inliers %.1f%% (%zu/%zu), "
                              "all-points fitness %.3f, correction %.2f m / %.2f rad",
-                             fitness, quality.inlier_ratio * 100.0, quality.inliers, aligned.size(),
+                             fitness, quality.inlier_ratio * 100.0, quality.inliers, source->size(),
                              quality.all_points_fitness, correction.block<3, 1>(0, 3).norm(), angle.angle());
         if (!has_match_) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -257,17 +261,10 @@ class GicpLocalizer final : public rclcpp::Node {
         }
         return;
       }
-      const bool initializing = !has_match_;
-      {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        map_odom_ = result * odom_body.inverse();
-        has_match_ = true;
-        last_match_time_ = get_clock()->now();
-      }
       publish_pose(stamp, map_odom_ * odom_base, fitness);
       if (initializing) {
         RCLCPP_INFO(get_logger(), "GICP initialized: fitness %.3f, inliers %.1f%% (%zu/%zu)",
-                    fitness, quality.inlier_ratio * 100.0, quality.inliers, aligned.size());
+                    fitness, quality.inlier_ratio * 100.0, quality.inliers, source->size());
       }
     } catch (const std::exception& e) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
@@ -323,7 +320,9 @@ class GicpLocalizer final : public rclcpp::Node {
 
   double source_leaf_, map_radius_, min_height_, max_height_, max_range_;
   double min_interval_, max_age_, max_fitness_, max_correction_, max_rotation_, hold_time_;
-  double min_inlier_ratio_, initial_correspondence_, tracking_correspondence_;
+  double min_inlier_ratio_, initial_correspondence_, tracking_correspondence_, support_correspondence_;
+  g1_localization::Options match_options_;
+  g1_localization::SeedLedger seed_ledger_;
   Cloud::Ptr map_;
   pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> gicp_;
   tf2_ros::Buffer buffer_;
@@ -340,6 +339,7 @@ class GicpLocalizer final : public rclcpp::Node {
   rclcpp::Time last_processed_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_match_time_{0, 0, RCL_ROS_TIME};
   bool has_match_ = false;
+  bool require_initial_pose_ = false;
 };
 
 int main(int argc, char** argv) {

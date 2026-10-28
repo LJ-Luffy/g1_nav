@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTITION = f'g1_nav_sim_{os.getuid()}'
@@ -24,6 +25,43 @@ DDS_URI = ('<CycloneDDS><Domain id="any"><General>'
            '</General><Discovery>'
            '<ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>80</MaxAutoParticipantIndex>'
            '<Peers><Peer address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>')
+
+
+@dataclass
+class InitialPoseSeed:
+    """Startup handshake, never periodic localization correction.
+
+    Retry an unacknowledged request with the SAME timestamp/payload. The
+    receiver deduplicates it. A TF rejection permits a new measurement stamp;
+    a matching rejection does not require another seed (GICP keeps trying).
+    """
+    request_stamp_ns: int | None = None
+    confirmed: bool = False
+    matched: bool = False
+    last_sent: float = -math.inf
+
+    def ready(self, now):
+        return not (self.confirmed or self.matched) and now-self.last_sent >= 2.
+
+    def sent(self, stamp_ns, now):
+        self.request_stamp_ns, self.last_sent = stamp_ns, now
+
+    def observe(self, status):
+        if status.get('state') == 'matched':
+            self.matched = True
+        accepted = status.get('seed_stamp_ns')
+        if type(accepted) is int and accepted > 0:
+            # This may also acknowledge an operator's initial pose. Startup
+            # must not overwrite it while waiting for the first scan match.
+            self.confirmed = True
+        if self.request_stamp_ns is None:
+            return
+        if status.get('request_stamp_ns') == self.request_stamp_ns:
+            if status.get('state') == 'seed_rejected':
+                self.request_stamp_ns = None
+            elif status.get('state') == 'seed_superseded':
+                # A newer manual pose must never be overwritten by startup.
+                self.confirmed = True
 
 
 class WalkingDisplay:
@@ -363,7 +401,7 @@ def run():
             else:
                 self.imu_pub = self.create_publisher(Imu, '/livox/imu', 20)
                 self.seed_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
-                self.seed_done, self.estimated_odom = False, None
+                self.seed_handshake, self.pending_seed, self.estimated_odom = InitialPoseSeed(), None, None
                 self.create_subscription(Imu, '/simulation/imu', self.on_imu, best)
                 self.create_subscription(Odometry, '/odom', self.on_estimated_odom, best)
                 self.create_subscription(String, '/localization_status', self.on_localization, best)
@@ -452,24 +490,30 @@ def run():
 
         def on_localization(self, msg):
             try:
-                if json.loads(msg.data).get('state') == 'matched': self.seed_done = True
+                self.seed_handshake.observe(json.loads(msg.data))
             except (ValueError, TypeError): pass
 
         def seed_localization(self):
-            if self.seed_done or self.estimated_odom is None or self.seed_pub.get_subscription_count() == 0:
+            handshake = self.seed_handshake
+            now = time.monotonic()
+            if not handshake.ready(now) or self.estimated_odom is None or self.seed_pub.get_subscription_count() == 0:
                 return
-            stamp = self.estimated_odom.header.stamp
-            age = self.get_clock().now().nanoseconds*1e-9-stamp.sec-stamp.nanosec*1e-9
-            if not 0 <= age <= .4: return
-            # One known spawn pose, equivalent to the initial RViz estimate.
-            # Never re-seed after GICP has matched; no live truth pose is read.
-            seed = PoseWithCovarianceStamped()
-            seed.header.frame_id, seed.header.stamp = 'map', stamp
-            seed.pose.pose.position.x, seed.pose.pose.position.y = map(float, self.spawn_pose[:2])
-            seed.pose.pose.orientation.z = math.sin(float(self.spawn_pose[2])/2)
-            seed.pose.pose.orientation.w = math.cos(float(self.spawn_pose[2])/2)
-            seed.pose.covariance[0] = seed.pose.covariance[7] = .05
-            seed.pose.covariance[35] = .05
+            if handshake.request_stamp_ns is None:
+                stamp = self.estimated_odom.header.stamp
+                age = self.get_clock().now().nanoseconds*1e-9-stamp.sec-stamp.nanosec*1e-9
+                if not 0 <= age <= .4 or stamp.sec*10**9+stamp.nanosec <= 0: return
+                # One known spawn pose, equivalent to the initial RViz estimate.
+                # No live truth pose is read; preserve this request on retry.
+                seed = PoseWithCovarianceStamped()
+                seed.header.frame_id, seed.header.stamp = 'map', stamp
+                seed.pose.pose.position.x, seed.pose.pose.position.y = map(float, self.spawn_pose[:2])
+                seed.pose.pose.orientation.z = math.sin(float(self.spawn_pose[2])/2)
+                seed.pose.pose.orientation.w = math.cos(float(self.spawn_pose[2])/2)
+                seed.pose.covariance[0] = seed.pose.covariance[7] = .05
+                seed.pose.covariance[35] = .05
+                self.pending_seed = seed
+            seed = self.pending_seed
+            handshake.sent(seed.header.stamp.sec*10**9+seed.header.stamp.nanosec, now)
             self.seed_pub.publish(seed)
 
         def transform(self, parent, child, xyz, quat):

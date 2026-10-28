@@ -143,6 +143,7 @@ def generate(root, nav_template, source_root=None):
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_remove_passed_goals_action_bt_node',
         'nav2_is_path_valid_condition_bt_node', 'nav2_globally_updated_goal_condition_bt_node',
+        'nav2_truncate_path_action_bt_node',
         'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node',
         'nav2_back_up_action_bt_node', 'g1_navigation_bt']
@@ -153,13 +154,15 @@ def generate(root, nav_template, source_root=None):
     # reach those helpers, rather than silently using empty/default parameters.
     nav['/**'] = {'ros__parameters': {
         'recovery_footprint': json.dumps(padded),
+        'escape_body_footprint': json.dumps(hardware['footprint']),
         'recovery_goal_tolerance': navigation.get('xy_goal_tolerance', .1),
+        'recovery_progress_timeout': float(navigation.get('progress_timeout',6.)),
         'blocked_wait_timeout': float(navigation.get('blocked_wait_timeout', 0.)),
         'enable_backup_recovery': navigation.get('enable_backtrack_recovery', True)}}
     nav['behavior_server']['ros__parameters'] = {
         'use_sim_time': False, 'costmap_topic': 'local_costmap/costmap_raw',
         'footprint_topic': 'local_costmap/published_footprint', 'cycle_frequency': 10.0,
-        'behavior_plugins': ['backup'], 'backup': {'plugin': 'nav2_behaviors/BackUp'},
+        'behavior_plugins': ['escape'], 'escape': {'plugin': 'g1_navigation/G1Escape'},
         'global_frame': 'odom', 'robot_base_frame': 'base_footprint',
         'transform_tolerance': .20, 'simulate_ahead_time': 2.0}
 
@@ -191,13 +194,20 @@ def generate(root, nav_template, source_root=None):
     controller['FollowPath'] = {
         'plugin': ('g1_navigation::G1HeadingController' if natural
                    else 'nav2_mppi_controller::MPPIController'),
-        'time_steps': 35, 'model_dt': 0.10, 'batch_size': 600,
+        'time_steps': 35, 'model_dt': 0.10, 'batch_size': 1000,
+        # Retain the measured smoother exploration widths. Upstream's larger
+        # defaults increased terminal wandering in the same G1 regression.
+        # Its default batch count adds candidate diversity without wider jumps.
         'vx_std': 0.12, 'vy_std': 0.10, 'wz_std': 0.16,
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
         'vy_max': max_y, 'wz_max': max_yaw,
         # Humble/Nav2 1.1 的 MPPI 不读取 ax/ay/az 参数；加速度由下游平滑器约束。
         # Retain enough path for the full 3.5 s prediction at the speed limit.
         'iteration_count': 1, 'prune_distance': max(1.5, max_x*35*.10+.25),
+        # One additional native soft-reset batch stays inside the same control
+        # calculation. It may find a valid corner trajectory without emitting
+        # a stop pulse; exhausted searches still fail and stop normally.
+        'retry_attempt_limit': 2,
         'transform_tolerance': 0.3, 'temperature': 0.3, 'gamma': 0.015,
         # 候选轨迹显示抽稀，限制RViz接收和渲染开销。
         'motion_model': 'Omni', 'visualize': True,
@@ -205,13 +215,19 @@ def generate(root, nav_template, source_root=None):
         'critics': ['ConstraintCritic', 'CostCritic', 'GoalCritic', 'GoalAngleCritic',
                     'PathAlignCritic', 'PathFollowCritic', 'TwirlingCritic', 'G1MotionCritic'],
         'ConstraintCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 4.0},
+        # Nav2's upstream replacement for ObstaclesCritic (#4057/#4090):
+        # rank clearance by centre cost while collision-checking the rectangle.
+        # A footprint edge entering the inscribed band must not flatten all
+        # nearby trajectory scores to the same inferred distance.
         'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
                        'critical_cost': 300.0, 'consider_footprint': True,
-                       'collision_cost': 1000000.0, 'near_goal_distance': 0.7},
+                       'collision_cost': 1000000.0, 'near_goal_distance': .5},
         'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                        'threshold_to_consider': 1.4},
         'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
-                            'threshold_to_consider': goal_heading_distance},
+                            # Final-yaw scoring starts with precision approach,
+                            # not while there is still 0.8 m of path to follow.
+                            'threshold_to_consider': 0.5},
         'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
                             'max_path_occupancy_ratio': 0.05,
                             'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
@@ -222,23 +238,22 @@ def generate(root, nav_template, source_root=None):
                              # the remaining route is a clear straight line.
                              'offset_from_furthest': 5, 'threshold_to_consider': 0.5},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
-        # 远处偏好有效运动；近处同时收敛位置和朝向，再停车验证。
+        # 保留指令连续性、净空直线巡航和末段位姿评分；路线进度交给原生评分。
         'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
                            'command_change_weight': 0.05,
+                           # Bounded preference only in clear, straight transit;
+                           # turn/obstacle/final-approach scoring remains primary.
+                           'cruise_cost_weight': 0.8,
                            'linear_acceleration': acc_x, 'lateral_acceleration': acc_y,
                            'angular_acceleration': acc_yaw,
-                           'minimum_speed': navigation.get('minimum_motion_speed', 0.12),
                            'near_goal_distance': 0.5,
                            'lateral_cost_weight': 5.0 if natural else 0.0,
-                           'lateral_fade_distance': max(0.8, goal_heading_distance),
-                           'heading_rotation_speed': 0.15 if natural else 0.0},
+                           'lateral_fade_distance': max(0.8, goal_heading_distance)},
     }
     if natural:
         follow = controller['FollowPath']
         follow.update(
-            heading_align_threshold=navigation.get('heading_align_threshold', 0.70),
-            heading_release_threshold=navigation.get('heading_release_threshold', 0.26),
-            heading_lookahead=0.60, goal_heading_distance=goal_heading_distance,
+            goal_heading_distance=goal_heading_distance,
             heading_linear_acceleration=acc_x, heading_lateral_acceleration=acc_y,
             heading_angular_acceleration=acc_yaw, precision_approach_distance=0.60)
         follow['critics'].extend(['PathAngleCritic', 'PreferForwardCritic'])
@@ -268,9 +283,7 @@ def generate(root, nav_template, source_root=None):
             'use_rotate_to_heading': True, 'allow_reversing': False,
             'max_angular_accel': acc_yaw, 'rotate_to_heading_angular_vel': max_yaw,
             'max_robot_pose_search_dist': 5.0, 'wz_max': max_yaw, 'vx_max': max_x,
-            'heading_align_threshold': navigation['heading_align_threshold'],
-            'heading_release_threshold': navigation['heading_release_threshold'],
-            'heading_lookahead': .6, 'goal_heading_distance': navigation['goal_heading_distance'],
+            'goal_heading_distance': navigation['goal_heading_distance'],
             'heading_linear_acceleration': acc_x, 'heading_lateral_acceleration': acc_y,
             'heading_angular_acceleration': acc_yaw}
 
@@ -287,7 +300,7 @@ def generate(root, nav_template, source_root=None):
         cost['inflation_layer'].update(inflation_radius=hardware['inflation_radius'],
                                        cost_scaling_factor=hardware.get('cost_scaling_factor', 3.0))
         cost['obstacle_layer'] = {
-            'plugin': 'nav2_costmap_2d::ObstacleLayer', 'enabled': True,
+            'plugin': 'g1_navigation::ConfirmedObstacleLayer', 'enabled': True,
             # Joint/mesh filtering already removes the body. Clearing the
             # padded footprint would also erase a real table edge while turning.
             'footprint_clearing_enabled': False,
@@ -295,25 +308,28 @@ def generate(root, nav_template, source_root=None):
             'combination_method': 1,
             # 离地高度已在点云阶段筛选；此处接收全部地图坐标Z值。
             'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
-            'observation_sources': 'obstacle_points clearing_points',
-            'obstacle_points': {
-                'topic': '/livox/obstacle_marking_points', 'data_type': 'PointCloud2',
-                'marking': True, 'clearing': False,
+            # One labelled scan supplies both hits and real free rays. The
+            # native marking pass is disabled; the layer reads the obstacle
+            # flag before clearing, so topics from different scans cannot mix.
+            'use_obstacle_flag': True,
+            'clearing_confirmations': hardware['obstacle_clear_confirmations'],
+            'clearing_window': hardware['obstacle_clear_window'],
+            'memory_time': hardware['obstacle_memory_time'],
+            'far_memory_time': 0.8,
+            'near_obstacle_hold_distance': 0.9,
+            'max_observation_age': hardware['sensor_timeout'],
+            'observation_sources': 'navigation_points',
+            'navigation_points': {
+                'topic': '/livox/obstacle_points', 'data_type': 'PointCloud2',
+                'marking': False, 'clearing': True,
                 'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
                 'obstacle_min_range': hardware['collision_guard']['min_range'],
                 'obstacle_max_range': min(8.0, hardware['scan_max_range']),
                 'raytrace_min_range': 0.0,
                 'raytrace_max_range': min(10.0, hardware['scan_max_range']),
-                'observation_persistence': 0.0,
-                'expected_update_rate': hardware['sensor_timeout']},
-            # Ground returns prove free space but must not become obstacles.
-            'clearing_points': {
-                'topic': '/livox/obstacle_points', 'data_type': 'PointCloud2',
-                'marking': False, 'clearing': True,
-                'min_obstacle_height': -10.0, 'max_obstacle_height': 10.0,
-                'raytrace_min_range': 0.0,
-                'raytrace_max_range': min(10.0, hardware['scan_max_range']),
-                'observation_persistence': 0.0,
+                # Buffer at most the existing safety deadline; the layer also
+                # checks original stamps and consumes each scan only once.
+                'observation_persistence': hardware['sensor_timeout'],
                 'expected_update_rate': hardware['sensor_timeout']}}
         if name == 'local_costmap':
             cost.update(global_frame='odom', width=8, height=8,
@@ -329,15 +345,16 @@ def generate(root, nav_template, source_root=None):
                         plugins=['static_layer', 'obstacle_layer', 'inflation_layer'])
 
     nav['planner_server']['ros__parameters']['GridBased'] = {
-        # 规划终点的偏差应小于到达容差，不能把 25 cm 外的近似终点当成目标。
-        'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': min(0.05, xy_tolerance / 2),
+        # Search inside the SAME allowed position tolerance, not an extra
+        # half-tolerance that rejects an otherwise valid station near a bench.
+        'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': xy_tolerance,
         'downsample_costmap': False, 'allow_unknown': False,
         'max_iterations': 250000, 'max_on_approach_iterations': 1000,
         'max_planning_time': 2.0, 'cost_travel_multiplier': 2.0}
     nav['planner_server']['ros__parameters']['expected_planner_frequency'] = 1.0
     if navigation['global_planner'] == 'navfn':
         nav['planner_server']['ros__parameters']['GridBased'] = {
-            'plugin': 'nav2_navfn_planner/NavfnPlanner', 'tolerance': min(.05, xy_tolerance/2),
+            'plugin': 'nav2_navfn_planner/NavfnPlanner', 'tolerance': xy_tolerance,
             'allow_unknown': False, 'use_astar': False}
 
     # 2D搜索只检查内切圆。复核矩形在行进路段能否通过，失败则重新搜索绕路；

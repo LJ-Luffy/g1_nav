@@ -85,3 +85,21 @@ TEST_F(PrecisionPlugin, OrdinaryResetWithoutOriginalReferenceRemainsConservative
   for(int i=0;i<8;++i) {at(10.+i*.1);EXPECT_FALSE(checker->isGoalReached(goal,goal,stopped));}
   checker->reset();at(10.8);EXPECT_FALSE(checker->isGoalReached(goal,goal,stopped));
 }
+TEST_F(PrecisionPlugin, CurrentControlErrorAndArrivalCannotUseDifferentMapCorrections) {
+  auto* consumer=dynamic_cast<g1_navigation::GoalReferenceConsumer*>(checker.get());
+  ASSERT_NE(consumer,nullptr);
+  const auto query=pose(1.,2.),historical_goal=pose(1.20,2.);
+  bool reached=false;
+  for(int i=0;i<=10;++i) {
+    at(10.+i*.1);if(i%3==0)checker->reset();reference();
+    consumer->setGoalError(.042,.058); // Current pose: 4.2 cm, 3.3 degrees.
+    reached|=checker->isGoalReached(query,historical_goal,stopped);
+  }
+  EXPECT_TRUE(reached);
+  // A consumed observation must never be reused, even with unchanged poses.
+  at(11.1);EXPECT_FALSE(checker->isGoalReached(query,historical_goal,stopped));
+  at(11.2);reference();consumer->setGoalError(.071,0.);
+  EXPECT_FALSE(checker->isGoalReached(query,query,stopped)); // Still 7.1 cm away.
+  at(11.3);reference();consumer->setGoalError(std::numeric_limits<double>::quiet_NaN(),0.);
+  EXPECT_FALSE(checker->isGoalReached(query,query,stopped));
+}

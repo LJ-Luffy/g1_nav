@@ -166,10 +166,27 @@ def self_filter_geometry(root, profile_name):
                 self_filter_joint_count=profile['expected_joint_count'])
 
 
+def cloud_converter_parameters(config, navigation=False, geometry=None, use_sim_time=False):
+    """One perception contract for hardware and both simulation backends."""
+    sensor_rotation, sensor_translation = sensor_in_base(config)
+    return {
+        'use_sim_time': use_sim_time,
+        'min_range': config['scan_min_range'],
+        'navigation_min_range': config.get('collision_guard', {}).get('min_range', 0.20),
+        'max_range': config['scan_max_range'],
+        'navigation_filter': navigation,
+        'obstacle_min_height': config['obstacle_min_height'],
+        'obstacle_max_height': config['obstacle_max_height'],
+        'sensor_in_base_translation': sensor_translation.tolist(),
+        'sensor_in_base_rotation': sensor_rotation.reshape(-1).tolist(),
+        'max_navigation_cloud_age': float(config['sensor_timeout']),
+        'self_filter_footprint': [float(value) for point in config.get('body_footprint', config['footprint']) for value in point],
+        **(geometry or {})}
+
+
 def frontend(root, config, navigation=False, self_filter_profile=None):
     folder = root / 'config'
     generated = folder / 'generated'
-    sensor_rotation, sensor_translation = sensor_in_base(config)
     self_geometry = self_filter_geometry(root, self_filter_profile) if self_filter_profile else {}
     return [
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
@@ -182,18 +199,8 @@ def frontend(root, config, navigation=False, self_filter_profile=None):
              output='screen', parameters=[str(generated / 'fastlio.yaml')]),
         python_process(root, 'odom_adapter.py', folder / 'hardware.yaml'),
         Node(package='g1_navigation', executable='livox_cloud_converter',
-             name='livox_cloud_converter', output='screen', parameters=[{
-                 'min_range': config['scan_min_range'],
-                 'navigation_min_range': config.get('collision_guard', {}).get('min_range', 0.20),
-                 'max_range': config['scan_max_range'],
-                 'navigation_filter': navigation,
-                 'obstacle_min_height': config['obstacle_min_height'],
-                 'obstacle_max_height': config['obstacle_max_height'],
-                 'sensor_in_base_translation': sensor_translation.tolist(),
-                 'sensor_in_base_rotation': sensor_rotation.reshape(-1).tolist(),
-                 'max_navigation_cloud_age': float(config['sensor_timeout']),
-                 'self_filter_footprint': [float(value) for point in config.get('body_footprint', config['footprint']) for value in point],
-                 **self_geometry}])]
+             name='livox_cloud_converter', output='screen',
+             parameters=[cloud_converter_parameters(config, navigation, self_geometry)])]
 
 
 def mapping_backend(root):

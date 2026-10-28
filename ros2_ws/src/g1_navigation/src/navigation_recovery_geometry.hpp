@@ -3,10 +3,19 @@
 #include <cmath>
 #include <cstddef>
 #include <queue>
+#include <optional>
+#include <string>
+#include <limits>
 #include <utility>
 #include <vector>
 
 namespace g1_navigation::recovery {
+inline constexpr double escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.10;
+// A 20 cm escape is not an appropriate substitute for a few centimetres of
+// final pose correction. Leave that region to the collision-checked controller.
+inline bool translationRecoveryNeeded(double goal_distance,double tolerance) {
+  return std::isfinite(goal_distance+tolerance) && goal_distance > std::max(.15,2*tolerance);
+}
 using Point = std::pair<double, double>;
 
 // Raw STATIC occupancy or live local costs, never an inflated static map.
@@ -70,9 +79,194 @@ inline bool poseFree(const Grid& grid, const std::vector<Point>& body, double x,
   return true;
 }
 
+struct SensorInterruption {
+  double began=std::numeric_limits<double>::quiet_NaN();
+  bool retain(bool healthy, bool following, double now) {
+    if(healthy||!following){began=std::numeric_limits<double>::quiet_NaN();return false;}
+    if(!std::isfinite(began)||now<began)began=now;
+    // Only retain the Action, never permission to move: the final gate has
+    // already stopped output and keeps its original sensor deadline.
+    return now-began<.25;
+  }
+};
+
+// Use actual odom displacement, not an MPPI exception or the requested
+// velocity, as evidence of being stuck. Match the native progress checker:
+// 3 cm or 0.05 rad is progress; require its full 6 s window and a retry.
+struct StuckEvidence {
+  double x=0,y=0,yaw=0,at=0;
+  unsigned failures=0;
+  bool valid=false;
+  void observe(double px,double py,double angle,double now) {
+    if(!std::isfinite(px+py+angle+now)){valid=false;failures=0;return;}
+    const double turn=std::remainder(angle-yaw,2*M_PI);
+    if(!valid||now<at||std::hypot(px-x,py-y)>=.03||std::abs(turn)>=.05) {
+      x=px;y=py;yaw=angle;at=now;failures=0;valid=true;
+    }
+  }
+  bool persistent(double now,double duration=6.) const {return valid&&failures>=2&&now-at>=duration;}
+};
+
+struct Contacts { std::vector<int> cells; double area=0; bool unknown=false; };
+inline double pointClearance(const std::vector<Point>& polygon,double x,double y) {
+  double distance=std::numeric_limits<double>::infinity();bool inside=false;
+  for(size_t i=0;i<polygon.size();++i) {
+    const auto [ax,ay]=polygon[i];const auto [bx,by]=polygon[(i+1)%polygon.size()];
+    const double dx=bx-ax,dy=by-ay,length=dx*dx+dy*dy;
+    if(length<1e-12)continue;
+    const double f=std::clamp(((x-ax)*dx+(y-ay)*dy)/length,0.,1.);
+    distance=std::min(distance,std::hypot(x-ax-f*dx,y-ay-f*dy));
+    if((ay>y)!=(by>y))inside^=x<ax+dx*(y-ay)/dy;
+  }
+  return inside?-distance:distance;
+}
+inline double clippedCellArea(std::vector<Point> polygon,int x,int y) {
+  for(int edge=0;edge<4;++edge) {
+    const bool axis=edge<2;const double bound=axis?x+(edge==1):y+(edge==3);
+    const bool lower=edge==0||edge==2;
+    std::vector<Point> clipped;
+    for(size_t i=0;i<polygon.size();++i) {
+      const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];
+      const double av=(axis?a.first:a.second)-bound,bv=(axis?b.first:b.second)-bound;
+      const bool ai=lower?av>=0:av<=0,bi=lower?bv>=0:bv<=0;
+      if(ai)clipped.push_back(a);
+      if(ai!=bi) {
+        const double f=av/(av-bv);
+        clipped.emplace_back(a.first+f*(b.first-a.first),a.second+f*(b.second-a.second));
+      }
+    }
+    polygon=std::move(clipped);if(polygon.empty())return 0;
+  }
+  double area=0;
+  for(size_t i=0;i<polygon.size();++i) {
+    const auto a=polygon[i],b=polygon[(i+1)%polygon.size()];area+=a.first*b.second-b.first*a.second;
+  }
+  return std::abs(area)*.5;
+}
+inline Contacts contacts(const Grid& grid,const std::vector<Point>& body,double x,double y,double yaw) {
+  Contacts out;
+  if(!grid.valid()||body.size()<3||!std::isfinite(x+y+yaw)){out.unknown=true;return out;}
+  const double c=std::cos(yaw),s=std::sin(yaw);
+  std::vector<Point> polygon;double minx=1e30,miny=1e30,maxx=-1e30,maxy=-1e30;
+  for(const auto& [bx,by]:body) {
+    auto p=grid.local(x+c*bx-s*by,y+s*bx+c*by);polygon.push_back(p);
+    minx=std::min(minx,p.first);miny=std::min(miny,p.second);maxx=std::max(maxx,p.first);maxy=std::max(maxy,p.second);
+  }
+  if(minx<0||miny<0||maxx>=grid.width||maxy>=grid.height){out.unknown=true;return out;}
+  for(int iy=int(miny);iy<=int(maxy);++iy)for(int ix=int(minx);ix<=int(maxx);++ix) {
+    const int at=iy*grid.width+ix;
+    if(!grid.blocked(at)||!overlapsCell(polygon,ix,iy))continue;
+    if(grid.cells[at]==grid.unknown)out.unknown=true;
+    out.cells.push_back(at);out.area+=clippedCellArea(polygon,ix,iy)*grid.resolution*grid.resolution;
+  }
+  return out;
+}
+
+// Only a clipped boundary square may become a candidate for the independent
+// raw-point preflight. This is NOT permission to move. An occupied centre
+// inside the body or unknown space cannot enter this precise-exit branch.
+inline bool boundaryContacts(const Grid& grid,const std::vector<Point>& body,
+    double x,double y,double yaw,const Contacts& hit) {
+  if(hit.unknown)return false;
+  const auto [cx,cy]=grid.local(x,y);const double angle=yaw-grid.yaw,c=std::cos(angle),s=std::sin(angle);
+  for(int at:hit.cells) {
+    const double dx=(at%grid.width+.5-cx)*grid.resolution,dy=(at/grid.width+.5-cy)*grid.resolution;
+    if(pointClearance(body,c*dx+s*dy,-s*dx+c*dy)<=0)return false;
+  }
+  return true;
+}
+
+// Strict grid fit is the default. A raw_candidate permits only decreasing
+// contact with the ORIGINAL boundary squares, without new body contacts.
+// It MUST pass independent raw-point preflight before motion, and continuous
+// clearance/braking checks during motion. The full padded endpoint must fit.
+// Unknown space is never an escape route. No map cells are modified.
+inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
+    const std::vector<Point>& padded,double x,double y,double yaw,double dx,double dy,double dyaw=0.,
+    std::string* failure=nullptr,bool raw_candidate=false) {
+  const auto deny=[&](const char* why){if(failure)*failure=why;return false;};
+  const double length=std::hypot(dx,dy);
+  if(!std::isfinite(length+dyaw)||length>escapeMaxDistance+.06||std::abs(dyaw)>.16)return deny("request_bounds");
+  const auto initial_body=contacts(grid,body,x,y,yaw);
+  const bool start_fits=raw_candidate?boundaryContacts(grid,body,x,y,yaw,initial_body):poseFree(grid,body,x,y,yaw);
+  if(!start_fits)return deny("body_start");
+  const auto initial_padding=contacts(grid,padded,x,y,yaw);
+  if(initial_padding.unknown)return deny("start_unknown");
+  bool cleared=false;
+  const int steps=std::max(1,int(std::ceil(length/std::min(.02,grid.resolution/3))));
+  const int turns=std::max(1,int(std::ceil(std::abs(dyaw)/.025)));
+  std::vector<double> previous_area(turns+1,initial_padding.area);
+  std::vector<double> previous_body_area(turns+1,initial_body.area);
+  for(int k=0;k<=steps;++k) {
+    const double f=double(k)/steps,px=x+f*dx,py=y+f*dy;
+    bool all_clear=true;
+    // Cover the entire correction-angle envelope, not just its final pose.
+    for(int j=0;j<=turns;++j) {
+      const double angle=yaw+dyaw*j/turns;
+      if(raw_candidate) {
+        const auto hit=contacts(grid,body,px,py,angle);
+        if(!boundaryContacts(grid,body,px,py,angle,hit)||hit.area>previous_body_area[j]+1e-9||
+            std::any_of(hit.cells.begin(),hit.cells.end(),[&](int at) {
+              return !std::binary_search(initial_body.cells.begin(),initial_body.cells.end(),at);
+            }))return deny("body_sweep");
+        previous_body_area[j]=hit.area;
+      }else if(!poseFree(grid,body,px,py,angle))return deny("body_sweep");
+      const auto hit=contacts(grid,padded,px,py,angle);
+      if(hit.unknown)return deny("unknown_sweep");
+      // Recovery must exit the current tight spot. Do not first move deeper
+      // toward a chair/person merely because the far endpoint looks clear.
+      // With precise preflight, actual per-point clearance/braking determines
+      // approach, not the overlap area of an enlarged 5 cm raster square.
+      if(!raw_candidate&&hit.area>previous_area[j]+1e-9)return deny("padding_approach");
+      previous_area[j]=hit.area;
+      all_clear=all_clear&&hit.cells.empty();
+    }
+    cleared=all_clear;
+  }
+  return cleared ? true : deny("padded_endpoint");
+}
+
+struct Escape { double dx=0,dy=0,score=-1e30; };
+inline unsigned escapeSector(double dx,double dy) {
+  int sector=int(std::lround(std::atan2(dy,dx)/(M_PI/4)));
+  return unsigned((sector+8)%8);
+}
+inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<Point>& body,
+    const std::vector<Point>& padded,double x,double y,double yaw,Point goal) {
+  if(!grid.valid()||!boundaryContacts(grid,body,x,y,yaw,contacts(grid,body,x,y,yaw)))return {};
+  double hx=0,hy=0;
+  for(const auto& p:padded){hx=std::max(hx,std::abs(p.first));hy=std::max(hy,std::abs(p.second));}
+  const std::vector<Point> nearby{{hx+.25,hy+.25},{hx+.25,-hy-.25},{-hx-.25,-hy-.25},{-hx-.25,hy+.25}};
+  if(contacts(grid,nearby,x,y,yaw).cells.empty())return {}; // Distant blockage: wait, not shuffle.
+  std::vector<Escape> choices;
+  for(double distance:{.20,.30,.40,escapeMaxDistance})for(double angle:{0.,M_PI,M_PI_2,-M_PI_2,M_PI/4,-M_PI/4,3*M_PI/4,-3*M_PI/4}) {
+    const double dx=distance*std::cos(yaw+angle),dy=distance*std::sin(yaw+angle);
+    if(!escapePathFree(grid,body,padded,x,y,yaw,dx,dy,0.,nullptr,true))continue;
+    const double ex=x+dx,ey=y+dy;double clearance=.75;
+    const auto [cx,cy]=grid.local(ex,ey);const int radius=int(std::ceil(1./grid.resolution));
+    for(int gy=std::max(0,int(cy)-radius);gy<=std::min(int(grid.height)-1,int(cy)+radius);++gy)
+      for(int gx=std::max(0,int(cx)-radius);gx<=std::min(int(grid.width)-1,int(cx)+radius);++gx)
+        if(grid.blocked(gy*grid.width+gx))
+          clearance=std::min(clearance,std::hypot(gx+.5-cx,gy+.5-cy)*grid.resolution);
+    const double progress=std::hypot(goal.first-x,goal.second-y)-std::hypot(goal.first-ex,goal.second-ey);
+    const double score=2*clearance+.15*progress-.05*distance;
+    choices.push_back(Escape{dx,dy,score});
+  }
+  std::stable_sort(choices.begin(),choices.end(),[](const auto& a,const auto& b){
+    const double da=std::hypot(a.dx,a.dy),db=std::hypot(b.dx,b.dy);
+    return std::abs(da-db)>.01 ? da<db : a.score>b.score;
+  });
+  return choices;
+}
+inline std::optional<Escape> selectEscape(const Grid& grid,const std::vector<Point>& body,
+    const std::vector<Point>& padded,double x,double y,double yaw,Point goal) {
+  const auto choices=escapeCandidates(grid,body,padded,x,y,yaw,goal);
+  return choices.empty()?std::optional<Escape>{}:choices.front();
+}
+
 // 2D A* only checks the inscribed circle, not the full body. Audit the
 // ordinary forward-facing TRANSIT route with the same padded rectangle as
-// the local controller. Departure and the final 50 cm remain under the live
+// the local controller. Only the first 20 cm and final 50 cm remain under the live
 // local controller, which can rotate/translate into the requested final pose.
 // Sample between path vertices too; a sparse route must not jump over a cell.
 inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Point>& body,
@@ -88,7 +282,7 @@ inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Poi
     const int steps=std::max(1,int(std::ceil(length/step)));
     for(int k=0;k<=steps;++k) {
       const double f=double(k)/steps,x=ax+f*(bx-ax),y=ay+f*(by-ay);
-      if(std::hypot(x-path.front().first,y-path.front().second)<.50||
+      if(std::hypot(x-path.front().first,y-path.front().second)<.20||
          std::hypot(x-path.back().first,y-path.back().second)<.50)continue;
       if(!poseFree(grid,body,x,y,yaw)&&
           (blocked.empty()||std::hypot(x-blocked.back().first,y-blocked.back().second)>.12))

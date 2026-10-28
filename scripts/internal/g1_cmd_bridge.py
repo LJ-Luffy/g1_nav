@@ -10,10 +10,12 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import Twist, TwistStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
+from nav_msgs.srv import GetPlan
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from common import read_config_argument, validate_config, rotation_from_quaternion
-from motion_safety import MotionSafety, pointcloud_xyz, ramp_rearmed_command
+from motion_safety import (MotionSafety, pointcloud_xyz, ramp_rearmed_command, ESCAPE_MAX_TIME,
+                           read_navigation_fsm, acquire_command_lock, SdkSendMetrics)
 
 PROTECTION_REASONS = {
     'collision_stopping_distance': '当前速度或候选指令的制动扫掠接近实测障碍',
@@ -54,6 +56,8 @@ class CommandBridge(Node):
         self.last_approved_ros=None
         self.controller_received = -math.inf
         self.controller_zero = True
+        self.controller_invalid = False
+        self.nav2_zero_count = 0
         self.safety = MotionSafety(config)
         self.marking_received = -math.inf
         self.marking_stamp = -math.inf
@@ -61,6 +65,15 @@ class CommandBridge(Node):
         self.output_lock = threading.Lock()
         self.output_stop = threading.Event()
         self.safe_output = ((0.0, 0.0, 0.0), -math.inf)
+        self.output_reason = 'startup'
+        self.diagnostics_lock = threading.Lock()
+        self.send_metrics = SdkSendMetrics()
+        self.fsm_id = None
+        self.fsm_read_code = None
+        self.fsm_read_at = -math.inf
+        self.command_lock = None
+        self.mode_client = None
+        self.mode_thread = None
         self.sdk_code = None
         self.output_thread = None
         self.measured_velocity = None
@@ -74,44 +87,55 @@ class CommandBridge(Node):
         self.last_sdk_log = -math.inf
         self.last_status = -math.inf
         self.input_metrics = {}
+        self.escape_intent = None
+        self.escape_received = -math.inf
         self.status_publisher = self.create_publisher(String, '/g1_cmd_status', 10)
         # Gazebo consumes only approved output; this topic never invokes the SDK.
         self.safe_command_publisher = self.create_publisher(TwistStamped, '/cmd_vel_safe', 1)
-        # 原始控制、平滑速度、里程计、两路过滤点云和定位共同组成停车条件。
+        # 避碰用的标记点云是感知时效依据；清障丢帧只会保留旧障碍。
         self.create_subscription(Twist, '/cmd_vel', self.on_command, 1)
         self.create_subscription(Twist, '/cmd_vel_nav', self.on_controller_command, 1)
         simulation = self.get_parameter('use_sim_time').value and config.get('simulation')
         sensor_qos = QoSProfile(depth=2 if simulation else 1, reliability=(
             ReliabilityPolicy.RELIABLE if simulation else ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Odometry, '/odom', self.on_odom, sensor_qos)
-        cloud_topic = self.declare_parameter('cloud_topic', '/livox/points').value
-        # The isolated simulator offers reliable dense clouds. A best-effort
-        # reader cannot request missing UDP fragments, even with a reliable
-        # writer, and was intermittently tripping the unchanged freshness gate.
-        cloud_qos = QoSProfile(depth=1, reliability=(ReliabilityPolicy.RELIABLE
+        cloud_qos = QoSProfile(depth=3 if simulation else 1, reliability=(ReliabilityPolicy.RELIABLE
             if simulation
             else ReliabilityPolicy.BEST_EFFORT))
-        self.create_subscription(PointCloud2, cloud_topic, self.on_cloud, cloud_qos)
         self.create_subscription(PointCloud2, '/livox/obstacle_marking_points', self.on_marking, cloud_qos)
         self.create_subscription(PoseWithCovarianceStamped, '/localization_pose', self.on_localization, 1)
+        self.create_subscription(String, '/g1_navigation/recovery_status', self.on_recovery, 1)
+        self.create_service(GetPlan, '/g1_navigation/check_escape', self.check_escape)
         if not self.dry_run:
             # 只有显式启用真实运动后才校验硬件并初始化宇树 SDK。
             validate_config(config, require_verified=True)
-            from unitree_sdk2py.core.channel import ChannelFactoryInitialize
-            from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
-            ChannelFactoryInitialize(0, config['network_interface'])
-            client = LocoClient()
-            client.SetTimeout(2.0)
-            client.Init()
-            code, fsm = client.GetFsmId()
-            # 仅接受允许调用速度接口的 G1 行走状态（FSM 500/501）。
-            if code != 0 or fsm not in (500, 501):
-                raise RuntimeError(f'G1 行走服务尚未就绪：code={code}, fsm={fsm}。需先确认本机固件接口和遥控器的行走状态')
-            client.SetTimeout(0.1)
-            self.client = client
-            self.output_thread = threading.Thread(target=self.send_loop, name='g1-velocity-watchdog', daemon=True)
-            self.output_thread.start()
-            self.get_logger().info('G1 速度接口已连接，等待有效的导航指令、点云、里程计和定位')
+            self.command_lock = acquire_command_lock(config['network_interface'])
+            try:
+                from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+                from unitree_sdk2py.g1.loco.g1_loco_client import LocoClient
+                ChannelFactoryInitialize(0, config['network_interface'])
+                client = LocoClient()
+                client.SetTimeout(2.0)
+                client.Init()
+                # 只准入已有运控状态；不调用 SetFsmId 切模式。
+                fsm = read_navigation_fsm(client.GetFsmId)
+                self.fsm_id, self.fsm_read_code, self.fsm_read_at = fsm, 0, time.monotonic()
+                client.SetTimeout(0.1)
+                self.mode_client = LocoClient()
+                self.mode_client.SetTimeout(0.2)
+                self.mode_client.Init()
+                self.client = client
+                self.output_thread = threading.Thread(target=self.send_loop, name='g1-velocity-watchdog', daemon=True)
+                self.mode_thread = threading.Thread(target=self.observe_mode, name='g1-mode-observer', daemon=True)
+                self.output_thread.start()
+                self.mode_thread.start()
+            except BaseException as error:
+                # 未捕获的Python traceback只出现在终端；明确写入ROS日志以便复查。
+                self.get_logger().error(f'G1速度接口启动失败，未启用导航运动：{error}')
+                self.stop()
+                raise
+            self.get_logger().info(
+                f'G1 速度接口已连接，FSM={fsm}；等待有效的导航指令、点云、里程计和定位')
         else:
             self.get_logger().info('dry_run=true：只显示拟输出速度，不创建 G1 SDK 连接')
         # 20 Hz 更新输出，并持续执行超时检查。
@@ -133,7 +157,7 @@ class CommandBridge(Node):
     def reject(self, name, reason):
         self.received[name] = -math.inf
         self.invalid_inputs[name] = reason
-        self.set_output((0.0, 0.0, 0.0))
+        self.set_output((0.0, 0.0, 0.0), reason='invalid_'+name)
 
     def remember_stamp(self, name, stamp):
         self.stamps[name] = stamp.sec + stamp.nanosec * 1e-9
@@ -149,7 +173,7 @@ class CommandBridge(Node):
         self.last_valid_stamps[name] = value
         return True
 
-    def set_output(self, output, checked_at=None):
+    def set_output(self, output, checked_at=None, reason=None):
         if not any(output):
             # A callback can send an immediate stop between output ticks.
             # The next acceleration ramp must start at that actual zero too.
@@ -157,6 +181,31 @@ class CommandBridge(Node):
             self.last_approved_ros = self.get_clock().now().nanoseconds * 1e-9
         with self.output_lock:
             self.safe_output = tuple(output), time.monotonic() if checked_at is None else checked_at
+            self.output_reason = 'motion' if any(output) else (reason or 'command_zero')
+
+    def observe_mode(self):
+        # 1 Hz只读诊断，独立RPC客户端；不阻塞20 Hz速度发送，也不自动切模式。
+        while not self.output_stop.is_set():
+            started = time.monotonic()
+            try:
+                code, fsm = self.mode_client.GetFsmId()
+            except Exception:
+                code, fsm = 'exception', None
+            with self.diagnostics_lock:
+                self.fsm_read_code = code
+                if code == 0 and type(fsm) is int:
+                    self.fsm_id, self.fsm_read_at = fsm, time.monotonic()
+            self.output_stop.wait(max(0., 1.-(time.monotonic()-started)))
+
+    def control_diagnostics(self, now):
+        result = dict(nav2_zero_count=self.nav2_zero_count)
+        if self.client is not None:
+            with self.diagnostics_lock:
+                now = time.monotonic()
+                result.update(self.send_metrics.snapshot(now), fsm_id=self.fsm_id,
+                              fsm_read_code=self.fsm_read_code,
+                              fsm_age_s=now-self.fsm_read_at if math.isfinite(self.fsm_read_at) else None)
+        return result
 
     def send_loop(self):
         # DDS callbacks, parsing, rendering and the ROS executor cannot keep a
@@ -165,30 +214,40 @@ class CommandBridge(Node):
             started = time.monotonic()
             with self.output_lock:
                 output, checked = self.safe_output
+                reason = self.output_reason
             if not 0 <= started - checked <= 0.15:
                 output = (0.0, 0.0, 0.0)
+                reason = 'approval_timeout'
             if self.sdk_code not in (None, 0):
                 output = (0.0, 0.0, 0.0)
+                reason = 'sdk_error'
             try:
                 self.sdk_code = self.client.SetVelocity(*output, duration=0.20)
             except Exception as error:
                 self.sdk_code = 'exception'
                 with self.output_lock:
                     self.safe_output = (0.0, 0.0, 0.0), -math.inf
+                    self.output_reason = 'sdk_error'
                 if started - self.last_sdk_log > 1.0:
                     self.get_logger().error(f'G1 SetVelocity 调用异常：{error}')
                     self.last_sdk_log = started
+            with self.diagnostics_lock:
+                self.send_metrics.record(started, time.monotonic(), self.sdk_code, reason)
             self.output_stop.wait(max(0.0, 0.05 - (time.monotonic() - started)))
 
     def on_controller_command(self, msg):
         self.controller_received = time.monotonic()
         values = msg.linear.x, msg.linear.y, msg.angular.z
-        if all(math.isfinite(value) for value in values):
+        finite = all(math.isfinite(value) for value in values)
+        if finite:
             self.observe_input('controller', self.controller_received)
-        self.controller_zero = not all(math.isfinite(v) for v in values) or not any(values)
+        zero = not finite or not any(values)
+        if finite and zero and not self.controller_zero:
+            self.nav2_zero_count += 1
+        self.controller_zero, self.controller_invalid = zero, not finite
         if self.controller_zero:
             # A Nav2 stop/failure must bypass the smoother's deceleration tail.
-            self.set_output((0.0, 0.0, 0.0))
+            self.set_output((0.0, 0.0, 0.0), reason='invalid_controller' if not finite else 'nav2_zero')
 
     def on_command(self, msg):
         self.command = (msg.linear.x, msg.linear.y, msg.angular.z)
@@ -213,17 +272,6 @@ class CommandBridge(Node):
             self.reject('odom', '位姿无效或消息时间戳超限')
             self.measured_velocity = None
 
-    def on_cloud(self, msg):
-        self.remember_stamp('cloud', msg.header.stamp)
-        if (msg.header.frame_id == 'livox_frame' and msg.width*msg.height > 0
-                and msg.point_step >= 12 and msg.row_step >= msg.width * msg.point_step
-                and len(msg.data) >= msg.row_step * msg.height
-                and self.fresh_stamp(msg.header.stamp, self.config['sensor_timeout']) and
-                self.advancing_stamp('cloud', msg.header.stamp)):
-            self.mark('cloud')
-        else:
-            self.reject('cloud', '点云为空、frame_id 不是 livox_frame 或消息时间戳超限')
-
     def on_marking(self, msg):
         try:
             if (msg.header.frame_id != 'livox_frame' or
@@ -233,6 +281,11 @@ class CommandBridge(Node):
             # An empty, well-formed marking cloud is valid free-space evidence.
             self.safety.add_cloud(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
                                   pointcloud_xyz(msg))
+            # Refresh only after validation of the actual collision evidence.
+            # Empty obstacle evidence is valid; stale/malformed scans never
+            # refresh the unchanged 0.4 s cloud or geometry watchdogs.
+            self.remember_stamp('cloud', msg.header.stamp)
+            self.mark('cloud')
             self.marking_received = time.monotonic()
             self.observe_input('marking', self.marking_received)
             self.marking_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -240,7 +293,7 @@ class CommandBridge(Node):
         except (ValueError, TypeError, BufferError) as error:
             self.marking_received = -math.inf
             self.invalid_inputs['marking'] = str(error)
-            self.set_output((0.0, 0.0, 0.0))
+            self.set_output((0.0, 0.0, 0.0), reason='invalid_marking')
 
     def on_localization(self, msg):
         self.remember_stamp('localization', msg.header.stamp)
@@ -258,6 +311,40 @@ class CommandBridge(Node):
         else:
             self.reject('localization', '位姿、协方差、map 坐标系或消息时间戳无效')
 
+    def on_recovery(self, msg):
+        self.escape_intent = None
+        try:
+            data=json.loads(msg.data)
+            if data.get('state')=='escaping' and isinstance(data.get('escape'),dict):
+                intent=data['escape'];stamp=float(intent['stamp'])
+                now=self.get_clock().now().nanoseconds*1e-9
+                if (intent['frame']=='odom' and -.2 <= now-stamp <= ESCAPE_MAX_TIME and
+                        isinstance(intent['start'],list) and len(intent['start'])==3 and
+                        isinstance(intent['target'],list) and len(intent['target'])==2 and
+                        all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+                            for v in intent['start']+intent['target'])):
+                    self.escape_intent=intent;self.escape_received=time.monotonic()
+        except (KeyError,TypeError,ValueError): pass
+
+    def check_escape(self, request, response):
+        # Read-only preflight: does not create an intent or send a velocity.
+        now=self.get_clock().now().nanoseconds*1e-9
+        if (request.start.header.frame_id!='odom' or request.goal.header.frame_id!='odom' or
+                not self.fresh_stamp(request.start.header.stamp,.4) or
+                self.measured_velocity is None or
+                not all(math.isfinite(v) for v in self.measured_velocity) or
+                math.hypot(*self.measured_velocity[:2])>.03 or abs(self.measured_velocity[2])>.05):
+            return response
+        p=request.start.pose;t=request.goal.pose.position
+        try:
+            q=p.orientation;rotation=rotation_from_quaternion(q)
+            start=(p.position.x,p.position.y,math.atan2(rotation[1,0],rotation[0,0]))
+            if self.safety.escape_preflight(start,(t.x,t.y),now,self.measured_velocity):
+                response.plan.header=request.start.header
+                response.plan.poses=[request.start,request.goal]
+        except (TypeError,ValueError): pass
+        return response
+
     def tick(self):
         now = time.monotonic()
         output = limited_command(self.command, now, self.received, self.config)
@@ -274,6 +361,8 @@ class CommandBridge(Node):
                     blocked.append(name)
         if not 0 <= now - self.controller_received <= self.config['command_timeout']:
             blocked.append('controller')
+        if self.controller_invalid:
+            blocked.append('invalid_controller')
         if (not 0 <= now - self.marking_received <= self.config['sensor_timeout'] or
                 not -0.2 <= ros_now - self.marking_stamp <= self.config['sensor_timeout']):
             blocked.append('marking')
@@ -281,7 +370,10 @@ class CommandBridge(Node):
         if not blocked and not self.controller_zero:
             dt=.05 if self.last_approved_ros is None else ros_now-self.last_approved_ros
             output=ramp_rearmed_command(output,self.last_approved,dt,self.config)
-            output, reason, guard_scale = self.safety.limit(output, self.measured_velocity, ros_now, now)
+            escape=getattr(self,'escape_intent',None)
+            if escape and (now-self.escape_received>1.5 or not -.2<=ros_now-float(escape['stamp'])<=ESCAPE_MAX_TIME):
+                escape=None
+            output, reason, guard_scale = self.safety.limit(output, self.measured_velocity, ros_now, now,escape=escape)
             if reason:
                 blocked.append(reason)
         else:
@@ -293,7 +385,8 @@ class CommandBridge(Node):
             blocked.append('control_processing_timeout')
             output = (0.0, 0.0, 0.0)
         self.last_approved=output;self.last_approved_ros=ros_now
-        self.set_output(output, checked_at=now)
+        reason = blocked[0] if blocked else ('nav2_zero' if self.controller_zero else 'smoothed_zero')
+        self.set_output(output, checked_at=now, reason=reason)
         approved = TwistStamped()
         approved.header.stamp = self.get_clock().now().to_msg()
         approved.header.frame_id = 'base_footprint'
@@ -327,17 +420,21 @@ class CommandBridge(Node):
             if 'nonfinite_command' in blocked:
                 reasons['nonfinite_command'] = '导航速度包含 NaN/Inf'
             mode = '拟输出' if self.dry_run else '实机请求'
+            geometry = ('；保护几何='+json.dumps(self.safety.observation,ensure_ascii=False)
+                        if 'collision_stopping_distance' in blocked else '')
             self.get_logger().info(
                 f'{mode} state={state}, vx={output[0]:.3f}, vy={output[1]:.3f}, '
                 f'yaw_rate={output[2]:.3f}；导航输入={self.command}；'
                 f'停车原因={reasons}；SDK code={code}；'
                 f'实际里程计速度={self.measured_velocity}；连续无明显运动={no_motion_s:.1f}s；'
-                f'近障速度比例={guard_scale:.2f}')
+                f'近障速度比例={guard_scale:.2f}{geometry}')
             if low_motion:
                 self.get_logger().warning('速度请求已接受但机器人无明显运动：检查局部障碍和低速行走响应')
             self.last_log = now
             self.last_log_key = log_key
-        if now-self.last_status >= 0.5:
+        status_key = (tuple(blocked), self.controller_zero, self.sdk_code)
+        if now-self.last_status >= 0.2 or status_key != getattr(self, '_status_key', None):
+            self._status_key = status_key
             ros_now = self.get_clock().now().nanoseconds * 1e-9
             finite = lambda value: round(value, 3) if math.isfinite(value) else None
             status = dict(mode='dry_run' if self.dry_run else 'hardware', state=state,
@@ -348,6 +445,8 @@ class CommandBridge(Node):
                           collision_observation=self.safety.observation,
                           requested_without_motion_s=round(no_motion_s, 3),
                           low_motion_response=low_motion,
+                          output_reason=self.output_reason,
+                          control_diagnostics=self.control_diagnostics(now),
                           collision_guard_scale=guard_scale,
                           input_metrics={name: dict(count=metric['count'],
                               age_s=finite(now-metric['last']),
@@ -362,12 +461,19 @@ class CommandBridge(Node):
             self.last_status = now
 
     def stop(self):
-        # 正常退出或 Ctrl+C 时再主动发送一次零速度。
-        if self.client is not None:
-            self.output_stop.set()
-            if self.output_thread is not None:
-                self.output_thread.join(timeout=1.0)
-            self.client.SetVelocity(0.0, 0.0, 0.0, duration=0.20)
+        # 先停发送线程，再停车并释放锁；第二个进程不能与旧发送线程交叠。
+        self.output_stop.set()
+        for worker in (self.output_thread, self.mode_thread):
+            if worker is not None and worker.ident is not None:
+                worker.join(timeout=1.0)
+        sender_alive = self.output_thread is not None and self.output_thread.is_alive()
+        try:
+            if self.client is not None and not sender_alive:
+                self.client.SetVelocity(0.0, 0.0, 0.0, duration=0.20)
+        finally:
+            if self.command_lock is not None and not sender_alive:
+                self.command_lock.close()
+                self.command_lock = None
 
 
 if __name__ == '__main__':

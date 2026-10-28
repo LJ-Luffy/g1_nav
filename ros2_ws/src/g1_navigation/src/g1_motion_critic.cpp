@@ -25,25 +25,26 @@ class G1MotionCritic final : public CriticFunction {
     get(acc_x_, "linear_acceleration", .5f, ParameterType::Static);
     get(acc_y_, "lateral_acceleration", .4f, ParameterType::Static);
     get(acc_w_, "angular_acceleration", .5f, ParameterType::Static);
-    get(minimum_speed_, "minimum_speed", 0.12f, ParameterType::Static);
     get(near_goal_distance_, "near_goal_distance", 0.5f, ParameterType::Static);
     get(lateral_weight_, "lateral_cost_weight", 0.0f, ParameterType::Static);
     get(lateral_fade_distance_, "lateral_fade_distance", 0.8f, ParameterType::Static);
-    get(turning_speed_, "heading_rotation_speed", 0.0f, ParameterType::Static);
     get(obstacle_relax_distance_, "obstacle_relax_distance", 0.8f, ParameterType::Static);
+    get(cruise_weight_, "cruise_cost_weight", 0.8f, ParameterType::Static);
+    auto get_parent = parameters_handler_->getParamGetter(parent_name_);
+    get_parent(max_forward_speed_, "vx_max", 0.5f, ParameterType::Static);
     if (!std::isfinite(smooth_weight_) || smooth_weight_ < 0 ||
         !std::isfinite(acc_x_+acc_y_+acc_w_) || std::min({acc_x_,acc_y_,acc_w_}) <= 0 ||
         !std::isfinite(weight_) || weight_ < 0 ||
-        !std::isfinite(minimum_speed_) || minimum_speed_ < 0 ||
         !std::isfinite(near_goal_distance_) || near_goal_distance_ <= 0 ||
         !std::isfinite(lateral_weight_) || lateral_weight_ < 0 ||
         !std::isfinite(lateral_fade_distance_) || lateral_fade_distance_ <= near_goal_distance_ ||
-        !std::isfinite(turning_speed_) || turning_speed_ < 0 ||
-        !std::isfinite(obstacle_relax_distance_) || obstacle_relax_distance_ <= 0) {
+        !std::isfinite(obstacle_relax_distance_) || obstacle_relax_distance_ <= 0 ||
+        !std::isfinite(cruise_weight_) || cruise_weight_ < 0 ||
+        !std::isfinite(max_forward_speed_) || max_forward_speed_ <= 0) {
       throw std::runtime_error("invalid G1 motion critic parameters");
     }
-    RCLCPP_INFO(logger_, "G1MotionCritic: useful speed %.3f m/s, precision pose score within %.2f m",
-                minimum_speed_, near_goal_distance_);
+    RCLCPP_INFO(logger_, "G1MotionCritic: precision within %.2f m, clear-path cruise %.3f m/s (weight %.2f); no minimum-motion reward",
+                near_goal_distance_,.7f*max_forward_speed_,cruise_weight_);
   }
 
   void score(CriticData& data) override {
@@ -79,6 +80,12 @@ class G1MotionCritic final : public CriticFunction {
       const float gx=data.path.x(goal), gy=data.path.y(goal), gyaw=data.path.yaws(goal);
       const double yaw_tolerance=std::abs(tf2::getYaw(tolerance.orientation));
       if (!std::isfinite(yaw_tolerance) || yaw_tolerance <= 0) return;
+      // Blend from the MEASURED pose once per optimization cycle. Using each
+      // candidate's predicted distance would reward staying away from the goal
+      // to avoid the yaw cost. Near the boundary, follow position first instead
+      // of suddenly facing the final yaw and walking a curved correction loop.
+      const double heading_blend=g1_navigation::goalHeadingBlend(
+          std::hypot(gx-pose.position.x,gy-pose.position.y), near_goal_distance_, tolerance.position.x);
       for (size_t row=0; row<data.costs.size(); ++row) {
         double cost=0, weights=0;
         double previous_distance=std::hypot(gx-data.trajectories.x(row,0),gy-data.trajectories.y(row,0));
@@ -89,7 +96,7 @@ class G1MotionCritic final : public CriticFunction {
           const double delta=gyaw-data.trajectories.yaws(row,step);
           const double angle=std::atan2(std::sin(delta),std::cos(delta));
           const double w=std::exp(-static_cast<double>(step)*dt/1.0);
-          double c=g1_navigation::precisionPoseCost(distance,angle,tolerance.position.x,yaw_tolerance);
+          double c=g1_navigation::precisionPoseCost(distance,angle,tolerance.position.x,yaw_tolerance,heading_blend);
           // A walking policy may barely respond to a long sequence of tiny
           // commands. Reward useful closing only while outside the inner band;
           // this remains a soft cost and cannot override a collision score.
@@ -99,7 +106,7 @@ class G1MotionCritic final : public CriticFunction {
           }
           if(previous_angle>.5*yaw_tolerance) {
             const double expected=std::min(.15,(previous_angle-.5*yaw_tolerance)/dt);
-            c+=.2*std::max(0.,1.-std::max(0.,(previous_angle-std::abs(angle))/dt)/std::max(expected,1e-4));
+            c+=.2*heading_blend*std::max(0.,1.-std::max(0.,(previous_angle-std::abs(angle))/dt)/std::max(expected,1e-4));
           }
           if (distance < .5*tolerance.position.x && std::abs(angle)<.5*yaw_tolerance) {
             // Rest is desirable only after both XY and yaw have converged.
@@ -148,6 +155,7 @@ class G1MotionCritic final : public CriticFunction {
                                         data.path.y(i) - pose.position.y);
       if (distance < best) { best = distance; target = i; }
     }
+    const size_t closest=target;
     float length = 0;
     while (target + 1 < data.path.x.size() && length < 0.6f) {
       length += std::hypot(data.path.x(target + 1) - data.path.x(target),
@@ -160,6 +168,34 @@ class G1MotionCritic final : public CriticFunction {
       return std::atan2(std::sin(to - from), std::cos(to - from));
     };
     const float initial_error = angle_error(tf2::getYaw(pose.orientation), bearing);
+    size_t ahead=target;
+    float preview=0;
+    bool preview_free=true;
+    while (ahead+1<data.path.x.size() && preview<.6f) {
+      preview+=std::hypot(data.path.x(ahead+1)-data.path.x(ahead),
+                          data.path.y(ahead+1)-data.path.y(ahead));
+      ++ahead;
+    }
+    for (size_t i=closest;i<=ahead;++i) {
+      unsigned int mx,my;
+      if (!costmap_->worldToMap(data.path.x(i),data.path.y(i),mx,my) ||
+          costmap_->getCost(mx,my)>=nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE) {
+        preview_free=false;break;
+      }
+    }
+    const float future_bearing=std::atan2(data.path.y(ahead)-data.path.y(target),
+                                         data.path.x(ahead)-data.path.x(target));
+    // 70% of the configured cap is a soft cruise target (0.35 m/s at 0.5).
+    // Use signed progress along the path; sideways motion or walking backward
+    // must not satisfy a forward cruise preference. Ramp the target from the
+    // measured speed, rather than rewarding an unrealizable startup jump.
+    const float cruise_speed=.7f*max_forward_speed_;
+    const float measured_progress=data.state.speed.linear.x*std::cos(initial_error)+
+                                   data.state.speed.linear.y*std::sin(initial_error);
+    const float cruise_scale=preview_free && preview>=.3f ?
+        g1_navigation::cruisePreferenceScale(clearance,initial_error,
+            angle_error(bearing,future_bearing),goal_distance) *
+        g1_navigation::steadyCruiseScale(measured_progress,data.state.speed.angular.z,cruise_speed) : 0.f;
     // The first velocity is measured and common to all candidates. Score the
     // predicted velocities immediately after it, with more weight on the next
     // 0.5s: skipping a fixed startup window on every replan can defer moving
@@ -170,34 +206,34 @@ class G1MotionCritic final : public CriticFunction {
     }
     if (total_weight <= 0 || !std::isfinite(total_weight)) return;
     for (size_t row = 0; row < data.costs.size(); ++row) {
-      float penalty = 0, lateral = 0;
+      float lateral = 0, cruise = 0;
       for (size_t step = 1; step < steps; ++step) {
-        float speed = std::hypot(data.state.vx(row, step), data.state.vy(row, step));
-        if (turning_speed_ > 0 && std::abs(initial_error) > 0.26f &&
-            std::abs(angle_error(data.trajectories.yaws(row, step), bearing)) < std::abs(initial_error)) {
-          const float useful_yaw = std::max(0.0f, std::copysign(1.0f, initial_error) *
-                                                 data.state.wz(row, step));
-          // Only a turn that reduces path-heading error counts as progress;
-          // arbitrary spinning cannot escape the ineffective-motion penalty.
-          speed = std::max(speed, minimum_speed_ * useful_yaw / turning_speed_);
-        }
-        if (minimum_speed_ > 0 && weight_ > 0) {
-          penalty += std::exp(-static_cast<float>(step) * dt / 0.5f) *
-                     std::max(0.0f, 1.0f - speed / minimum_speed_);
-        }
+        // Route progress belongs to native PathFollow/Goal critics. Rewarding
+        // an absolute speed here also rewarded movement toward an obstacle,
+        // and outweighed small differences in its clearance gradient.
         lateral += std::abs(data.state.vy(row, step)) * dt;
+        if (cruise_scale>0 && cruise_weight_>0) {
+          const float trajectory_error=angle_error(data.trajectories.yaws(row,step),bearing);
+          const float progress=data.state.vx(row,step)*std::cos(trajectory_error)+
+                               data.state.vy(row,step)*std::sin(trajectory_error);
+          const float target_speed=std::min(cruise_speed,
+              std::max(0.f,measured_progress)+acc_x_*step*dt);
+          cruise+=std::exp(-static_cast<float>(step)*dt/.5f)*
+              g1_navigation::cruiseShortfall(progress,target_speed);
+        }
       }
-      data.costs(row) += natural_scale * (weight_ * penalty / total_weight +
-                                         lateral_weight_ * lateral_scale * lateral);
+      data.costs(row) += natural_scale * lateral_weight_ * lateral_scale * lateral;
+      data.costs(row)+=cruise_weight_*cruise_scale*cruise/total_weight;
     }
   }
 
  private:
   float smooth_weight_ = .05f, acc_x_=.5f, acc_y_=.4f, acc_w_=.5f;
-  float weight_ = 10.0f, minimum_speed_ = 0.12f;
+  float weight_ = 10.0f;
   float near_goal_distance_ = 0.5f;
-  float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f, turning_speed_ = 0.0f;
+  float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f;
   float obstacle_relax_distance_ = 0.8f;
+  float cruise_weight_=0.8f, max_forward_speed_=0.5f;
 };
 }  // namespace mppi::critics
 
