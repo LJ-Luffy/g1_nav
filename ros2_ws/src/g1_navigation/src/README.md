@@ -1,14 +1,20 @@
-# C++源码
+# C++实现文件
+
+修改这里后需[重新编译g1_navigation](../../../README.md#编译)并重启程序。参数入口与插件清单见[软件包说明](../README.md)。
 
 | 文件 | 职责 |
 |---|---|
-| [livox_cloud_converter.cpp](livox_cloud_converter.cpp) | 地面、自身及障碍过滤，分别发布标记点和扫空点 |
-| [gicp_localizer.cpp](gicp_localizer.cpp) | 当前扫描与三维地图匹配，处理初始位姿和质量检查 |
-| [g1_goal_planner.cpp](g1_goal_planner.cpp) | `G1RoutePlanner`：原生二维搜索、矩形行进复核及有界绕路搜索 |
-| [g1_heading_controller.cpp](g1_heading_controller.cpp) | 单个原生控制器的路线朝向辅助与安全转身 |
-| [g1_motion_critic.cpp](g1_motion_critic.cpp) | MPPI中的自然行走软评分 |
-| [g1_navigation_bt.cpp](g1_navigation_bt.cpp) | 目标有效性、数据等待、堵路等待、近期退路与原生后退恢复 |
-| [navigation_recovery_geometry.hpp](navigation_recovery_geometry.hpp) | 完整轮廓碰撞、静态连通性及路线复核几何 |
-| [g1_obstacle_layer.cpp](g1_obstacle_layer.cpp) | 仿真可靠订阅的标准障碍层，以及默认不加载的可选高度记忆层 |
+| [livox_cloud_converter.cpp](livox_cloud_converter.cpp) | 点云逐点时间处理、地面/自身过滤和障碍证据 |
+| [gicp_localizer.cpp](gicp_localizer.cpp) | GICP定位、初始位姿及质量检查 |
+| [localization_registration.hpp](localization_registration.hpp) | 定位配准共用计算 |
+| [g1_goal_planner.cpp](g1_goal_planner.cpp) | 原生二维搜索包装及矩形路线复核 |
+| [g1_heading_controller.cpp](g1_heading_controller.cpp) | 单控制器调用、末段调整和转身扫掠 |
+| [g1_motion_critic.cpp](g1_motion_critic.cpp) | MPPI自然行走与目标附近软评分 |
+| [g1_precision_goal_checker.cpp](g1_precision_goal_checker.cpp) / [precision_control.hpp](precision_control.hpp) | 到达误差与停稳确认 |
+| [g1_navigation_bt.cpp](g1_navigation_bt.cpp) | 目标有效性、等待与脱困调度 |
+| [g1_escape_behavior.cpp](g1_escape_behavior.cpp) | Nav2行为服务器中的短移脱困执行 |
+| [navigation_recovery_geometry.hpp](navigation_recovery_geometry.hpp) | 轮廓碰撞、连通性、路线及恢复几何 |
+| [g1_obstacle_layer.cpp](g1_obstacle_layer.cpp) | 当前共用的ConfirmedObstacleLayer及兼容层 |
+| [station_tool.cpp](station_tool.cpp) | RViz Mark Station交互 |
 
-运行配置见 [上级说明](../README.md)。修改源码后需重新编译；操作步骤见 [项目README](../../../../README.md)。
+这些组件共享的速度出口和恢复关系见[设计原理](../../../../设计原理.md)，不要另起并行速度发送进程。

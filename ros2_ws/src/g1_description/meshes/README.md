@@ -1,5 +1,5 @@
-# G1 连杆模型
+# G1连杆网格
 
-这里保存官方 G1 模型使用的 35 个 STL 文件，供 [URDF](../urdf/README.md) 引用和 RViz 显示。
+本目录保存官方G1模型的35个STL文件，供 [URDF](../urdf/README.md) 引用。编译后安装到 `share/g1_description/meshes/`，用于机器人几何显示及模型加载。
 
-编译时复制到 `share/g1_description/meshes/`。官方来源和许可证见 [模型包说明](../README.md)。
+文件名需与URDF一致，不随意改名、缩放或替换。来源和许可证见[模型包说明](../README.md)。

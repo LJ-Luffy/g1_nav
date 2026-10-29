@@ -1,17 +1,26 @@
-# 点云、定位与导航插件
+# 点云、定位与Nav2扩展包
+
+本项目的C++节点、Nav2插件、RViz标点工具及回归测试在此。用户参数入口在 [config/](../../../config/README.md)，编译步骤见[工作空间说明](../../README.md#编译)。
 
 | 实现 | 职责 |
 |---|---|
-| `livox_cloud_converter` | 点云转换、地面分类、自身回波过滤、障碍标记与扫空射线 |
-| `gicp_localizer` | 三维地图匹配、定位质量检查及 `map → odom` |
-| `G1RoutePlanner` | 包装原生Smac 2D/NavFn，复核行进路段矩形扫掠并搜索绕路 |
-| `G1HeadingController` | 原生MPPI/RPP的路线朝向辅助与安全转身检查 |
-| `G1MotionCritic` | MPPI的前进偏好、低速响应及近目标接近评分 |
-| `g1_navigation_bt` | 静态目标检查、保留目标等待及受保护的原生BackUp |
-| `ReliableSimulationObstacleLayer` | 仿真使用的标准障碍层，仅调整点云订阅QoS |
+| `livox_cloud_converter` | 点云转换、自身回波过滤、地面与障碍/清障观测 |
+| `gicp_localizer` | 三维地图匹配、质量检查及map→odom定位 |
+| `G1RoutePlanner` | 包装Smac 2D/NavFn，复核矩形路线并搜索绕路 |
+| `G1HeadingController` | 包装单个MPPI/RPP，处理末段朝向与安全转身 |
+| `G1MotionCritic` | MPPI自然行走、接近目标及指令变化软评分 |
+| `G1PrecisionGoalChecker` | 位置、朝向与连续停稳确认 |
+| `g1_navigation_bt` / `G1Escape` | 目标与数据检查、等待，以及多方向短移脱困 |
+| `ConfirmedObstacleLayer` | 实机和仿真共用的障碍标记、清除与动态记忆层 |
+| `Mark Station` | RViz标定位置和朝向，不发送导航目标 |
 
-实机默认使用原生ObstacleLayer。文件中的 `ConfirmedObstacleLayer` 是可选实现，当前生成配置不加载它。活动配置以 `config/generated/nav2.yaml` 为准。
+当前全局和局部地图均加载ConfirmedObstacleLayer。`ReliableSimulationObstacleLayer` 仍在插件清单中供兼容使用，不是当前默认层；活动参数以生成的nav2.yaml为准。
 
-源码职责见 [src/README.md](src/README.md)，参数与组合见 [配置说明](../../../config/README.md)，编译见 [工作空间](../../README.md)。
+## 目录与注册文件
 
-检测到Gazebo开发库时，随包编译 [gazebo_visuals.cpp](../../../simulation/gazebo_visuals.cpp)；该插件只用于仿真外观，不接管实机步态。
+- [src/](src/README.md)：节点、插件源码及共用头文件。
+- `test/`：点云、自身过滤、定位、精调和恢复几何测试。
+- `planners.xml`、`controllers.xml`、`critics.xml`、`behaviors.xml`、`costmap_layers.xml`、`rviz_tools.xml`：插件注册。
+- [CMakeLists.txt](CMakeLists.txt) / [package.xml](package.xml)：构建与依赖。
+
+检测到Gazebo开发库时，也编译 [gazebo_visuals.cpp](../../../simulation/gazebo_visuals.cpp) 外观插件。模块关系、门槛与依据见[设计原理](../../../设计原理.md)，本README只说明包的组成。

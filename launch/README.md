@@ -1,21 +1,29 @@
-# 建图与导航启动文件
+# 实机启动文件
 
 | 文件 | 启动内容 |
 |---|---|
-| [mapping.launch.py](mapping.launch.py) | 雷达、FAST-LIO、里程计转换、RTAB-Map 建图和 RViz |
-| [navigation.launch.py](navigation.launch.py) | 雷达、FAST-LIO、GICP 定位、Nav2、机器人速度接口、相机自动启动和 RViz |
+| [mapping.launch.py](mapping.launch.py) | 雷达、FAST-LIO、里程计转换、RTAB-Map、模型及RViz |
+| [navigation.launch.py](navigation.launch.py) | 雷达、FAST-LIO、GICP、Nav2、速度接口、模型、相机及RViz |
 
-在项目根目录通过统一入口启动：
+从项目根目录使用统一入口，不必手动source多个环境：
 
 ```bash
 bash scripts/start.sh mapping sigterm_timeout:=60
 bash scripts/start.sh navigation
+# 实机要移动时使用：
+bash scripts/start.sh navigation enable_motion:=true
 ```
 
-导航默认只显示拟发送速度。实机移动使用 `navigation enable_motion:=true`，完整操作步骤见 [项目 README](../README.md)。
+## 常用参数
 
-两个启动文件都支持 `rviz:=false`。模型与关节反馈可在建图或拟输出检查时通过 `enable_robot_model:=false`、`enable_joint_feedback:=false` 关闭；实机导航需要两者开启，用于过滤摆动肢体的自身回波。机器人模型由 `robot_profile` 选择，默认 `g1_29dof_rev_1_0`。
+| 参数 | 适用入口与效果 |
+|---|---|
+| `rviz:=false` | 建图/导航：不开RViz |
+| `enable_motion:=true` | 导航：允许输出实机运动；默认false |
+| `camera:=false` | 导航：跳过相机启动；rviz关闭时也不启动相机 |
+| `evaluation:=false` | 导航：不记录评价 |
+| `evaluation_dir:=logs/development` | 导航：开发复测专用输出位置 |
+| `robot_profile:=g1_29dof_rev_1_0` | 建图/导航：机器人模型，默认此型号 |
+| `enable_robot_model:=false` / `enable_joint_feedback:=false` | 仅建图或拟输出诊断时可关闭；实机运动需开启以过滤自身回波 |
 
-导航默认并行启动 PC2 相机，在 RViz 左下显示画面；`camera:=false` 跳过自动启动，`rviz:=false` 时也跳过。相机启动失败不终止导航，关闭导航不停止 PC2 相机服务。独立启停命令见 [操作入口](../scripts/README.md)。
-
-共用节点组合在 [scripts/internal/launch_common.py](../scripts/internal/launch_common.py)，节点参数来自 [config/generated/](../config/generated/README.md)。
+相机启动失败不终止导航，退出导航不停止PC2采集。完整实机操作见[主README](../README.md#4-实机导航)，仿真入口位于 [simulation/](../simulation/README.md)。共用节点在 [launch_common.py](../scripts/internal/launch_common.py)，运行参数来自 [config/generated/](../config/generated/README.md)，数据关系见[设计原理](../设计原理.md)。
