@@ -42,3 +42,7 @@ dist/
 *~
 .DS_Store
 Thumbs.db
+
+# 用户提供的原始扫描保留本机；精简地图与布局可提交，仿真运行无需扫描原件。
+/maps/305/305.pcd
+/maps/305/.survey-*/

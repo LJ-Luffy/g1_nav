@@ -49,17 +49,18 @@ def render_scene(cache, state, state_lock, stopped):
     from applying forces to the robot.
     """
     from mujoco import viewer
-    model=mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+    os.nice(10)  # Sensor/control processes get CPU before the observation window.
+    binary=cache/'mujoco_visual.mjb'
+    model=mujoco.MjModel.from_binary_path(str(binary))
+    binary.unlink()  # Loaded eagerly; do not retain a 273 MiB copy per run.
     data=mujoco.MjData(model)
     flags=mujoco.mjtState.mjSTATE_INTEGRATION
     with state_lock: initial=np.array(state[:])
     mujoco.mj_setState(model,data,initial,flags);mujoco.mj_forward(model,data)
     scene=get_scene(json.loads((cache/'simulation.json').read_text())['scene'])
+    from display import apply_mujoco_cutaway
+    apply_mujoco_cutaway(model, scene['name'])
     mode={'value':'follow'}
-    architecture=np.array([i for i in range(model.ngeom) if model.geom_group[i]==2 and
-        (mujoco.mj_id2name(model,mujoco.mjtObj.mjOBJ_GEOM,i) or '').startswith(
-            ('north_wall_','south_wall_','east_wall_','west_wall_','partition_'))],dtype=int)
-    wall_alpha=model.geom_rgba[architecture,3].copy()
     def keypress(key):
         if key in (ord('F'),ord('f')):mode['value']='follow'
         elif key in (ord('O'),ord('o')):mode['value']='overview'
@@ -83,14 +84,14 @@ def render_scene(cache, state, state_lock, stopped):
                             window.cam.type=mujoco.mjtCamera.mjCAMERA_TRACKING;window.cam.trackbodyid=track_body
                             window.cam.lookat[:]=data.subtree_com[track_body]
                             window.cam.distance=6.;window.cam.elevation=-32.;window.cam.azimuth=-110.
-                            model.geom_rgba[architecture,3]=.18
                         else:
                             window.cam.type=mujoco.mjtCamera.mjCAMERA_FREE
-                            window.cam.lookat[:]=[scene['width']/2,scene['height']/2,.4]
+                            window.cam.lookat[:]=[*scene.get('view_center',[scene['width']/2,scene['height']/2]),.4]
                             window.cam.distance=max(scene['width'],scene['height'])*1.25
                             window.cam.elevation=-65.;window.cam.azimuth=-90.
-                            model.geom_rgba[architecture,3]=wall_alpha
                 window.sync()
+                # Display target is 30 fps for every scene. Physics and policy
+                # retain their independent simulation-time frequencies.
                 stopped.wait(max(0.,1/30-(time.monotonic()-started)))
     except KeyboardInterrupt:
         pass
@@ -109,7 +110,7 @@ class Simulation(Node):
         self.scene=get_scene(self.metadata['scene'])
         self.profile=load_profile(ROOT/'config/robot_models.yaml','g1_29dof_rev_1_0')
         self.names=[joint['name'] for joint in self.profile['joints']]
-        self.model=mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+        self.model=mujoco.MjModel.from_binary_path(str(cache/'mujoco_physics.mjb'))
         self.data=mujoco.MjData(self.model)
         # The published joystick policy switches its phase off below norm .1.
         # Nav2 legitimately requests smaller final corrections. Interpolate
@@ -183,7 +184,7 @@ class Simulation(Node):
             if parameter.name!='obstacle_pose': continue
             try:
                 info=json.loads(parameter.value)
-                if info['name'] not in ('chair','cart','person_1','person_2','person_3'): raise ValueError('只允许移动测试障碍')
+                if info['name'] not in ('chair','cart','person_1','person_2','person_3','mobile_robot'): raise ValueError('只允许移动测试障碍')
                 body=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,info['name'])
                 if body<0: raise ValueError('当前场景没有此障碍')
                 mid=int(self.model.body_mocapid[body])

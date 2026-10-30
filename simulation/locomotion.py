@@ -51,7 +51,7 @@ def install_assets():
     print('MuJoCo 关节策略依赖已就绪：'+str(ASSETS), flush=True)
 
 
-def prepare_model(cache):
+def prepare_model(cache, with_viewer=False):
     import mujoco
     from scipy.spatial.transform import Rotation
     from ament_index_python.packages import get_package_share_directory
@@ -173,7 +173,20 @@ def prepare_model(cache):
     ET.SubElement(sensors, 'accelerometer', name='simulation_accel', site='simulation_imu')
     ET.SubElement(worldbody, 'light', pos='4 4 8', dir='0 0 -1', directional='true',castshadow='false')
     document.write(cache/'mujoco.xml', encoding='unicode')
-    mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+    if with_viewer:
+        visual_model=mujoco.MjModel.from_xml_path(str(cache/'mujoco.xml'))
+        mujoco.mj_saveModel(visual_model,str(cache/'mujoco_visual.mjb'),None)
+        del visual_model
+    # The viewer retains the complete scene. The control process never draws
+    # it, and raycasting already selects collision group 0 exclusively.
+    # MuJoCo's compiler removes visual-only geoms/meshes without changing
+    # inertia, contacts or joints; avoid keeping a second full visual scene.
+    model.find('compiler').set('discardvisual', 'true')
+    document.write(cache/'mujoco_physics.xml', encoding='unicode')
+    compiled=mujoco.MjModel.from_xml_path(str(cache/'mujoco_physics.xml'))
+    # Reuse this validated compilation. Loading XML again would transiently
+    # load all source meshes before discarding them in MuJoCo 3.2.7.
+    mujoco.mj_saveModel(compiled,str(cache/'mujoco_physics.mjb'),None)
 
 
 class JointPolicy:
@@ -235,6 +248,7 @@ class JointPolicy:
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--prepare',type=Path);args=parser.parse_args()
-    if args.prepare: prepare_model(args.prepare)
+    parser=argparse.ArgumentParser();parser.add_argument('--prepare',type=Path)
+    parser.add_argument('--with-viewer',action='store_true');args=parser.parse_args()
+    if args.prepare: prepare_model(args.prepare,args.with_viewer)
     else: install_assets()

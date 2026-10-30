@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import shutil
 import sys
+import yaml
 
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT/'simulation'))
 from prepare import prepare, SENSOR_MODEL
 from lab_scene import get_scene
 from bridge import PARTITION, DDS_URI
+from graphics import rendering_environment
 sys.path.insert(0, str(ROOT/'scripts/internal'))
 from common import DDS_PROFILE_VARIABLES
 from launch_common import cloud_converter_parameters
@@ -49,33 +51,46 @@ def setup(context):
     if not math.isfinite(duration) or not 0 <= duration <= 86400:
         raise ValueError('duration 必须为0～86400秒；0表示不自动结束')
     scene = get_scene(LaunchConfiguration('scene').perform(context))
+    dimensions=scene.get('measured_dimensions')
+    size_label=(f"前侧净长 {dimensions['length_front_m']:g} m，主体净深 {dimensions['depth_main_m']:g} m，走廊净宽 {dimensions['corridor_width_m']:g} m"
+                if dimensions else f"{scene['width']:g}×{scene['height']:g} m")
     localization = LaunchConfiguration('localization').perform(context)
     task = LaunchConfiguration('task').perform(context)
     people_arg=LaunchConfiguration('pedestrians').perform(context).lower()
     moving_people=(task!='mapping') if people_arg=='auto' else boolean(context,'pedestrians')
+    moving_people=moving_people and bool(scene['people'])
     if task == 'walking': localization = 'ground_truth'
     map_source = LaunchConfiguration('map_source').perform(context)
     pedestrian_behavior = LaunchConfiguration('pedestrian_behavior').perform(context)
+    pedestrian_seed=int(LaunchConfiguration('pedestrian_seed').perform(context))
+    if not 0<=pedestrian_seed<2**31:raise ValueError('pedestrian_seed应为0～2147483647的整数')
     assets=LaunchConfiguration('assets').perform(context)
     test_case=LaunchConfiguration('test').perform(context)
     from scenarios import CASES
     if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
     if test_case!='none' and (task!='navigation' or map_source!='scene'):
         raise ValueError('几何坐标测试模板仅用于显式 map_source:=scene 对照；SLAM地图使用 points --simulation go')
-    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case)
+    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case,viewer=boolean(context,'gui'))
     metadata = json.loads((cache/'simulation.json').read_text())
+    metadata['pedestrian_seed']=pedestrian_seed
+    metadata['pedestrian_model']='primitive_person_and_mobile_robot' if scene['name']=='305' else 'primitive_lab_worker'
+    (cache/'simulation.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2))
+    hardware['simulation']['pedestrian_seed']=pedestrian_seed
+    (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware,allow_unicode=True))
     (cache.parent/'active.json').write_text(json.dumps({**metadata, 'pid': os.getpid(),
         'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
     config = cache/'config/hardware.yaml'
     params = str(cache/'config/generated/nav2.yaml')
+    graphics_env=rendering_environment()
     if backend == 'mujoco':
         from locomotion import ASSETS
         server = ExecuteProcess(cmd=[str(ASSETS/'venv/bin/python3'),str(ROOT/'simulation/mujoco_bridge.py'),
             '--cache',str(cache),*(['--gui'] if boolean(context,'gui') else []),
-            '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8')
+            '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8',
+            additional_env=graphics_env)
     else:
         server = ExecuteProcess(cmd=['ign','gazebo','-s','-r','-v','2', str(cache/'lab.sdf')],
-                                output='screen', sigterm_timeout='8')
+                                output='screen', sigterm_timeout='8',additional_env=graphics_env)
     transport = Node(package='ros_gz_bridge', executable='parameter_bridge', name='gazebo_transport',
         arguments=['/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
                    '/simulation/contacts@ros_gz_interfaces/msg/Contacts[ignition.msgs.Contacts',
@@ -96,7 +111,7 @@ def setup(context):
     safety = ExecuteProcess(cmd=['/usr/bin/python3', str(ROOT/'scripts/internal/g1_cmd_bridge.py'),
         '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true'], output='screen')
     pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/pedestrians.py'),
-        '--scene',scene['name'],'--behavior',pedestrian_behavior,'--ros-args','-p','use_sim_time:=true'],
+        '--scene',scene['name'],'--behavior',pedestrian_behavior,'--seed',str(pedestrian_seed),'--ros-args','-p','use_sim_time:=true'],
         output='screen',sigterm_timeout='5')
     converter = Node(package='g1_navigation', executable='livox_cloud_converter',
         name='livox_cloud_converter', output='screen', parameters=[{
@@ -151,7 +166,7 @@ def setup(context):
         SetEnvironmentVariable('OPENBLAS_NUM_THREADS','1'),
         SetEnvironmentVariable('OMP_NUM_THREADS','1'),
         SetEnvironmentVariable('MKL_NUM_THREADS','1'),
-        LogInfo(msg=f"{backend} {scene['label']} {scene['width']:g}×{scene['height']:g} m；"
+        LogInfo(msg=f"{backend} {scene['label']} {size_label}；"
                     f"任务 {task}；定位 {localization}；地图 {map_source}；仪器模型 {metadata['assets']}；"
                     f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
         server,*([transport] if transport is not None else []),adapter,
@@ -173,19 +188,26 @@ def setup(context):
             on_exit=[EmitEvent(event=Shutdown(reason='仿真核心进程退出'))])))
     if backend == 'gazebo' and boolean(context,'gui'):
         gui = ExecuteProcess(cmd=['ign','gazebo','-g','--gui-config',str(cache/'gui.config')],
-                             output='screen')
+                             output='screen',additional_env=graphics_env)
         # Use the installed default plugin set, with the camera centered on our lab.
         default_gui = Path('/usr/share/ignition/ignition-gazebo6/gui/gui.config').read_text()
         default_gui = default_gui.replace('<camera_pose>-6 0 6 0 0.5 0</camera_pose>',
                                          '<camera_pose>-4 -8 18 0 0.65 0.72</camera_pose>')
+        if scene['name']=='305':
+            default_gui=default_gui.replace('<camera_pose>-4 -8 18 0 0.65 0.72</camera_pose>',
+                '<camera_pose>11 -8 21 0 0.9 1.57</camera_pose>')
         default_gui = default_gui.replace('name="quick_start" show_again="true"',
                                          'name="quick_start" show_again="false"')
         (cache/'gui.config').write_text(default_gui)
         actions.extend([gui,RegisterEventHandler(OnProcessExit(target_action=gui,
             on_exit=[EmitEvent(event=Shutdown(reason='Gazebo 窗口关闭'))]))])
+        if scene['name']=='305':
+            actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'simulation/display.py'),
+                '--gazebo-cutaway'],output='screen'))
     if boolean(context,'rviz'):
         viewer = Node(package='rviz2',executable='rviz2',name='rviz2',
-            parameters=[{'use_sim_time':True}],arguments=['-d',str(cache/'navigation.rviz')],output='screen')
+            parameters=[{'use_sim_time':True}],arguments=['-d',str(cache/'navigation.rviz')],
+            output='screen',additional_env=graphics_env)
         actions.extend([viewer,RegisterEventHandler(OnProcessExit(target_action=viewer,
             on_exit=[EmitEvent(event=Shutdown(reason='RViz 窗口关闭'))]))])
     if boolean(context,'evaluation') and task == 'navigation':
@@ -210,7 +232,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('backend',default_value='gazebo',description='gazebo 导航仿真；mujoco 真实关节策略'),
         DeclareLaunchArgument('scene',default_value='normal',
-                             description='normal 普通 120㎡；complex 复杂 384㎡'),
+                             description='normal 普通120㎡；complex 复杂384㎡；305 实扫化学实验室'),
         DeclareLaunchArgument('task',default_value='navigation',description='navigation 导航；mapping 建图；walking 仅测试MuJoCo步态'),
         DeclareLaunchArgument('map_source',default_value='slam',description='默认slam：实机同源建图；scene仅用于显式几何先验对照'),
         DeclareLaunchArgument('duration',default_value='0',description='墙钟秒数后自动结束；0不限时，短测建议60～120'),
@@ -220,6 +242,7 @@ def generate_launch_description():
         DeclareLaunchArgument('evaluation_dir',default_value='logs/evaluation',description='报告保存位置，相对项目根目录；开发验证使用 logs/development'),
         DeclareLaunchArgument('pedestrians',default_value='auto',description='auto：导航包含行人，建图不加入行人；可显式true/false'),
         DeclareLaunchArgument('pedestrian_behavior',default_value='yielding',description='yielding 行人近距离避免主动撞人；crossing 不让行压力测试'),
+        DeclareLaunchArgument('pedestrian_seed',default_value='42',description='305随机行走种子，相同数值可复现去向；换整数可换路线'),
         DeclareLaunchArgument('assets',default_value='auto',description='auto 使用已安装化学模型；builtin 内置简化；chemlab 必须加载已安装模型'),
         DeclareLaunchArgument('test',default_value='none',description='none 手动选点；basic 基础到达；workstations 工位靠近；patrol 跨区域巡检'),
         DeclareLaunchArgument('localization',default_value='lio',

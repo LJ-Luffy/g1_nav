@@ -13,7 +13,8 @@ g1_usage() {
   simulation   Gazebo/MuJoCo仿真；scene:=normal 普通120㎡，scene:=complex 复杂384㎡
                MuJoCo先运行 simulation setup；启动加 backend:=mujoco，三维窗口加 gui:=true
                默认加载传感器SLAM地图；首次用 task:=mapping 建图，再 simulation save
-               simulation assets 安装化学仪器模型；固定模板仅作 map_source:=scene 对照
+               simulation assets 安装化学仪器模型；simulation scan 导出305实扫导航地图
+               scene:=305 使用305实测布局；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
   report       重新生成最近一次导航评价报告；可传入某次测试目录
   points       地图标定点：teach / capture / set / list / go；仿真在子命令前加 --simulation
@@ -88,7 +89,7 @@ PY
         --property="CPUQuota=${g1_sim_cpu_quota}%" \
         --property=CPUWeight=50 taskset --cpu-list "$g1_sim_cpu_list" "$@"
     }
-    if [[ "${1:-}" == setup || "${1:-}" == assets ]]; then
+    if [[ "${1:-}" == setup || "${1:-}" == assets || "${1:-}" == scan ]]; then
       g1_sim_setup_mode="$1"
       shift
       mkdir -p "$HOME/.cache/g1_nav/simulation"
@@ -96,6 +97,9 @@ PY
       flock -n 9 || { echo '请先退出仿真，再安装或更新仿真资源。' >&2; exit 1; }
       if [[ "$g1_sim_setup_mode" == assets ]]; then
         g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/lab_assets.py" "$@"
+      fi
+      if [[ "$g1_sim_setup_mode" == scan ]]; then
+        g1_simulation_limited_exec 4096 200 /usr/bin/python3 "$G1_START_ROOT/simulation/scanned_lab.py" "$@"
       fi
       g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/locomotion.py" "$@"
     fi

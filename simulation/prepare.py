@@ -22,8 +22,11 @@ import lab_scene
 PROFILE = 'g1_29dof_rev_1_0'
 
 # MID-360 nominal geometry/rate, not an optical non-repetitive scan emulator.
+# Balance horizontal and vertical sampling: sparse 16-ring scans produced
+# nearly collinear five-neighbour floor patches in FAST-LIO. 128x32 retains
+# the same 204,800 rays/s while supporting local surface normals.
 # 5 real-time GPU packets form one Livox scan; no invented per-point timestamps.
-SENSOR_MODEL = dict(horizontal_samples=256, vertical_samples=16, packet_rate=50,
+SENSOR_MODEL = dict(horizontal_samples=128, vertical_samples=32, packet_rate=50,
                     packets_per_scan=5, vertical_min_deg=-7., vertical_max_deg=52.,
                     imu_rate=200, range_sigma_m=.01,
                     gyro_sigma_rps=.001, accel_sigma_mps2=.01)
@@ -211,7 +214,7 @@ def make_robot(world, hardware, profile, urdf, share, scene, raw_range):
     lidar = child(sensor, 'lidar')
     child(lidar, 'visibility_mask', 4294967293)  # All bits except own-mesh bit 2.
     scan = child(lidar, 'scan')
-    # Each packet stays below 200 KiB. 256*16*50 ~= 200,000 rays/s.
+    # Each packet stays below 200 KiB. 128*32*50 ~= 200,000 rays/s.
     # The physical mounting rotation is already applied above: do not flip FOV.
     for axis, samples, low, high in [
             ('horizontal', SENSOR_MODEL['horizontal_samples'], -math.pi, math.pi),
@@ -312,7 +315,8 @@ def scene_signature(world):
 def make_map(world, folder, scene, hardware):
     """Static collision geometry only; test its small pixel ROI, not the whole map."""
     settings=hardware['static_map'];resolution=float(settings['resolution'])
-    padding=max(.15,float(settings['padding']));origin=[-padding,-padding,0.]
+    padding=max(.15,float(settings['padding']));scene_origin=scene.get('origin',[0.,0.])
+    origin=[scene_origin[0]-padding,scene_origin[1]-padding,0.]
     width=math.ceil((scene['width']+2*padding)/resolution);height=math.ceil((scene['height']+2*padding)/resolution)
     occupied=np.zeros((height,width),dtype=bool)
     for model in world.findall('model'):
@@ -406,7 +410,7 @@ def make_localization_map(world, folder, hardware):
     (folder/'map.pcd').write_bytes(header.encode()+points.tobytes())
 
 
-def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='slam', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none'):
+def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='slam', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none', viewer=False):
     from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
@@ -424,9 +428,9 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         raise ValueError('SLAM地图使用自己的地图坐标，请保持 localization:=lio')
     from lab_assets import available
     instruments=available(assets)
+    if scene_name=='305' and instruments is None and assets!='builtin':
+        raise ValueError('305详细场景缺少仪器/机械臂模型；先运行 bash scripts/start.sh simulation assets')
     selected = lab_scene.get_scene(scene_name)
-    if backend == 'mujoco':
-        selected = dict(selected, map_name='mujoco_'+scene_name)
     cache_root = Path.home()/'.cache/g1_nav/simulation'
     cache_root.mkdir(parents=True, exist_ok=True)
     cache = Path(tempfile.mkdtemp(prefix='run_', dir=cache_root))
@@ -434,8 +438,11 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     if hardware.get('ros_domain_id') == 84:
         raise ValueError('84 为仿真专用通信域，请为实机 hardware.yaml 选择其他域编号')
     hardware.update(ros_domain_id=84, map_name=selected['map_name'])
-    include_people = task != 'mapping' or pedestrians
+    include_people = (task != 'mapping' or pedestrians) and bool(selected['people'])
     hardware['simulation'] = {'localization': localization, 'task': task, 'map_source': map_source, 'backend': backend,
+                              'scene':selected['name'],
+                              'scene_dimensions':selected.get('measured_dimensions',{'length_m':selected['width'],'width_m':selected['height']}),
+                              'dimension_basis':selected.get('dimension_basis','场景设计净尺寸'),
                               'people_included': include_people, 'pedestrian_behavior': pedestrian_behavior,
                               'assets': 'chemlab' if instruments else 'builtin','test_case':test_case,
                               'asset_revision': instruments['revision'] if instruments else None}
@@ -472,9 +479,13 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     if backend=='gazebo':child(world,'plugin',filename='ignition-gazebo-contact-system',name='gz::sim::systems::Contact')
     # 地板、世界边界和地图必须共同改变，不能只缩放外观。
     floor = world.find("model[@name='floor']")
-    floor.find('pose').text = f"{selected['width']/2} {selected['height']/2} -0.055 0 0 0"
+    floor_origin=selected.get('origin',[0.,0.])
+    floor_x=floor_origin[0]+selected['width']/2;floor_y=floor_origin[1]+selected['height']/2
+    floor.find('pose').text = f"{floor_x} {floor_y} -0.055 0 0 0"
     for size in floor.findall('.//box/size'):
         size.text = f"{selected['width']+2} {selected['height']+2} .1"
+    if scene_name=='305':
+        floor.find('pose').text=f"{floor_x} {floor_y} -0.05 0 0 0"
     # A quiet mapping session must not bake a stationary synthetic person
     # into the static map. Navigation's pedestrians=false still parks people.
     lab_scene.add_lab(world, selected, pedestrians, include_people, instruments)
@@ -531,7 +542,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         from locomotion import ASSETS
         import subprocess
         subprocess.run([str(ASSETS/'venv/bin/python3'), str(ROOT/'simulation/locomotion.py'),
-                        '--prepare', str(cache)], check=True, timeout=45)
+                        '--prepare', str(cache),*(['--with-viewer'] if viewer else [])], check=True, timeout=60)
     params = cache/'config/generated/nav2.yaml'
     nav = yaml.safe_load(params.read_text())
     # Keep the hardware evidence/expiry policy. The shared layer selects

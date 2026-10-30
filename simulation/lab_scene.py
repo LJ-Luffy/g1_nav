@@ -15,8 +15,11 @@ MAP_ORIGIN = (-1.0, -1.0, 0.0)
 
 def get_scene(name='normal'):
     """场景入口：保持家具真实尺寸，只改变布局和物体数量。单位均为米。"""
+    if name == '305':
+        from scanned_lab import scene_definition
+        return scene_definition()
     if name not in ('normal', 'complex'):
-        raise ValueError('scene 只能为 normal（普通）或 complex（复杂）')
+        raise ValueError('scene 只能为 normal（普通）、complex（复杂）或305（实扫）')
     complex_scene = name == 'complex'
     width, height = (24., 16.) if complex_scene else (12., 10.)
     people = [dict(name='person_1', start=(6.8, 1.0), speed=.42, pause=.8,
@@ -38,7 +41,7 @@ def get_scene(name='normal'):
                 width=width, height=height, start=(2., 2., 0.),
                 map_width=round((width+2)/MAP_RESOLUTION),
                 map_height=round((height+2)/MAP_RESOLUTION),
-                map_name='gazebo_'+name, people=people,stations=stations)
+                map_name='simulation_'+name, people=people,stations=stations)
 
 BENCH = (0.52, 0.48, 0.42, 1.0)
 FUME = (0.68, 0.72, 0.76, 1.0)
@@ -239,16 +242,19 @@ def _cart(world,x,y):
 def _person(world, person, moving=True):
     name=person['name'];x,y=person['start']
     model,link=_assembly(world,name,x,y,static=False)
-    # Coarse articulated-looking actor; this is not a human gait policy.
-    # The same body parts are ray-visible and physically collidable.
-    for side in (-1,1):
-        _part(link,'leg_'+str(side),(0,side*.10,.37),(.075,.74),(.17,.23,.30,1.),'cylinder')
-        _part(link,'arm_'+str(side),(0,side*.24,1.05),(.065,.52),WHITE,'cylinder')
-    _part(link,'coat_lower',(0,0,.83),(.38,.34,.34),WHITE)
-    _part(link,'coat_upper',(0,0,1.14),(.30,.36,.42),WHITE)
-    _part(link,'head',(0,0,1.54),(.16,),(.82,.68,.58,1.),'sphere')
-    _part(link,'badge',(.155,-.08,1.24),(.012,.085,.08),person['color'],collision=False)
-    _part(link,'goggles',(.145,0,1.57),(.03,.22,.055),(.22,.46,.55,1.),collision=False)
+    if person.get('primitive'):
+        size=person['size']
+        _part(link,'proxy',(0,0,size[-1]/2),size,person['color'],person['primitive'])
+    else:
+        # Keep the ordinary/complex scenes' existing primitive lab workers.
+        for side in (-1,1):
+            _part(link,'leg_'+str(side),(0,side*.10,.37),(.075,.74),(.17,.23,.30,1.),'cylinder')
+            _part(link,'arm_'+str(side),(0,side*.24,1.05),(.065,.52),WHITE,'cylinder')
+        _part(link,'coat_lower',(0,0,.83),(.38,.34,.34),WHITE)
+        _part(link,'coat_upper',(0,0,1.14),(.30,.36,.42),WHITE)
+        _part(link,'head',(0,0,1.54),(.16,),(.82,.68,.58,1.),'sphere')
+        _part(link,'badge',(.155,-.08,1.24),(.012,.085,.08),person['color'],collision=False)
+        _part(link,'goggles',(.145,0,1.57),(.03,.22,.055),(.22,.46,.55,1.),collision=False)
     if moving:
         velocity=_child(model,'plugin',filename='ignition-gazebo-velocity-control-system',
                         name='gz::sim::systems::VelocityControl')
@@ -317,8 +323,14 @@ def _add_complex(world, assets):
     _cart(world,14.0,8.8)
 
 
-def add_lab(world, scene=None, moving=True, include_people=True, assets=None):
+def add_lab(world, scene=None, moving=True, include_people=True, assets=None, backend='gazebo'):
     scene=get_scene() if scene is None else scene
+    if scene['name'] == '305':
+        from scanned_lab import add_scene
+        add_scene(world,assets)
+        if include_people:
+            for person in scene['people']:_person(world,person,moving)
+        return
     _add_walls(world,scene)
     (_add_complex if scene['name']=='complex' else _add_normal)(world,assets)
     _chair(world)

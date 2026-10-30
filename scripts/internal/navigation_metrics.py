@@ -212,7 +212,7 @@ def session_name(started, mode, map_name):
     return started.strftime('%Y-%m-%d_%H-%M-%S')+'_'+MODE_NAMES.get(mode, '未知模式')+'_'+label
 
 
-GOAL_FIELDS = '''goal_id action mode partial result action_status target_source start_s end_s duration_s
+GOAL_FIELDS = '''goal_id action mode partial result action_status target_source start_s end_s duration_s sim_duration_s
 target_x_m target_y_m target_yaw_rad end_x_m end_y_m end_yaw_rad position_error_m
 yaw_error_deg measurement first_motion_s distance_m velocity_distance_m mean_speed_mps
 max_speed_mps reverse_m reverse_pct lateral_m lateral_pct turn_time_s pause_count
@@ -470,6 +470,24 @@ class SessionWriter:
         self.thread.join(timeout=3)
         if self.thread.is_alive():
             self.error = '磁盘写入未在 3 秒内完成，CSV 可能不完整'
+
+
+class ObservationFreshness:
+    """Read-only recorder: simulated data ages with ROS time, paused clock expires."""
+    def __init__(self, simulated=False):
+        self.simulated=simulated
+        self.last_ros=-math.inf
+        self.advanced_wall=-math.inf
+
+    def valid(self, stamp, received_wall, now, ros_now, timeout):
+        if self.simulated:
+            if ros_now>self.last_ros:self.advanced_wall=now
+            elif ros_now<self.last_ros:self.advanced_wall=-math.inf
+            self.last_ros=ros_now
+            receipt_valid=0<=now-self.advanced_wall<=.6
+        else:
+            receipt_valid=0<=now-received_wall<=timeout
+        return receipt_valid and -.2<=ros_now-stamp<=timeout
 
 
 class Metrics:
@@ -734,6 +752,8 @@ class Metrics:
         if g['result'] in ('failed', 'inconsistent_success'):
             g['failure_reason'], g['failure_source'] = goal_end_reason(g, self.config)
         g['mean_speed_mps'] = g['velocity_distance_m']/max(g['_end_ros']-g['_start_ros'], 1e-6)
+        if self.mode in ('gazebo','mujoco'):
+            g['sim_duration_s']=max(0.,g['_end_ros']-g['_start_ros'])
         if g['_camera_fps_count']:
             g['camera_mean_receive_fps'] = g['_camera_fps_sum']/g['_camera_fps_count']
         if not g['_camera_seen']:
@@ -844,11 +864,13 @@ class Metrics:
                 if rate is not None:
                     g['_camera_fps_sum'] += rate
                     g['_camera_fps_count'] += 1
-        # A completed goal has at most two seconds to obtain a stationary mean.
+        # Allow two motion-clock seconds for a stationary mean; simulations
+        # also have a ten-second wall limit if paused or severely overloaded.
         for ended in self.goals.values():
             if not ended['_ended'] or ended['_written']:
                 continue
-            elapsed = now-ended['_end_mono']
+            simulated=self.mode in ('gazebo','mujoco')
+            elapsed = ros_now-ended['_end_ros'] if simulated else now-ended['_end_mono']
             if ended['result'] in ('failed', 'replaced'):
                 if self.replaced(ended):
                     ended['result'] = 'replaced'
@@ -858,7 +880,7 @@ class Metrics:
                 continue
             stationary = odom is not None and math.hypot(*odom['velocity'][:2]) < 0.02 and abs(odom['velocity'][2]) < 0.03
             if g is None and pose is not None and stationary:
-                ended['_settle'].append((now, pose,truth))
+                ended['_settle'].append((ros_now if simulated else now, pose,truth))
                 if ended['_settle'][-1][0]-ended['_settle'][0][0] >= 0.8:
                     values = [item[1] for item in ended['_settle']]
                     truth_values=[item[2] for item in ended['_settle'] if item[2] is not None]
@@ -866,7 +888,7 @@ class Metrics:
                     self.write_goal(ended, mean_pose(values), 'stationary_mean_0.8s',truth_mean)
             else:
                 ended['_settle'].clear()
-            if not ended['_written'] and (g is not None or elapsed >= 2):
+            if not ended['_written'] and (g is not None or elapsed >= 2 or now-ended['_end_mono']>=10):
                 fallback = ended['_terminal_pose']
                 self.write_goal(ended, fallback, 'terminal_snapshot' if fallback else 'missing_pose',ended.get('_terminal_truth'))
         self.writer.put('trace', row)
@@ -1278,11 +1300,12 @@ def build_report(directory, context=None):
         if reason and source in reason_labels: reason_html += '<small>'+esc(reason_labels[source])+'</small>'
         if goal.get('partial') == '1': status += '<small>中途加入记录</small>'
         cells = ['<a href="#goal-detail-'+str(index)+'"><strong>目标 '+str(index)+'</strong></a><small>'+esc(target)+'</small>',status,
-                 fmt(goal.get('duration_s'),1)+' s', error_html,
+                 fmt(goal.get('duration_s'),1)+' s'+('<small>仿真 '+fmt(goal['sim_duration_s'],1)+' s</small>' if number(goal.get('sim_duration_s')) is not None else ''),
+                 fmt(goal.get('distance_m'),2)+' m', error_html,
                  '<strong>'+fmt(goal.get('mean_speed_mps'))+' m/s</strong><small>最高采样 '+fmt(goal.get('max_speed_mps'))+' m/s</small>',
                  fmt(goal.get('pause_count'),0)+' 次<small>'+fmt(goal.get('pause_time_s'),1)+' s</small>',reason_html]
         rows.append('<tr data-result="'+category+'"'+(' class="attention-row"' if needs_attention else '')+'>'+''.join(
-            '<td'+(' class="reason"' if k==6 else '')+'>'+v+'</td>' for k,v in enumerate(cells))+'</tr>')
+            '<td'+(' class="reason"' if k==len(cells)-1 else '')+'>'+v+'</td>' for k,v in enumerate(cells))+'</tr>')
         if needs_attention: concerns.append('<li><a href="#goal-detail-'+str(index)+'">目标 '+str(index)+'</a>：'+esc(reason or '原因尚未确认')+'</li>')
         extra = dict(结束说明=reason or '到达目标', 行走距离米=goal.get('distance_m'),
                      平均速度米每秒=goal.get('mean_speed_mps'),最高采样速度米每秒=goal.get('max_speed_mps'),
@@ -1354,10 +1377,21 @@ def build_report(directory, context=None):
     xy_limit,yaw_limit=number(nav_config.get('xy_goal_tolerance')),number(nav_config.get('yaw_goal_tolerance'))
     tolerance='位置 ≤ '+fmt(100*xy_limit if xy_limit is not None else None,1)+' cm · 朝向 ≤ '+fmt(math.degrees(yaw_limit) if yaw_limit is not None else None,1)+'°'
     page += '<div class="reading-key"><span><strong>全局：</strong>'+esc(global_name)+'</span><span><strong>局部：</strong>'+esc(local_name)+'</span><span>控制 '+esc(hz('controller'))+' · 重规划 '+esc(replan)+'</span><a href="#configuration">完整配置</a></div><p class="muted">本轮到达容差：'+esc(tolerance)+'。缺失项显示“—”，不套用当前配置。</p></section>'
+    distances=[number(g.get('distance_m')) for g in goals if number(g.get('distance_m')) is not None]
+    page += '<p><strong>本轮各目标累计行走距离：'+fmt(sum(distances) if distances else None,2)+' m</strong>（里程计轨迹累计，包含中断目标；缺测时可能少计）。</p>'
+    dimensions=context.get('hardware',{}).get('simulation',{}).get('scene_dimensions',{})
+    labels={'length_front_m':'实验室前侧净长','length_mid_m':'中部净长','depth_main_m':'主体净深',
+            'depth_left_m':'左侧净深','corridor_width_m':'走廊净宽','length_m':'场景净长','width_m':'场景净宽'}
+    dimension_items=[label+' '+fmt(dimensions[k],2)+' m' for k,label in labels.items()
+                     if number(dimensions.get(k)) is not None]
+    if dimension_items:
+        page += '<p>场景尺寸：'+esc('；'.join(dimension_items))+'。</p><p class="muted">'+esc(context['hardware']['simulation'].get('dimension_basis',''))+'。</p>'
+    if is_simulation:
+        page += '<p class="muted">用时上行为现实等待时间，下行为仿真时间；速度按仿真时钟计算。电脑运行慢时，现实等待会更长。</p>'
     basis='仿真真值（缺少时单独标注）' if truth_goals else '定位估计'
     page += '<section id="goal-results"><h2>每个目标的结果</h2><p class="guide">本轮误差依据：'+basis+'；同时检查位置和朝向。</p>'
     page += '<div class="filterbar" hidden><button type="button" data-filter="all" aria-pressed="true">全部目标</button><button type="button" data-filter="attention" aria-pressed="false">'+('失败 / 真值超差' if truth_goals else '未到达')+'</button><button type="button" data-filter="other" aria-pressed="false">取消 / 换目标 / 中断</button><small>平均速度包含停车等待</small></div>'
-    page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','系统结果','用时','到达误差','平均速度','途中停顿','结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div><p class="empty" id="filter-empty" hidden>此类别没有目标记录。</p>'
+    page += '<div class="scroll"><table><thead><tr>'+''.join('<th>'+x+'</th>' for x in ['目标','系统结果','用时','行走距离','到达误差','平均速度','途中停顿','结束说明'])+'</tr></thead><tbody>'+''.join(rows)+'</tbody></table></div><p class="empty" id="filter-empty" hidden>此类别没有目标记录。</p>'
     if not goals: page += '<p class="empty">本轮未记录到已接受的导航目标。</p>'
     page += '<p class="guide">停顿统计排除已知目标 30 cm 内的调整。日志线索说明结束前发生的现象，不能直接当作根因。</p></section>'
     names=list(dict.fromkeys(g.get('target_name') for g in goals if g.get('target_name')))
@@ -1552,6 +1586,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
     from rclpy.node import Node
     from rclpy.parameter import Parameter
     from rclpy.duration import Duration
+    from rclpy.clock import Clock, ClockType
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.time import Time
     from rclpy.signals import SignalHandlerOptions
@@ -1597,6 +1632,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.create_subscription(TFMessage, '/tf', lambda msg: self.on_tf(msg, False), best)
             self.create_subscription(TFMessage, '/tf_static', lambda msg: self.on_tf(msg, True), static_tf_qos)
             self.odom = None
+            self.observation_freshness=ObservationFreshness(mode in ('gazebo','mujoco') and use_sim_time)
             self.loc = None
             self.command = None
             self.recovery = None
@@ -1609,6 +1645,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.pose_stamp=None
             self.truth_samples=GroundTruthSamples()
             self.truth_received=-math.inf
+            self.truth_stamp=-math.inf
             self.truth_transform=simulation_alignment(config) if mode in ('gazebo','mujoco') else None
             self.truth_aligned=self.truth_transform is not None
             self.events = deque(maxlen=32)
@@ -1648,7 +1685,11 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                     lambda message, name=name: self.on_feedback(message, name), best)
             for name in ['compute_path_to_pose', 'compute_path_through_poses']:
                 self.create_subscription(GoalStatusArray, '/'+name+'/_action/status', self.on_planner, status_qos)
-            self.create_timer(1/config.get('evaluation', {}).get('sample_rate', 5.0), self.tick)
+            # Record at 5 Hz of real time even when physics is slower. Using
+            # the ROS timer here made normal .2 sim-second samples look like
+            # >.6 real-second outages and incorrectly reported zero distance.
+            self.recording_clock=Clock(clock_type=ClockType.STEADY_TIME)
+            self.create_timer(1/config.get('evaluation', {}).get('sample_rate', 5.0), self.tick,clock=self.recording_clock)
             self.get_logger().info(f'导航评价已启动（{MODE_NAMES[mode]}，只读监听）：{directory}')
 
         def ros_time(self):
@@ -1688,8 +1729,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
 
         def fresh_odom(self, now):
             value = self.odom
-            return value if (value is not None and 0 <= now-value['received'] <= config['sensor_timeout']
-                             and -0.2 <= self.ros_time()-value['stamp'] <= config['sensor_timeout']) else None
+            return value if (value is not None and self.observation_freshness.valid(
+                value['stamp'],value['received'],now,self.ros_time(),config['sensor_timeout'])) else None
 
         def on_truth(self, message):
             # Both simulation bridges publish the base_link origin in world.
@@ -1707,11 +1748,14 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                 self.truth_samples.add(stamp_seconds(message.header.stamp),(*position[:2],angle),
                     (v.linear.x,v.linear.y,v.angular.z))
                 self.truth_received=time.monotonic()
+                self.truth_stamp=stamp_seconds(message.header.stamp)
             except (ValueError,AttributeError):
                 pass
 
-        def truth_snapshot(self):
-            if time.monotonic()-self.truth_received>config['sensor_timeout']:
+        def truth_snapshot(self, now=None):
+            now=time.monotonic() if now is None else now
+            if not self.observation_freshness.valid(self.truth_stamp,self.truth_received,
+                    now,self.ros_time(),config['sensor_timeout']):
                 return {}
             latest=self.truth_samples.latest(self.ros_time(),config['sensor_timeout'])
             if latest is None:
@@ -1722,14 +1766,14 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             return dict(pose=paired['pose'] if paired and self.truth_aligned else None,
                         velocity=(paired or latest)['velocity'])
 
-        def pose(self):
+        def pose(self, now=None):
             self.pose_stamp=None
-            now = time.monotonic()
+            now = time.monotonic() if now is None else now
             if self.quality and self.quality[0].get('healthy') is False:
                 return None
             if (self.fresh_odom(now) is None or self.loc is None
-                    or now-self.loc[1] > config['localization_timeout']
-                    or not -0.2 <= self.ros_time()-self.loc[0] <= config['localization_timeout']):
+                    or not self.observation_freshness.valid(self.loc[0],self.loc[1],
+                        now,self.ros_time(),config['localization_timeout'])):
                 return None
             try:
                 transform = self.buffer.lookup_transform('map', 'base_footprint', Time())
@@ -1873,9 +1917,9 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
 
         def tick(self):
             now = time.monotonic()
-            pose, odom = self.pose(), self.fresh_odom(now)
+            pose, odom = self.pose(now), self.fresh_odom(now)
             row = dict(self.gauge.read(now))
-            truth=self.truth_snapshot()
+            truth=self.truth_snapshot(now)
             if mode in ('gazebo','mujoco'):
                 row['truth_pose_valid']=int(truth.get('pose') is not None)
             if truth.get('velocity') is not None:

@@ -1,25 +1,29 @@
 # 地图与标定点
 
-每张地图单独存放。实机由 `config/hardware.yaml` 的 `map_name` 选择；仿真按后端和场景选择，不能混用。
+每张地图单独存放。实机由 `config/hardware.yaml` 的 `map_name` 选择；仿真按场景选择，Gazebo和MuJoCo共用同一份地图。实机与仿真地图分开。
 
 | 目录 | 用途 |
 |---|---|
 | [room_01/](room_01/README.md) | 已保存的实机场地 |
-| [gazebo_normal/](gazebo_normal/README.md) / [gazebo_complex/](gazebo_complex/README.md) | Gazebo普通 / 复杂实验室 |
-| [mujoco_normal/](mujoco_normal/README.md) / [mujoco_complex/](mujoco_complex/README.md) | MuJoCo普通 / 复杂实验室 |
+| [305/](305/README.md) | 扫描原件、实机305导航地图、实测场景布局 |
+| [simulation_305/](simulation_305/README.md) | 两后端共用的305传感器SLAM地图 |
+| [simulation_normal/](simulation_normal/README.md) | 普通实验室，两引擎共享 |
+| [simulation_complex/](simulation_complex/README.md) | 复杂实验室，两引擎共享 |
 
 ## 一张地图包含什么
 
 | 文件 | 用途 |
 |---|---|
-| `map.db` | RTAB-Map原始建图记录，供重导出使用，不提交Git |
+| `map.db` | RTAB-Map建图过程，可重新导出地图；日常导航及已保存的仿真真值评价不读取它，不提交Git |
 | `map.pcd` | 三维点云，供GICP定位 |
 | `map.pgm` | 二维占据图，供Nav2规划 |
 | `map.yaml` | 二维图路径、分辨率和地图原点 |
 | `stations.yaml` | 用户标定的点名、位置和朝向，可选 |
 | `simulation.json` | 仿真场景、地图校验及可用的真值对应，仅仿真地图 |
 
-导航需同一次导出的PCD、PGM与YAML。换场地时新建 `map_name`；导出到同名目录会替换相应文件，需保留旧版时先自行备份。
+`map.db`不是场景模型或导航路线。删掉它不会影响现有导航；但会失去从这次建图记录重新导图的能力，只能重新建图。仿真可从场景重新建图；实机数据库应作为原始采集记录保留。
+
+导航需同一次导出的PCD、PGM与YAML。305扫描地图不含数据库，直接使用实测PCD定位；重导出使用 `simulation scan`，无需伪造map.db。换场地时新建 `map_name`；导出到同名目录会替换相应文件，需保留旧版时先自行备份。
 
 ## 保存与重新导出
 
@@ -31,7 +35,7 @@
 | `bash scripts/start.sh save --offline` | 建图已退出且有map.db，重新生成二维图，不改PCD和数据库 |
 | `bash scripts/start.sh save --cloud-only` | 在线仅导出三维PCD |
 | `bash scripts/start.sh save --from-pcd` | 缺少数据库时的备用二维投影，缺少多帧扫空证据 |
-| `bash scripts/start.sh simulation save` | 当前仿真建图仍运行时，保存该后端、场景地图 |
+| `bash scripts/start.sh simulation save` | 当前仿真建图仍运行时，保存当前场景的共享地图 |
 
 导出先检查临时结果再替换正式文件，失败保留旧地图；这不等于保存了可长期找回的历史版本。完整参数见 `bash scripts/start.sh save --help`，筛选算法及高度范围见[设计原理](../设计原理.md#1-建图与地图导出)。
 

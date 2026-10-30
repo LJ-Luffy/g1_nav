@@ -54,6 +54,31 @@ class TruthRegistrationTests(unittest.TestCase):
             with sqlite3.connect(db) as c:c.execute('UPDATE Node SET stamp=2.')
             self.assertIsNone(registration_from_database(db,path,'s'))
 
+    def test_anchor_check_is_independent_of_world_origin_but_rejects_position_error(self):
+        def compressed(array,kind):
+            return zlib.compress(array.tobytes())+struct.pack('<iii',array.shape[0],array.shape[1],kind)
+        for offset in (np.zeros(3),np.array([100.,-70.,0.])):
+            for error in (.006,.12):
+                with self.subTest(offset=offset,error=error),tempfile.TemporaryDirectory() as d:
+                    folder=Path(d);db=folder/'map.db'
+                    worlds=[pose_matrix(offset+[2.,3.,0.],[0.,0.,0.,1.]),
+                            pose_matrix(offset+[2.5,3.1,0.],[0.,0.,0.,1.])]
+                    mapped=[np.eye(4),pose_matrix([.5+error,.1,0.],Rotation.from_euler('z',.004).as_quat())]
+                    data=np.array([m[:3].ravel() for m in mapped],dtype='<f4').reshape(1,24)
+                    with sqlite3.connect(db) as c:
+                        c.execute('CREATE TABLE Admin(opt_ids BLOB,opt_poses BLOB)')
+                        c.execute('CREATE TABLE Node(id INTEGER,stamp REAL)')
+                        c.execute('INSERT INTO Admin VALUES (?,?)',(compressed(np.array([[1,2]],dtype='<i4'),4),compressed(data,5)))
+                        c.executemany('INSERT INTO Node VALUES (?,?)',[(1,1.),(2,2.)])
+                    anchors=[dict(node_id=i+1,stamp=float(i+1),world_position=m[:3,3].tolist(),
+                        world_quaternion=[0.,0.,0.,1.],bracket_s=.02) for i,m in enumerate(worlds)]
+                    path=folder/'anchors.json';path.write_text(json.dumps(dict(scene_signature='s',anchors=anchors)))
+                    result=registration_from_database(db,path,'s')
+                    if error>.05:self.assertIsNone(result)
+                    else:
+                        self.assertIsNotNone(checked_transform(result))
+                        self.assertAlmostEqual(result['max_anchor_position_residual_m'],error,places=5)
+
     def test_invalid_or_reflected_transform_cannot_enable_truth_errors(self):
         self.assertIsNone(checked_transform(None))
         m=np.eye(4);m[0,0]=-1

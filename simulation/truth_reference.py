@@ -103,16 +103,20 @@ def registration_from_database(database,capture_path,signature):
             mapped=np.eye(4);mapped[:3]=poses[node_id]
             world=pose_matrix(anchor['world_position'],anchor['world_quaternion'])
             transform=mapped@np.linalg.inv(world)
-            references.append((anchor,transform))
+            references.append((anchor,transform,mapped,world))
     if not references:return None
-    first,transform=references[0]
+    first,transform,_,_=references[0]
     # Use the first pair only, not a best fit. Independent early pairs check
     # gross timestamp/frame mistakes without absorbing later SLAM drift.
-    residuals=[(np.linalg.norm((np.linalg.inv(transform)@m)[:3,3]),
-                Rotation.from_matrix((np.linalg.inv(transform)@m)[:3,:3]).magnitude()) for _,m in references]
+    # Check at the measured reference pose, not at the world coordinate origin.
+    # Comparing transform translations amplifies small heading differences by
+    # distance from that arbitrary origin (e.g. 20 m in a scanned laboratory).
+    errors=[np.linalg.inv(mapped)@(transform@world) for _,_,mapped,world in references]
+    residuals=[(np.linalg.norm(error[:3,3]),Rotation.from_matrix(error[:3,:3]).magnitude())
+               for error in errors]
     if any(distance>.05 or angle>.03 for distance,angle in residuals):return None
     result=dict(method='synchronized_mapping_keyframe',map_from_world=transform.tolist(),
         node_id=first['node_id'],stamp=first['stamp'],checked_pairs=len(references),
-        max_pair_gap_s=max(a['bracket_s'] for a,_ in references),
+        max_pair_gap_s=max(a['bracket_s'] for a,_,_,_ in references),
         max_anchor_position_residual_m=max(v[0] for v in residuals))
     return result if checked_transform(result) is not None else None

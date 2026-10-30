@@ -2,8 +2,8 @@ image: map.pgm
 mode: trinary
 resolution: 0.05000000074505806
 origin:
-- -2.4408984184265137
-- -3.62143611907959
+- -9.056435585021973
+- -5.712610721588135
 - 0.0
 negate: 0
 occupied_thresh: 0.65

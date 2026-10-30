@@ -190,9 +190,31 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 
 手动建图、仅测试步态、移动行人、固定目标对照及全部启动选项见 [simulation/README.md](simulation/README.md)。
 
+### 305真实实验室
+
+按扫描PCD测量重建约22.25 m长的实验室、三扇玻璃双开门、门间观察窗和外侧走廊，保留实际实验台与仪器的摆放；两台移动机器人和确认空地的残点已清理。测量尺寸、局部缺扫补建及实机地图用法见[305说明](maps/305/README.md)。
+
+![305实验室仿真](docs/images/305_lab_overview.webp)
+
+305的MuJoCo观察窗口和RViz目标均为30帧。走廊外侧墙仅在三维窗口中透明，便于观察；雷达与碰撞仍按实体墙处理。实验室分隔墙不透明，门窗保留玻璃材质；F/O切换视角。
+
+```bash
+# MuJoCo：关节步态三维窗口 + RViz
+bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
+# Gazebo：同一布局的底座导航 + RViz
+bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
+```
+
+305导航默认有两个随机移动的简单障碍：室内橙色圆柱模拟行人，走廊蓝色矮长方体模拟移动机器人；可加 `pedestrian_seed:=17` 改变随机去向。场景代码入口见[仿真说明](simulation/README.md#场景源文件)。
+
+每次运行一条，Ctrl+C退出。两引擎共用 `maps/simulation_305/` 的传感器SLAM地图；普通、复杂场景也分别共用 `maps/simulation_normal/` 和 `maps/simulation_complex/`。场景变动后需[重新建图保存](simulation/README.md#建图与保存)。
+
+实机305地图位于 `maps/305/map.pcd`、`map.pgm`、`map.yaml`，与仿真地图分开。实机使用前设置 `hardware.yaml` 的 `map_name: "305"`、执行 `config`，启动导航后用2D Pose Estimate给出初始位置。完整步骤见[305说明](maps/305/README.md)。本次没有切换实机当前地图。
+
+
 ## 8. 查看测试报告
 
-实机和仿真结束时按 **Ctrl+C**，等待终端给出报告路径。打开 `logs/evaluation/本次测试目录/report.html`，查看每个目标结果、失败原因、速度、轨迹及误差。
+实机和仿真结束时按 **Ctrl+C**，等待终端给出报告路径。打开 `logs/evaluation/本次测试目录/report.html`，查看每个目标结果、失败原因、行走距离、速度、轨迹及误差。305仿真还显示实验室净尺寸；仿真用时与现实等待时间分开列出。
 
 ```bash
 # 重新生成最近一次报告

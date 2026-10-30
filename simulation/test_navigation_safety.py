@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts/internal'))
 from common import expand_config, sensor_in_base, rotation_from_rpy
 from motion_safety import (MotionSafety, ramp_rearmed_command, validate_navigation_fsm,
                            acquire_command_lock, SdkSendMetrics, read_navigation_fsm)
-from navigation_metrics import (Metrics, navigation_fault, goal_end_reason, navigation_setup,
+from navigation_metrics import (Metrics, ObservationFreshness, navigation_fault, goal_end_reason, navigation_setup,
                                 report_setup, add_failure_evidence,GroundTruthSamples,
                                 report_speed_trend,report_arrival_values,build_report,context_from_report,
                                 command_snapshot,control_diagnostics_summary)
@@ -150,6 +150,19 @@ class BridgePipelineTests(unittest.TestCase):
         node.safety=SimpleNamespace(add_cloud=mock.Mock())
         node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=100_000_000_000))
         return node
+
+    def test_slow_simulation_uses_its_clock_without_weakening_real_timeouts(self):
+        from g1_cmd_bridge import blocking_reasons
+        node=self.perception_bridge();node.simulated_input_clock=True
+        with mock.patch('g1_cmd_bridge.time.monotonic',return_value=1000.):
+            node.mark('cloud')
+            self.assertEqual(node.received['cloud'],100.)
+            received=dict.fromkeys(('cmd','odom','cloud','localization'),100.)
+            self.assertNotIn('cloud',blocking_reasons((.1,0.,0.),100.39,received,node.config))
+            self.assertIn('cloud',blocking_reasons((.1,0.,0.),100.41,received,node.config))
+            node.simulated_input_clock=False
+            node.mark('cloud')
+            self.assertEqual(node.received['cloud'],1000.)
 
     def obstacle_scan(self,sec=100,frame='livox_frame'):
         from sensor_msgs.msg import PointCloud2,PointField
@@ -430,6 +443,30 @@ class TruthAssociationTests(unittest.TestCase):
 
 
 class ReadableReportTests(unittest.TestCase):
+    def test_slow_simulation_observations_remain_fresh_but_paused_data_expires(self):
+        simulated=ObservationFreshness(True)
+        self.assertTrue(simulated.valid(1.,10.,10.,1.1,.4))
+        # Only .1 sim seconds elapsed while the PC spent .8 real seconds.
+        self.assertTrue(simulated.valid(1.,10.,10.8,1.2,.4))
+        self.assertFalse(simulated.valid(1.,10.,11.5,1.2,.4))
+        self.assertFalse(simulated.valid(1.,10.,11.6,1.5,.4))
+        hardware=ObservationFreshness(False)
+        self.assertFalse(hardware.valid(1.,10.,10.8,1.2,.4))
+
+    def test_report_shows_recorded_dimensions_and_travel_for_interrupted_goal(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory=Path(d)
+            with (directory/'goals.csv').open('w') as f:
+                w=csv.DictWriter(f,fieldnames=['goal_id','result','distance_m','duration_s','sim_duration_s'])
+                w.writeheader();w.writerow(dict(goal_id='a',result='interrupted',distance_m=11.49,duration_s=187,sim_duration_s=80))
+            original=(directory/'goals.csv').read_bytes()
+            context=dict(mode='mujoco',hardware={'simulation':{
+                'scene_dimensions':{'length_front_m':22.25,'corridor_width_m':2.95},'dimension_basis':'PCD原始尺度'}})
+            page=build_report(directory,context).read_text()
+            for value in ('11.49 m','实验室前侧净长 22.25 m','走廊净宽 2.95 m','仿真 80.0 s'):
+                self.assertIn(value,page)
+            self.assertEqual(original,(directory/'goals.csv').read_bytes())
+
     def test_speed_trend_does_not_fill_outages_or_mix_in_truth_oscillations(self):
         rows=[dict(t_s=t,goal_id='a' if t<3 else 'b',vx_mps=v,vy_mps=0,wz_rps=0,truth_speed_mps=9)
               for t,v in [(0,0),(.5,.4),(1,0),(1.5,.4),(2,0),(10,.8),(10.5,.8),(11,.8)]]

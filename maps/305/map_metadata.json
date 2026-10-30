@@ -1,0 +1,211 @@
+{
+  "source": "maps/305/305.pcd",
+  "source_sha256": "496e47a9a583ff6751c5f4821b369782a5cc861bdc65e5d66dd09b1b4ba6ae4d",
+  "source_points": 9661389,
+  "layout_sha256": "1c8d407355ad6073431034dc0a3cafcf324d8bf03d3e8da62b34fe2eb96ca40a",
+  "source_to_map": [
+    [
+      0.9977679950416574,
+      -0.06524370860358149,
+      0.014222747913202953,
+      7.490048525269003
+    ],
+    [
+      0.06554077284324049,
+      0.9976175984155112,
+      -0.021529849669213848,
+      6.350826093185987
+    ],
+    [
+      -0.012784176377941648,
+      0.02241396482818569,
+      0.9996670340743555,
+      1.5117571301016544
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "localization_points": 317396,
+  "map_type": "scanner_survey_with_explicit_2d_edits",
+  "db_required": false,
+  "cleanup": {
+    "mobile_robots": [
+      [
+        12.9,
+        5.18,
+        14.2,
+        6.25
+      ],
+      [
+        19.2,
+        5.25,
+        21.12,
+        6.65
+      ]
+    ],
+    "confirmed_empty": [
+      [
+        14.1,
+        10.15,
+        19.65,
+        11.95
+      ],
+      [
+        0.15,
+        7.75,
+        1.48,
+        11.3
+      ],
+      [
+        1.0,
+        10.15,
+        3.8,
+        11.65
+      ],
+      [
+        0.75,
+        6.3,
+        4.05,
+        7.72
+      ],
+      [
+        10.7,
+        10.25,
+        12.45,
+        11.65
+      ],
+      [
+        11.2,
+        6.4,
+        13.4,
+        7.5
+      ],
+      [
+        15.8,
+        6.35,
+        17.3,
+        7.63
+      ],
+      [
+        18.35,
+        7.45,
+        20.4,
+        10.5
+      ],
+      [
+        18.5,
+        5.2,
+        20.0,
+        6.8
+      ]
+    ],
+    "resolution": 0.05,
+    "localization_voxel": 0.05,
+    "min_height": 0.08,
+    "max_height": 1.4,
+    "confirmed_empty_max_height": 1.7
+  },
+  "completed_2d_benches": [
+    "left_west",
+    "left_east"
+  ],
+  "measurements": {
+    "units": "metres_assumed_from_scanner",
+    "independent_scale_check": false,
+    "west_wall": {
+      "equation": "x=-0.02867725*y-0.90788414",
+      "support": 469,
+      "residual_p95_m": 0.02958
+    },
+    "east_wall": {
+      "equation": "x=-0.02112048*y+21.29923342",
+      "support": 12241,
+      "residual_p95_m": 0.05016
+    },
+    "door_width": {
+      "method": "shared measured vertical jamb spacing; common size confirmed by user",
+      "observed_range_m": [
+        1.6,
+        1.72
+      ],
+      "nominal_outer_width_m": 1.66
+    },
+    "door_height": {
+      "observed_top_beam_z_m": 2.25
+    },
+    "missing_benches": "footprints completed from visible outlines; hidden edges need field confirmation",
+    "ceiling": {
+      "height_m": 3.9768588542938232,
+      "support": 12106,
+      "p05_p95_m": [
+        3.7274826765060425,
+        4.005896210670471
+      ]
+    },
+    "bench_planes": {
+      "method": "10-neighbour PCA horizontal normals, 5mm height histogram; upper dominant supported plane",
+      "tabletops_m": {
+        "left_west": 0.988,
+        "left_east": 0.988,
+        "middle": 0.808,
+        "right": 0.818,
+        "rear_left": 0.768,
+        "rear_right": 0.778,
+        "front_west_instruments": 0.808,
+        "front_east_instruments": 0.818
+      },
+      "left_west": "missing plane, copied from left_east with same table type per user"
+    },
+    "front_wall": {
+      "visible_panel_top_m": 2.96,
+      "room_face_y_m": 4.95,
+      "corridor_face_y_m": 4.35,
+      "assumptions": "Side-wall sections above measured panels extend to the observed ceiling; front transom left open where scan contains no supported opaque plane."
+    },
+    "clear_dimensions": {
+      "length_front_m": 22.25,
+      "depth_main_m": 8.15,
+      "depth_left_m": 7.28,
+      "corridor_width_m": 2.95
+    },
+    "doors_location": {
+      "confirmed_door_centres_x_m": [
+        -0.1,
+        6.11,
+        20.03
+      ],
+      "not_a_door_x_m": 13.67,
+      "opening_side": "all leaves toward laboratory (+Y), confirmed by user",
+      "west_opening_uncertainty_m": 0.12,
+      "west_opening_note": "glass/partial scan prevents independently measuring both jambs; inferred second jamb from equal door width"
+    },
+    "front_equipment": {
+      "table_front_y_m": [
+        5.12,
+        5.1
+      ],
+      "tabletop_z_m": [
+        0.808,
+        0.818
+      ],
+      "source": "height slices and visible instrument silhouettes; separate from opaque partition",
+      "device_identity": "shape analogue only, not identified brand"
+    },
+    "bench_bases": {
+      "type": "closed cabinet panels and recessed base",
+      "evidence": "raw front/east elevations show continuous surfaces over z approximately 0.10-0.75m for central/right/rear/left tables, not four isolated legs",
+      "details": "panel seams, drawer divisions and handles reconstructed in same style; hidden west cabinet completed from matching table"
+    }
+  },
+  "door_policy": "user-confirmed inward-open leaves; live costmap checks actual door state",
+  "localization_uses_measured_points_only": true,
+  "files_sha256": {
+    "map.pcd": "f86c3d7e1cfe850bf2736cc3fd226cfd8995c68e8bf9e83c167a8eff7b7f5942",
+    "map.pgm": "2a0bdef19c1eb412910e1400222fe39d3e0ea197db5d833042d5af81539eb27e",
+    "map.yaml": "40bb9a7f61b14416bb4cbbbeb94f17d6a1a40fc8fc1cfa414728e44a57e9da41"
+  }
+}

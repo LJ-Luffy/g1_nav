@@ -19,20 +19,21 @@ sudo apt install libglfw3 libgl1 libgomp1
 bash scripts/start.sh simulation setup
 ```
 
-可选化学仪器外观，两种后端共用：
+化学仪器与机械臂模型，两种后端共用；305详细场景需要先安装：
 
 ```bash
 bash scripts/start.sh simulation assets
 ```
 
-这会下载固定版本的通风柜、分析天平和磁力搅拌器模型，约3.2 MiB；启动时不下载。资产来自[ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets)，原模型与派生网格为 **CC BY-NC 4.0**，作者和许可保存在缓存中。这里只使用外观及基础碰撞代理，不包含化学反应或仪器操作功能。清单见 [lab_assets.json](lab_assets.json) 与 [policy_assets.json](policy_assets.json)。
+下载固定版本的通风柜、天平、搅拌器、烘箱、旋转蒸发仪、液相色谱仪、离心机、分散仪及机械臂，原件约39 MiB，安装时转换一次，启动时不下载。仪器来自[ChemLab-Assets](https://github.com/mbzuai-nlp/ChemLab-Assets)，许可 **CC BY-NC 4.0**；机械臂来自[MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e)，模型许可 **BSD-3-Clause**，署名与许可保存在缓存。机械臂是固定姿态场景物体，不运行控制器；设备型号仅作外观参考。清单见 [lab_assets.json](lab_assets.json) 与 [policy_assets.json](policy_assets.json)。
 
 ## 场景与导航
 
-| 场景 | 面积 | 默认导航内容 |
+| 场景 | 尺寸 / 面积 | 默认导航内容 |
 |---|---|---|
 | `normal` | 12×10 m，120㎡ | 实验台、通风柜、仪器、柜体、椅子、推车、1名行人 |
 | `complex` | 24×16 m，384㎡ | 三个实验区、台柜与通道、3名行人 |
+| `305` | 前侧净长约22.25 m，主体净深8.15 m；走廊净宽约2.95 m | 三扇玻璃双开门、门间观察窗、实测实验台及多类仪器；补全左侧缺扫台面 |
 
 ![复杂实验室仿真场景](../docs/images/lab-complex.png)
 
@@ -50,7 +51,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=normal gui:=true
 bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 ```
 
-去掉 `gui:=true` 则只开RViz。等待定位和导航激活后，在RViz用 **2D Goal Pose** 拖出目标位置与朝向；仅展示当前路线。结束按Ctrl+C，等待报告输出后再切换场景。MuJoCo窗口按 **F** 跟随机器人、**O** 俯瞰，滚轮缩放。
+去掉 `gui:=true` 则只开RViz。等待定位和导航激活后，在RViz用 **2D Goal Pose** 拖出目标位置与朝向；仅展示当前路线。结束按Ctrl+C，等待报告输出后再切换场景。MuJoCo窗口按 **F** 跟随机器人、**O** 俯瞰，滚轮缩放；切换视角不改变墙壁材质。
 
 ## 建图与保存
 
@@ -69,7 +70,7 @@ bash scripts/start.sh simulation save
 
 手动控制限值为前后±0.25 m/s、横向±0.20 m/s、转向±0.30 rad/s，单次不超过30秒；到期发零。只在建图或仅步态模式使用，不与Nav2同时发速度。
 
-建图默认不加入行人。保持建图进程运行直到保存成功，再按Ctrl+C退出；然后启动相同后端和场景的导航。文件位于 `maps/gazebo_normal/`、`maps/gazebo_complex/`、`maps/mujoco_normal/`、`maps/mujoco_complex/`，与实机分开。SLAM坐标起点约 `(0, 0)`，以RViz为准。
+建图默认不加入行人。保持建图进程运行直到保存成功，再按Ctrl+C退出；然后启动相同场景的导航，后端可任选。文件位于 `maps/simulation_normal/`、`maps/simulation_complex/`、`maps/simulation_305/`，每个场景只存一份，与实机分开。SLAM坐标起点约 `(0, 0)`，以RViz为准。
 
 新建图保存时也记录供评价使用的固定真值坐标转换，真值不参与导航。旧地图无参考时需重建才能核验真实到达误差，原理见[真值评价](../设计原理.md#7-仿真与评价)。
 
@@ -92,9 +93,41 @@ bash scripts/start.sh points --simulation go bench_a home --repeat 3
 bash scripts/start.sh simulation obstacle person_1 5 3
 bash scripts/start.sh simulation obstacle chair 5 4
 bash scripts/start.sh simulation obstacle cart 7 3
+# 仅305场景：移动走廊中的模拟移动机器人
+bash scripts/start.sh simulation obstacle mobile_robot 6 3
 ```
 
-普通场景只有 `person_1`，复杂场景还有 `person_2`、`person_3`。移动已建入静态地图的家具不会自动修改地图，改变场景结构后需重建。
+普通场景只有 `person_1`，复杂场景还有 `person_2`、`person_3`；305有 `person_1`（室内圆柱）和 `mobile_robot`（走廊矮长方体）。移动已建入静态地图的家具不会自动修改地图，改变场景结构后需重建。
+
+## 305实测布局实验室
+
+布局来自 `maps/305/305.pcd`，由 `maps/305/layout.yaml` 定义。三扇向室内开启的玻璃双开门及门间观察窗位于走廊侧长墙；实验台、自动化工位和仪器按可见包围尺寸放置，左侧两台之间的过道垂直于门墙。天花、框架及缺扫部分按测量补建，具体设备型号仅作参考。预览图隐藏天花以便查看室内；走廊外侧墙仅在三维观察窗口中透明，雷达扫描和物理碰撞仍是实体墙；实验室分隔墙保持不透明，玻璃门窗保留透明材质。高处六边形装饰不建模。原扫描中的两台移动机器人和用户确认空地的低位回波已移除。
+
+```bash
+bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
+# 或退出后换Gazebo
+bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
+```
+
+305导航默认加入两个简单动态障碍，两后端共用同样的显示、雷达和碰撞几何，不加载人物网格或动画：
+
+| 名称 | 位置与形状 | 测试尺寸 |
+|---|---|---|
+| `person_1` | 室内，橙色圆柱，模拟行人 | 直径0.48 m、高1.70 m |
+| `mobile_robot` | 走廊，蓝色矮长方体，模拟移动机器人 | 长0.60 m、宽0.45 m、高0.55 m |
+
+尺寸是动态避障测试包络，不代表某个实物的精确测量。两者沿预先核验的过道随机选择去向，保留平滑起步、转向、停留和近距离让行。建图默认不加入这些动态障碍，无需重建现有静态地图。
+
+```bash
+# 相同种子复现行人去向；换一个整数可换随机路线，不改变传感器种子
+bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true pedestrian_seed:=17
+```
+
+默认读取 `maps/simulation_305/` 的传感器SLAM地图，两个后端共用。没有有效地图或修改了布局时，按[手动建图](#建图与保存)流程加 `scene:=305`。仅需要检查几何先验时显式加 `map_source:=scene`，不把它当作SLAM结果。
+
+`bash scripts/start.sh simulation scan` 用扫描原件重新导出**实机305地图**到 `maps/305/`，不下载处理环境，不把扫描碎块导入仿真。换电脑使用仿真只需布局、共享地图与步态/仪器资源；只有重新处理扫描时才需要复制148 MiB原始PCD。地图转换、清理区域和实际导航用法见[305目录](../maps/305/README.md)。
+
+MuJoCo三维窗口和RViz目标均为30帧；实际帧率受电脑负载影响，显示帧率与物理、雷达和导航算法频率独立。只检查导航时可加 `gui:=false` 关闭三维窗口。报告显示实验室净尺寸、各目标行走距离和累计距离；仿真用时与现实等待时间分别列出。
 
 ## 仅测试关节步态
 
@@ -114,9 +147,10 @@ bash scripts/start.sh simulation drive 0.20 0 0 5
 | `duration:=120` | 120个墙钟秒后退出，默认0不限时 |
 | `evaluation:=false` | 不记录导航评价 |
 | `evaluation_dir:=logs/development` | 开发验证报告单独存放 |
-| `pedestrians:=auto` | 默认：导航中移动行人，建图中不加入行人 |
-| `pedestrians:=false` | 导航中行人留在原地，建图中不加入行人 |
-| `pedestrian_behavior:=crossing` | 行人不主动让行的压力测试，默认 `yielding` |
+| `pedestrians:=auto` | 默认：导航中移动动态障碍，建图中不加入；305包含模拟行人和移动机器人 |
+| `pedestrians:=false` | 导航中动态障碍留在原地，建图中不加入 |
+| `pedestrian_seed:=42` | 305动态障碍随机种子；相同值可复现去向，换整数改变路线 |
+| `pedestrian_behavior:=crossing` | 动态障碍不主动让行的压力测试，默认 `yielding` |
 | `assets:=auto` / `builtin` / `chemlab` | 已安装则用仪器模型 / 仅内置模型 / 强制加载仪器模型 |
 | `map_source:=slam` | 默认：传感器建图结果 |
 | `map_source:=scene` | 几何先验对照，不能检验建图质量 |
@@ -150,13 +184,25 @@ bash scripts/start.sh simulation route patrol
 
 RViz目标30 FPS。整套仿真内存最多5 GiB、CPU最多4个逻辑核；导出最多2 GiB，并为桌面预留内存。不足时会拒绝启动。复杂场景卡顿时先去掉 `gui:=true`、关闭其他大内存程序；`rviz:=false` 不会停掉Gazebo雷达所需的渲染。
 
+混合显卡电脑检测到已加载的NVIDIA驱动时，仿真三维进程和RViz优先使用独显；无独显则使用系统默认。只影响本次程序，不切换桌面。若需手动使用系统显卡，可在命令前加 `__NV_PRIME_RENDER_OFFLOAD=0`。大型详细场景可能慢于真实时间，测试脚本的墙钟超时与导航失败需区分；建议优先用MuJoCo测试关节步态。
+
 | 保存位置 | 内容 |
 |---|---|
-| `maps/<backend>_<scene>/` | 正式SLAM地图、元数据及标定点 |
+| `maps/simulation_<scene>/` | 每个场景一份共享SLAM地图、元数据及标定点 |
 | `logs/evaluation/` | 日常测试报告，见[评价说明](../logs/evaluation/README.md) |
 | `logs/development/` | 改代码期间的复测、截图、编译及重建记录 |
 | `~/.cache/g1_nav/simulation/` | 本次场景、配置、运行状态；MuJoCo结束状态快照 |
 | `~/.cache/g1_nav/locomotion/` / `lab_assets/` | MuJoCo环境与策略 / 仪器模型和许可 |
+
+## 场景源文件
+
+`maps/simulation_*/` 是地图数据，场景代码在 `simulation/`。
+
+| 场景 | 源文件 |
+|---|---|
+| 普通、复杂实验室 | [lab_scene.py](lab_scene.py)：`get_scene`、`_add_normal`、`_add_complex` |
+| 305实验室 | [../maps/305/layout.yaml](../maps/305/layout.yaml) 的测量布局 + [scanned_lab.py](scanned_lab.py) |
+| 305动态障碍 | [pedestrian_routes.py](pedestrian_routes.py) 的形状、尺寸与过道图 + [pedestrians.py](pedestrians.py) 的移动控制 |
 
 ## 文件索引
 
@@ -166,9 +212,11 @@ RViz目标30 FPS。整套仿真内存最多5 GiB、CPU最多4个逻辑核；导�
 | [lab_scene.py](lab_scene.py) / [lab.sdf](lab.sdf) | 实验室布局、物体与基础世界 |
 | [lab_assets.py](lab_assets.py) / [lab_assets.json](lab_assets.json) | 仪器资产下载、校验与转换 |
 | [prepare.py](prepare.py) | 场景、先验地图及运行参数准备 |
+| [scanned_lab.py](scanned_lab.py) | 305实测布局建模及扫描导航地图导出 |
 | [bridge.py](bridge.py) | 传感器适配、手动控制、保存及障碍操作 |
-| [scenarios.py](scenarios.py) / [pedestrians.py](pedestrians.py) | 目标对照序列 / 行人移动 |
+| [scenarios.py](scenarios.py) / [pedestrians.py](pedestrians.py) | 目标对照序列 / 动态障碍移动 |
 | [locomotion.py](locomotion.py) / [mujoco_bridge.py](mujoco_bridge.py) | 步态环境与模型 / 动力学、传感器和ROS接口 |
 | [gazebo_visuals.cpp](gazebo_visuals.cpp) | Gazebo外观更新 |
+| [display.py](display.py) | 305走廊外墙仅显示透明，传感器和碰撞保持实体 |
 
 离线检查可用 `python3 -m unittest discover -s simulation -p 'test_*.py'`。验证输出应保存到 `logs/development/`。

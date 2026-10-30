@@ -96,6 +96,9 @@ class CommandBridge(Node):
         self.create_subscription(Twist, '/cmd_vel', self.on_command, 1)
         self.create_subscription(Twist, '/cmd_vel_nav', self.on_controller_command, 1)
         simulation = self.get_parameter('use_sim_time').value and config.get('simulation')
+        # Slow simulation must not age healthy simulation messages using wall
+        # seconds. Real SDK output always retains its monotonic watchdogs.
+        self.simulated_input_clock = bool(self.dry_run and simulation)
         sensor_qos = QoSProfile(depth=2 if simulation else 1, reliability=(
             ReliabilityPolicy.RELIABLE if simulation else ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Odometry, '/odom', self.on_odom, sensor_qos)
@@ -141,8 +144,13 @@ class CommandBridge(Node):
         # 20 Hz 更新输出，并持续执行超时检查。
         self.create_timer(0.05, self.tick)
 
+    def input_now(self):
+        if getattr(self, 'simulated_input_clock', False):
+            return self.get_clock().now().nanoseconds*1e-9
+        return time.monotonic()
+
     def mark(self, name):
-        self.received[name] = time.monotonic()
+        self.received[name] = self.input_now()
         self.invalid_inputs.pop(name, None)
         self.observe_input(name, self.received[name])
 
@@ -236,7 +244,7 @@ class CommandBridge(Node):
             self.output_stop.wait(max(0.0, 0.05 - (time.monotonic() - started)))
 
     def on_controller_command(self, msg):
-        self.controller_received = time.monotonic()
+        self.controller_received = self.input_now()
         values = msg.linear.x, msg.linear.y, msg.angular.z
         finite = all(math.isfinite(value) for value in values)
         if finite:
@@ -286,7 +294,7 @@ class CommandBridge(Node):
             # refresh the unchanged 0.4 s cloud or geometry watchdogs.
             self.remember_stamp('cloud', msg.header.stamp)
             self.mark('cloud')
-            self.marking_received = time.monotonic()
+            self.marking_received = self.input_now()
             self.observe_input('marking', self.marking_received)
             self.marking_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
             self.invalid_inputs.pop('marking', None)
@@ -323,7 +331,7 @@ class CommandBridge(Node):
                         isinstance(intent['target'],list) and len(intent['target'])==2 and
                         all(isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
                             for v in intent['start']+intent['target'])):
-                    self.escape_intent=intent;self.escape_received=time.monotonic()
+                    self.escape_intent=intent;self.escape_received=self.input_now()
         except (KeyError,TypeError,ValueError): pass
 
     def check_escape(self, request, response):
@@ -346,7 +354,8 @@ class CommandBridge(Node):
         return response
 
     def tick(self):
-        now = time.monotonic()
+        started = time.monotonic()
+        now = self.input_now()
         output = limited_command(self.command, now, self.received, self.config)
         blocked = blocking_reasons(self.command, now, self.received, self.config)
         ros_now = self.get_clock().now().nanoseconds * 1e-9
@@ -381,12 +390,16 @@ class CommandBridge(Node):
             self.safety.observation = {}  # No collision evaluation in this tick; do not report old geometry.
         if blocked:
             output = (0.0, 0.0, 0.0)
-        if time.monotonic() - now > 0.10:
+        # Simulation may run below real time. Use its clock for the same
+        # 100 ms processing budget; physical SDK approval keeps wall time.
+        elapsed=(self.input_now()-now if getattr(self,'simulated_input_clock',False)
+                 else time.monotonic()-started)
+        if elapsed < 0 or elapsed > 0.10:
             blocked.append('control_processing_timeout')
             output = (0.0, 0.0, 0.0)
         self.last_approved=output;self.last_approved_ros=ros_now
         reason = blocked[0] if blocked else ('nav2_zero' if self.controller_zero else 'smoothed_zero')
-        self.set_output(output, checked_at=now, reason=reason)
+        self.set_output(output, checked_at=started, reason=reason)
         approved = TwistStamped()
         approved.header.stamp = self.get_clock().now().to_msg()
         approved.header.frame_id = 'base_footprint'

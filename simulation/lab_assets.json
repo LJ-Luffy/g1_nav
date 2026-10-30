@@ -4,7 +4,7 @@
   "revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
   "license": "CC-BY-NC-4.0",
   "credit": "Zirui Song, Jiadong Zhang, Jiahao Zhang, Xiaosong Ma, Xiaojun Chang, Xiuying Chen (MBZUAI), 2026",
-  "modifications": "GLB parts baked and grouped by colour into OBJ meshes; URDF primitive collisions held at zero joint positions. No instrument behaviour runtime.",
+  "modifications": "ChemLab GLB parts baked and grouped by colour into STL meshes; URDF primitive collisions held at zero joint positions. Menagerie arm frozen at the documented pose, grouped into OBJ meshes with authored normals preserved. No instrument behaviour runtime.",
   "converter": "trimesh==4.5.3",
   "licenses": {
     "LICENSE-ASSETS.md": {
@@ -63,6 +63,231 @@
           "size": 33402
         }
       }
+    },
+    "binder_vd56": {
+      "label": "真空干燥箱 BINDER VD56",
+      "files": {
+        "model.glb": {
+          "path": "assets/basic40_batch02/t1_thermal/binder_vd56/model.glb",
+          "size": 1365444,
+          "sha256": "8d307b7ae3544572214cceca53693a2010be12b823a5640c84cc3b942dd9eeb1"
+        },
+        "model.urdf": {
+          "path": "assets/basic40_batch02/t1_thermal/binder_vd56/model.urdf",
+          "size": 20040,
+          "sha256": "19a5e3aa9da972251b79816889d5c1ac9346f3efd95861082f0695211d741069"
+        }
+      }
+    },
+    "ika_rv10": {
+      "label": "旋转蒸发仪 IKA RV10",
+      "files": {
+        "model.glb": {
+          "path": "assets/basic40_batch02/t2_vacuum/ika_rv10/model.glb",
+          "size": 1720236,
+          "sha256": "ac77fc2b4f2fe77b92419fa3b7eb05d44728c3716734b98dd266aa86b721ca4b"
+        },
+        "model.urdf": {
+          "path": "assets/basic40_batch02/t2_vacuum/ika_rv10/model.urdf",
+          "size": 23610,
+          "sha256": "321a96b6103c036e663817ded41fb5f71d64a4601d7b52b21c07134c4df51f53"
+        }
+      }
+    },
+    "agilent_hplc1260": {
+      "label": "液相色谱系统 Agilent1260",
+      "files": {
+        "model.glb": {
+          "path": "assets/basic40_batch02/t3_analytical/agilent_hplc1260/model.glb",
+          "size": 1975504,
+          "sha256": "f7e46d383e82093a138753205ac8fef33dc32e0e8d626d8c894d3050f5107242"
+        },
+        "model.urdf": {
+          "path": "assets/basic40_batch02/t3_analytical/agilent_hplc1260/model.urdf",
+          "size": 18591,
+          "sha256": "3edf5b2802fbe44282a3cecf293451eb01217fef1285cb462779210806b35ee3"
+        }
+      }
+    },
+    "eppendorf_5910ri": {
+      "label": "台式离心机 Eppendorf5910",
+      "files": {
+        "model.glb": {
+          "path": "assets/basic40_batch02/t3_analytical/eppendorf_5910ri/model.glb",
+          "size": 807452,
+          "sha256": "c9eb97954522be291b32a02574341972ecc1c7487a2dba89375d6f441bed7124"
+        },
+        "model.urdf": {
+          "path": "assets/basic40_batch02/t3_analytical/eppendorf_5910ri/model.urdf",
+          "size": 15136,
+          "sha256": "4b0acabd18db73ea6bf86e3780be71fc09ab3d31b5f6f8de6b7ecdae18d923fe"
+        }
+      }
+    },
+    "ika_t25": {
+      "label": "立式匀浆机 IKA T25",
+      "files": {
+        "model.glb": {
+          "path": "assets/expansion_batch03/t1_thermal/ika_t25/model.glb",
+          "size": 453904,
+          "sha256": "990c39908a43c33149a8133592520f390d3eb07faeef3990304e5365ed448c75"
+        },
+        "model.urdf": {
+          "path": "assets/expansion_batch03/t1_thermal/ika_t25/model.urdf",
+          "size": 43742,
+          "sha256": "d17dca689b3857a71301b4696b4fe39ac772b6a024e0c6bb89dab8331b222997"
+        }
+      }
+    }
+  },
+  "supplemental_assets": {
+    "ur5e": {
+      "label": "实验台机械臂外观：UR5e形状参考，不作为现场型号识别",
+      "source": "https://github.com/google-deepmind/mujoco_menagerie/tree/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e",
+      "revision": "f3b6013629c7b94f8ee93fd977b161fa8350f9bc",
+      "license": "BSD-3-Clause",
+      "files": {
+        "assets/base_0.obj": {
+          "size": 556543,
+          "sha256": "9a3b21f1524baef6af8a52d7af90b6e94b79f7e3c2b04a0f6581f74d22291b0b",
+          "path": "assets/base_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/base_0.obj"
+        },
+        "assets/base_1.obj": {
+          "size": 638415,
+          "sha256": "cf7d54691a2c1eeda280955ebd6bd83c2dbecfc46fb53c10198f05d107511b50",
+          "path": "assets/base_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/base_1.obj"
+        },
+        "assets/shoulder_0.obj": {
+          "size": 2947794,
+          "sha256": "477387a7e7312782a6040484a3c2c2fcee33f40109f419076e31b6f6e1692c68",
+          "path": "assets/shoulder_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/shoulder_0.obj"
+        },
+        "assets/shoulder_1.obj": {
+          "size": 569646,
+          "sha256": "8537bba02804640ddf6e260f79fe66e895b3229ed3d44298a95e8e027eb5d435",
+          "path": "assets/shoulder_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/shoulder_1.obj"
+        },
+        "assets/shoulder_2.obj": {
+          "size": 2440344,
+          "sha256": "291714518416bb8f0bafbf123867db011ecbf5146a05245ca5893ee8c57d4e21",
+          "path": "assets/shoulder_2.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/shoulder_2.obj"
+        },
+        "assets/upperarm_0.obj": {
+          "size": 156252,
+          "sha256": "14143d4f1175a7dbacc8e2f2f98f1cac5a2b2e238cd46cd03654d31f2610eb53",
+          "path": "assets/upperarm_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/upperarm_0.obj"
+        },
+        "assets/upperarm_1.obj": {
+          "size": 1090164,
+          "sha256": "272899e927f4a32b7c25e34560ec70654c0346cc8ed1c616c0555f3f53b32d14",
+          "path": "assets/upperarm_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/upperarm_1.obj"
+        },
+        "assets/upperarm_2.obj": {
+          "size": 3677923,
+          "sha256": "86c05350d60eb0e7e28a81b544267478b7db997baba41cef19088ebbeffecfa1",
+          "path": "assets/upperarm_2.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/upperarm_2.obj"
+        },
+        "assets/upperarm_3.obj": {
+          "size": 5346165,
+          "sha256": "b257dab441e6fab64ea03b4b87029d8a96554ad1a513cce944d56acba0ad948a",
+          "path": "assets/upperarm_3.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/upperarm_3.obj"
+        },
+        "assets/forearm_0.obj": {
+          "size": 1691648,
+          "sha256": "64c049a55149c2ab355594d52302b53d3e34da3677ceaa1917c427cde7743146",
+          "path": "assets/forearm_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/forearm_0.obj"
+        },
+        "assets/forearm_1.obj": {
+          "size": 76202,
+          "sha256": "a96fe203015cf532b193f414cd01268c7c36795e51a837dd33afd122334f81f2",
+          "path": "assets/forearm_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/forearm_1.obj"
+        },
+        "assets/forearm_2.obj": {
+          "size": 932534,
+          "sha256": "05b436505fc595aeab26675590c2b56b88a65b2d52d6352096fed9f07cb4c4ca",
+          "path": "assets/forearm_2.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/forearm_2.obj"
+        },
+        "assets/forearm_3.obj": {
+          "size": 1095775,
+          "sha256": "fa31af19cfad7a765b62e8a2d5931cb014b88de84195a7850b4e5ee902112e9a",
+          "path": "assets/forearm_3.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/forearm_3.obj"
+        },
+        "assets/wrist1_0.obj": {
+          "size": 278871,
+          "sha256": "7ef0c59b5c5d56a9902435c9a058b27d2a38c85fe2bae02d00a9284dd1f4d519",
+          "path": "assets/wrist1_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist1_0.obj"
+        },
+        "assets/wrist1_1.obj": {
+          "size": 2470967,
+          "sha256": "ee6d5c562e6becef94109b0543329080d285d1aef521a01ed98e18a5bf1e8684",
+          "path": "assets/wrist1_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist1_1.obj"
+        },
+        "assets/wrist1_2.obj": {
+          "size": 1657638,
+          "sha256": "88c66dc64f15391287147d50add37729a3f41dadd80b1f859cf2cb6d45daf32a",
+          "path": "assets/wrist1_2.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist1_2.obj"
+        },
+        "assets/wrist2_0.obj": {
+          "size": 846741,
+          "sha256": "2ac2e2e39d8f7005bc3b3ab26cd61634be2e14930074615da5318b9ee7c569a8",
+          "path": "assets/wrist2_0.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist2_0.obj"
+        },
+        "assets/wrist2_1.obj": {
+          "size": 2156900,
+          "sha256": "a721d06dc61d3b3a8ec58c035c9e3358ed30d6991a72e077d8abf3c3c203b633",
+          "path": "assets/wrist2_1.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist2_1.obj"
+        },
+        "assets/wrist2_2.obj": {
+          "size": 2141392,
+          "sha256": "6df4335c8bd5e881fda2c224f770115ffe9ddd0cd321ebe3c0a4a310796f0987",
+          "path": "assets/wrist2_2.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist2_2.obj"
+        },
+        "assets/wrist3.obj": {
+          "size": 211390,
+          "sha256": "0e51748f9c93bd66604360a5cf7e2e8a6e754550be64076333ff4fc19ec90c61",
+          "path": "assets/wrist3.obj",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/assets/wrist3.obj"
+        },
+        "LICENSE": {
+          "size": 1470,
+          "sha256": "5ec71ccf66c8d03261448f2441a586765b97f2248c860a1ae19689fb1c45cee6",
+          "path": "LICENSE",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/LICENSE"
+        },
+        "model.xml": {
+          "path": "ur5e.xml",
+          "url": "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/f3b6013629c7b94f8ee93fd977b161fa8350f9bc/universal_robots_ur5e/ur5e.xml",
+          "size": 6652,
+          "sha256": "ffd0a7b336d3c2d27c35a15cc0d4aaa95196769aca190ac8d6522d3318c345a0"
+        }
+      },
+      "home": [
+        0,
+        -1.5708,
+        1.5708,
+        -1.5708,
+        -1.5708,
+        0
+      ]
     }
   }
 }

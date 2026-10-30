@@ -2,7 +2,7 @@
   "scene": "complex",
   "scene_signature": "e443c21805608fda0f70069cda83835dfb2b62a983afb71a1cf6ac062a4c6e91",
   "task": "mapping",
-  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_ui73f7zc",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_ian3v42a",
   "initial_pose": [
     0.0,
     0.0,
@@ -13,22 +13,22 @@
     "method": "synchronized_mapping_keyframe",
     "map_from_world": [
       [
-        0.9998815818881,
-        0.009214055333598804,
-        0.012325235706228004,
-        -2.0129308103376555
+        0.999999463558197,
+        6.138815479062032e-06,
+        0.0010615645442157984,
+        -1.9985831623253034
       ],
       [
-        -0.009124192147525844,
-        0.99993154218391,
-        -0.007327476840258456,
-        -1.9815418779615033
+        -3.0886569675203646e-06,
+        0.9999958872795105,
+        -0.0028732451610267162,
+        -1.999188106015481
       ],
       [
-        -0.012391907719268538,
-        0.0072141511934977936,
-        0.999897195381271,
-        0.024537425616042413
+        -0.0010615778155624866,
+        0.0028732402715831995,
+        0.9999952912330627,
+        -0.003394898187252693
       ],
       [
         0.0,
@@ -38,14 +38,14 @@
       ]
     ],
     "node_id": 1,
-    "stamp": 2.3810000000000002,
+    "stamp": 0.38,
     "checked_pairs": 3,
-    "max_pair_gap_s": 0.020000000000000462,
-    "max_anchor_position_residual_m": 0.024245641626887145
+    "max_pair_gap_s": 0.020000000000000018,
+    "max_anchor_position_residual_m": 0.037105724824006925
   },
   "people_included": false,
-  "backend": "mujoco",
-  "map_name": "mujoco_complex",
+  "backend": "gazebo",
+  "map_name": "simulation_complex",
   "pedestrian_behavior": "yielding",
   "assets": "chemlab",
   "asset_revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
@@ -76,13 +76,13 @@
       ]
     }
   ],
-  "sensor_seed": 42,
+  "sensor_seed": null,
   "scene_statistics": {
     "models": 51,
     "collisions": 509,
     "mesh_instances": 117
   },
-  "pid": 552840,
+  "pid": 522475,
   "boot_id": "8470413c-1c21-4fd5-b0dc-958969829e99",
   "static_map": {
     "min_height": 0.08,
@@ -101,9 +101,14 @@
     "inflate_cells": 0
   },
   "files_sha256": {
-    "map.pgm": "0049845ec0adc64e983c22aeb1d6cb2d61a42f25747b1db068a1319bf5175f3d",
-    "map.yaml": "53664305bd7e81868eb653f7bcde64359ad9632531f48d67d7bf2f4053d0c2fc",
-    "map.pcd": "49d28eed14d02e86856ed926bd5c14c4b3f4f33ea19df45695cf11a38105a24f",
-    "map.db": "f29c17ddc5aabc0eec814ab8bfb40487f33090d21f0b36d07c50bf966b3a6b17"
-  }
+    "map.pgm": "4834446b907447e1dd39e07ee0cfa84e93159e9b1c6554338671a89969eec031",
+    "map.yaml": "8e6813d1b4758b3475fde3e095d7209e34b8f3fa822bb3915a5377145e205e72",
+    "map.pcd": "1e981ec5d725670c70d38267ddd972925ee0367ea92378d8fd79db7a3db9dceb",
+    "map.db": "6ca755da0abd288369f8e6b20a61d0e2b38b05f1eca4d81484e8530f77ad2639"
+  },
+  "shared_backends": [
+    "gazebo",
+    "mujoco"
+  ],
+  "mapping_backend": "gazebo"
 }

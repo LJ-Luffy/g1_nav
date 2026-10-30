@@ -22,6 +22,10 @@ CASES={'basic':'基础定点到达','workstations':'工作台靠近','patrol':'�
 
 def targets(scene, case):
     if case not in CASES:raise ValueError('未知测试：'+case)
+    if scene['name']=='305':
+        from scanned_lab import load_manifest
+        if case=='workstations':raise ValueError('305工位尚未人工标定，请使用 points --simulation teach')
+        return load_manifest()['test_targets']+[dict(name='返回起点',pose=scene['start'])]
     if case=='workstations':return scene['stations']+[dict(name='返回起点',pose=scene['start'])]
     if scene['name']=='normal':
         points=([(9.4,3.3,math.pi/2),(2.7,6.7,-.37),(8.7,7.2,-math.pi)] if case=='basic' else

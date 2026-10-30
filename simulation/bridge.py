@@ -28,6 +28,25 @@ DDS_URI = ('<CycloneDDS><Domain id="any"><General>'
 
 
 @dataclass
+class SimulationDriveWatchdog:
+    """ROS-time data age, plus an independent wall-time paused-clock stop."""
+    last_clock: float = -math.inf
+    advanced_at: float = -math.inf
+
+    def valid(self, ros_now, wall_now, command_stamp, odom_stamp):
+        if not all(math.isfinite(v) for v in (ros_now,wall_now,command_stamp,odom_stamp)):
+            return False
+        if ros_now < self.last_clock:
+            self.last_clock=ros_now;self.advanced_at=-math.inf
+            return False
+        if ros_now > self.last_clock:
+            self.last_clock=ros_now;self.advanced_at=wall_now
+        return (0 <= wall_now-self.advanced_at <= .25 and
+                -.05 <= ros_now-command_stamp <= .25 and
+                -.05 <= ros_now-odom_stamp <= .25)
+
+
+@dataclass
 class InitialPoseSeed:
     """Startup handshake, never periodic localization correction.
 
@@ -203,7 +222,7 @@ def mapping_command(command, arguments):
             raise SystemExit('save 只用于 task:=mapping，不保存步态测试的地图')
         if arguments:
             raise SystemExit('用法：bash scripts/start.sh simulation save')
-        folder = ROOT/'maps'/state.get('map_name','gazebo_'+state['scene'])
+        folder = ROOT/'maps'/state.get('map_name','simulation_'+state['scene'])
         import rclpy
         from std_srvs.srv import Empty
         rclpy.init()
@@ -238,14 +257,15 @@ def mapping_command(command, arguments):
                 staged = Path(temporary)
                 result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/internal/export_map.py'),
                     '--config', str(cache/'config/hardware.yaml'), '--output-dir', str(staged),
-                    '--database', str(cache/'maps'/state.get('map_name','gazebo_'+state['scene'])/'map.db')])
+                    '--database', str(cache/'maps'/state.get('map_name','simulation_'+state['scene'])/'map.db')])
                 if result.returncode:
                     raise RuntimeError('地图导出失败，原有仿真地图未覆盖')
                 service('backup')
-                shutil.copy2(cache/'maps'/state.get('map_name','gazebo_'+state['scene'])/'map.db.back', staged/'map.db')
+                shutil.copy2(cache/'maps'/state.get('map_name','simulation_'+state['scene'])/'map.db.back', staged/'map.db')
                 # Publish the DB, clouds, image and provenance together. An
                 # interrupted save must not pair an old DB with a new PCD.
                 metadata = dict(state, static_map=json.loads((cache/'configuration_check.json').read_text())['static_map'])
+                metadata['sensor_model']=json.loads((cache/'configuration_check.json').read_text())['sensors']
                 from truth_reference import registration_from_database
                 import sqlite3
                 try:
@@ -261,8 +281,13 @@ def mapping_command(command, arguments):
                     metadata['files_sha256'][name] = digest.hexdigest()
                 (staged/'simulation.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2))
                 backend = state.get('backend','gazebo')
-                (staged/'README.md').write_text('# '+backend+' 建图结果\n\n由仿真传感器经 FAST-LIO、RTAB-Map 和项目地图导出器生成；不是实机地图。\n\n'
-                    '重新导航：`bash scripts/start.sh simulation backend:='+backend+' scene:='+state['scene']+' map_source:=slam`。\n')
+                metadata['shared_backends']=['gazebo','mujoco']
+                (staged/'simulation.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2))
+                (staged/'README.md').write_text('# '+state['scene']+' 场景共享SLAM地图\n\n由'+backend+'的传感器经 FAST-LIO、RTAB-Map 和项目地图导出器生成；不是实机地图。\n\n'
+                    'Gazebo与MuJoCo共用此地图，重新导航：\n\n```bash\n'
+                    'bash scripts/start.sh simulation backend:=gazebo scene:='+state['scene']+' gui:=true\n'
+                    'bash scripts/start.sh simulation backend:=mujoco scene:='+state['scene']+' gui:=true\n```\n\n'
+                    'map.pcd供定位，map.pgm/map.yaml供规划，simulation.json保存校验及真值坐标对应；map.db是本地保留的建图数据库，仅重导出时需要，导航不依赖它。重新建图后请重新标定点位。\n')
                 sys.path.insert(0, str(ROOT/'scripts/internal'))
                 from export_map import install_exports
                 install_exports([(staged/name, folder/name) for name in
@@ -313,8 +338,8 @@ def mapping_command(command, arguments):
 
 
 def move_obstacle(arguments):
-    parser = argparse.ArgumentParser(description='移动当前仿真中的行人或椅子；坐标单位 m')
-    parser.add_argument('name', choices=['chair','cart', 'person_1', 'person_2', 'person_3'])
+    parser = argparse.ArgumentParser(description='移动当前仿真中的动态障碍；坐标单位 m')
+    parser.add_argument('name', choices=['chair','cart', 'person_1', 'person_2', 'person_3','mobile_robot'])
     parser.add_argument('x', type=float)
     parser.add_argument('y', type=float)
     args = parser.parse_args(arguments)
@@ -435,6 +460,8 @@ def run():
                                                          Rotation.from_matrix(rotation).as_quat()))
             self.static.sendTransform(static_transforms)
             self.last_odom_wall = self.last_command_wall = -math.inf
+            self.odom_stamp = -math.inf
+            self.drive_watchdog = SimulationDriveWatchdog()
             self.command = Twist()
             self.command_stamp = -math.inf
             self.create_subscription(Odometry, '/simulation/odometry', self.on_odom, best)
@@ -580,6 +607,7 @@ def run():
                 self.status_pub.publish(String(data=json.dumps(dict(healthy=True,
                     reason='Gazebo ground truth; not GICP', source='simulation'))))
             self.last_odom_wall = time.monotonic()
+            self.odom_stamp = msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
 
         def on_command(self, msg):
             values = [msg.twist.linear.x,msg.twist.linear.y,msg.twist.angular.z]
@@ -595,9 +623,9 @@ def run():
         def drive_loop(self):
             while not self.shutdown_event.wait(.02):
                 now = time.monotonic()
-                age = self.get_clock().now().nanoseconds*1e-9-self.command_stamp
-                valid = (now-self.last_command_wall <= .25 and now-self.last_odom_wall <= .25
-                         and 0 <= age <= .25 and getattr(self,'contact_failure',None) is None)
+                ros_now = self.get_clock().now().nanoseconds*1e-9
+                valid = (self.drive_watchdog.valid(ros_now,now,self.command_stamp,self.odom_stamp)
+                         and getattr(self,'contact_failure',None) is None)
                 self.drive_pub.publish(self.command if valid else Twist())
 
         def stop(self):
