@@ -1,0 +1,5 @@
+# 地图导出
+
+[export_map.py](export_map.py) 保存定位PCD、二维占据栅格和地图元数据，也支持退出建图后从RTAB-Map数据库重导二维地图。
+
+在导航电脑的项目根目录使用 `bash scripts/start.sh save`；输入为当前建图数据或已有数据库，输出位于 `maps/<map_name>/`。保存不会驱动机器人，但可能覆盖当前地图，先核对hardware中的地图名。实机步骤、离线选项及点位失效规则见[地图说明](../../../maps/README.md)。仿真使用 `bash scripts/start.sh simulation save`，见[仿真建图](../simulation/README.md#建图与保存)。

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """导出建图结果：在线 PCD+二维图、数据库离线二维图、纯 PCD 备用投影。"""
+from g1_nav.paths import ROOT
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -28,8 +29,8 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from sensor_msgs_py import point_cloud2
 
-from common import validate_config
-from motion_safety import inside_padded_polygon
+from g1_nav.configuration.common import validate_config
+from g1_nav.robot.motion_safety import inside_padded_polygon
 
 
 def load_xyz(path):
@@ -872,7 +873,7 @@ def install_exports(files):
 
 
 def main():
-    root = Path(__file__).resolve().parents[2]
+    root = ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=root / 'config' / 'hardware.yaml')
     parser.add_argument('--output-dir', type=Path, help='默认 maps/<map_name>/')

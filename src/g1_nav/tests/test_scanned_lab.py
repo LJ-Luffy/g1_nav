@@ -5,10 +5,9 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-import scanned_lab as scan
-from lab_scene import get_scene,add_lab
-from prepare import scene_signature
+import g1_nav.simulation.scenes.scanned_lab as scan
+from g1_nav.simulation.scenes.lab_scene import get_scene,add_lab
+from g1_nav.simulation.prepare import scene_signature
 
 
 class SurveyTests(unittest.TestCase):

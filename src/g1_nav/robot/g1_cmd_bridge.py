@@ -13,8 +13,8 @@ from nav_msgs.msg import Odometry
 from nav_msgs.srv import GetPlan
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
-from common import read_config_argument, validate_config, rotation_from_quaternion
-from motion_safety import (MotionSafety, pointcloud_xyz, ramp_rearmed_command, ESCAPE_MAX_TIME,
+from g1_nav.configuration.common import read_config_argument, validate_config, rotation_from_quaternion
+from g1_nav.robot.motion_safety import (MotionSafety, pointcloud_xyz, ramp_rearmed_command, ESCAPE_MAX_TIME,
                            read_navigation_fsm, acquire_command_lock, SdkSendMetrics)
 
 PROTECTION_REASONS = {

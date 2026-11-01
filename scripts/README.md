@@ -1,11 +1,13 @@
 # 操作脚本
 
-[start.sh](start.sh) 是统一命令入口，[env.sh](env.sh) 为当前终端加载ROS、工作空间和DDS环境；[internal/](internal/README.md) 是实现模块。以下命令均在项目根目录执行，部署步骤见[主README](../README.md)。
+[start.sh](start.sh) 是统一命令入口，[env.sh](env.sh) 为当前终端加载ROS、工作空间和DDS环境。这里只保留命令转发与构建、检查脚本，实现代码位于 [src/g1_nav/](../src/g1_nav/README.md)。以下命令均在项目根目录执行，部署步骤见[主README](../README.md)。
 
 ## 建图、导航和报告
 
 | 命令 | 效果 |
 |---|---|
+| `bash scripts/start.sh build` | 编译项目，日志保存到 `logs/development/colcon/`；不连接机器人 |
+| `bash scripts/start.sh test` | 运行离线Python与C++检查，结果保存到 `logs/development/`；不连接机器人 |
 | `bash scripts/start.sh config` | 生成运行配置；修改hardware后执行并重启程序 |
 | `bash scripts/start.sh mapping sigterm_timeout:=60` | 启动实机建图，由遥控器带机器人移动 |
 | `bash scripts/start.sh save` | 建图运行时保存三维、二维地图 |
@@ -15,7 +17,7 @@
 | `bash scripts/start.sh report` | 重生成最近一次日常测试报告 |
 | `bash scripts/start.sh report logs/evaluation/某次测试目录` | 重生成指定报告 |
 
-导航可追加 `camera:=false`、`rviz:=false`、`evaluation:=false`。结束按Ctrl+C并等待报告完成。导出高级选项见[地图说明](../maps/README.md)，launch参数见[启动文件说明](../launch/README.md)。
+导航可追加 `camera:=false`、`rviz:=false`、`evaluation:=false`。结束按Ctrl+C并等待报告完成。导出高级选项见[地图说明](../maps/README.md)，launch参数见[启动文件说明](../src/g1_nav/bringup/README.md)。
 
 开发复测追加 `evaluation_dir:=logs/development`，直接调用评价脚本使用 `--output-dir logs/development`；不要混入用户测试目录。
 
@@ -85,7 +87,7 @@ rviz2
 
 ## 仿真与独立ROS命令
 
-仿真启动、三维窗口、手动建图、仅测试步态、行人操作和固定目标对照统一见[仿真命令说明](../simulation/README.md)，与实机共用的标点命令见上文。
+仿真启动、三维窗口、手动建图、仅测试步态、行人操作和固定目标对照统一见[仿真命令说明](../src/g1_nav/simulation/README.md)，与实机共用的标点命令见上文。
 
 ```bash
 # 当前终端加载导航环境，便于运行ros2 topic等诊断命令

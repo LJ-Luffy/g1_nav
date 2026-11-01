@@ -5,9 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-from bridge import SimulationDriveWatchdog
-from display import apply_mujoco_cutaway
+from g1_nav.simulation.bridge import SimulationDriveWatchdog
+from g1_nav.simulation.backends.display import apply_mujoco_cutaway
 
 
 class DisplayAndWatchdogTests(unittest.TestCase):

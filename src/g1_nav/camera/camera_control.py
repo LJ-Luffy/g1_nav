@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """从导航电脑管理PC2相机服务，检查原始图像是否实际到达。"""
+from g1_nav.paths import ROOT
 import argparse
 import ipaddress
 import os
@@ -14,10 +15,9 @@ import uuid
 
 import yaml
 
-from common import dds_settings, dds_rmw, dds_environment, require_dds
+from g1_nav.configuration.common import dds_settings, dds_rmw, dds_environment, require_dds
 
 
-ROOT = Path(__file__).resolve().parents[2]
 SERVICE = 'g1-camera.service'
 MARKER = '# Managed by g1_nav camera setup.'
 DISPLAY_TOPIC = '/g1_camera/image_raw'

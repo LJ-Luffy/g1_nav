@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """根据硬件参数和上游模板生成导航配置，不启动 ROS 节点或连接 G1。"""
+from g1_nav.paths import ROOT, VENDOR_ROS
 import argparse
 import json
 import math
 from pathlib import Path
 
 import yaml
-from common import config_digest, validate_config, saved_map_resolution, COLLISION_QUANTIZATION_MARGIN
+from g1_nav.configuration.common import config_digest, validate_config, saved_map_resolution, COLLISION_QUANTIZATION_MARGIN
 
 
 
@@ -30,7 +31,7 @@ def generate(root, nav_template, source_root=None):
     # 每张地图使用独立目录，建图数据库和二维地图不会互相覆盖。
     maps = root / 'maps' / hardware['map_name']
     maps.mkdir(parents=True, exist_ok=True)
-    source = (source_root or root / 'ros2_ws' / 'src').expanduser().resolve()
+    source = (source_root or VENDOR_ROS).expanduser().resolve()
 
     # 在 FAST-LIO 官方 MID-360 模板上覆盖本项目需要调整的参数。
     fastlio = yaml.safe_load((source / 'FAST_LIO_ROS2' / 'config' / 'mid360.yaml').read_text())
@@ -397,7 +398,7 @@ def generate(root, nav_template, source_root=None):
 if __name__ == '__main__':
     # source-root 允许在源码工作空间不位于项目默认路径时显式指定模板目录。
     parser = argparse.ArgumentParser()
-    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--nav-template', type=Path, default=Path('/opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml'))
     parser.add_argument('--source-root', type=Path)
     args = parser.parse_args()

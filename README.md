@@ -20,16 +20,25 @@ sudo apt install build-essential cmake git libssl-dev libapr1-dev libeigen3-dev 
   python3-dev python3-pip python3-setuptools python3-wheel python3-venv \
   python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml \
   python3-opencv python3-matplotlib nlohmann-json3-dev \
-  ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
+  ros-humble-ament-cmake-python ros-humble-navigation2 ros-humble-nav2-bringup ros-humble-rtabmap-ros \
   ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-robot-state-publisher \
   ros-humble-rmw-cyclonedds-cpp ros-humble-rviz2 ros-humble-rviz-default-plugins
 ```
 
-已有项目时，用 `git submodule update --init --recursive` 补齐子模块。然后依次完成 [工作空间说明中的 SDK 安装与编译](ros2_ws/README.md#首次编译前安装-sdk)，其中包含 Livox-SDK2、宇树 Python SDK 和完整编译命令。需要 Gazebo 时，在编译前先安装：
+已有项目时，用 `git submodule update --init --recursive` 补齐子模块。然后依次完成 [SDK 安装与编译](docs/build.md#首次编译前安装-sdk)，其中包含 Livox-SDK2、宇树 Python SDK 和完整编译命令。需要 Gazebo 时，在编译前先安装：
 
 ```bash
 sudo apt install ros-humble-ros-gz-sim ros-humble-ros-gz-bridge libignition-gazebo6-dev
 ```
+
+SDK 装好后，在项目根目录编译并生成配置：
+
+```bash
+bash scripts/start.sh build
+bash scripts/start.sh config
+```
+
+构建缓存位于 `~/.cache/g1_nav/workspaces/`，不用手动切换工作空间。
 
 ## 2. 连接与配置
 
@@ -149,7 +158,7 @@ bash scripts/start.sh camera stop
 
 ## 7. 仿真
 
-无需连接机器人。**Gazebo 用于底座导航；MuJoCo 通过关节策略产生真实动力学步态和摆臂。** 默认雷达、定位、建图和导航读取项目配置，二者与实机的差异见 [仿真说明](simulation/README.md)。
+无需连接机器人。**Gazebo 用于底座导航；MuJoCo 通过关节策略产生真实动力学步态和摆臂。** 默认雷达、定位、建图和导航读取项目配置，二者与实机的差异见 [仿真说明](src/g1_nav/simulation/README.md)。
 
 ![普通实验室仿真场景：实验台、通风柜、仪器、推车和行人](docs/images/lab-normal.png)
 
@@ -174,7 +183,7 @@ bash scripts/start.sh simulation drive 0.20 0 0 5
 bash scripts/start.sh simulation save
 ```
 
-上面的移动仅是操作示例，不代表已覆盖全场。保存成功后退出建图，再用相同后端和场景导航；Gazebo或复杂场景同样先建图，详见[完整步骤](simulation/README.md#建图与保存)。已有地图时任选一条：
+上面的移动仅是操作示例，不代表已覆盖全场。保存成功后退出建图，再用相同后端和场景导航；Gazebo或复杂场景同样先建图，详见[完整步骤](src/g1_nav/simulation/README.md#建图与保存)。已有地图时任选一条：
 
 ```bash
 # Gazebo：三维窗口 + RViz
@@ -188,7 +197,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 
 每次只运行一条；切换前按 **Ctrl+C** 退出。用 RViz 的 **2D Goal Pose** 发目标，或用 `points --simulation` 标点和导航。只看 RViz 时去掉 `gui:=true`，可降低渲染开销。MuJoCo 窗口中 **F** 跟随机器人、**O** 俯瞰。内存不足时先关闭其他大内存程序，从普通场景开始。
 
-手动建图、仅测试步态、移动行人、固定目标对照及全部启动选项见 [simulation/README.md](simulation/README.md)。
+手动建图、仅测试步态、移动行人、固定目标对照及全部启动选项见 [src/g1_nav/simulation/README.md](src/g1_nav/simulation/README.md)。
 
 ### 305真实实验室
 
@@ -205,9 +214,9 @@ bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
 bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
 ```
 
-305导航默认有两个随机移动的简单障碍：室内橙色圆柱模拟行人，走廊蓝色矮长方体模拟移动机器人；可加 `pedestrian_seed:=17` 改变随机去向。场景代码入口见[仿真说明](simulation/README.md#场景源文件)。
+305导航默认有两个随机移动的简单障碍：橙色圆柱模拟行人，蓝色矮长方体模拟移动机器人。两者均可在全图可通行区域移动、穿门往返实验室和走廊；可加 `pedestrian_seed:=17` 改变随机去向。场景代码入口见[仿真说明](src/g1_nav/simulation/README.md#场景源文件)。
 
-每次运行一条，Ctrl+C退出。两引擎共用 `maps/simulation_305/` 的传感器SLAM地图；普通、复杂场景也分别共用 `maps/simulation_normal/` 和 `maps/simulation_complex/`。场景变动后需[重新建图保存](simulation/README.md#建图与保存)。
+每次运行一条，Ctrl+C退出。两引擎共用 `maps/simulation_305/` 的传感器SLAM地图；普通、复杂场景也分别共用 `maps/simulation_normal/` 和 `maps/simulation_complex/`。场景变动后需[重新建图保存](src/g1_nav/simulation/README.md#建图与保存)。
 
 实机305地图位于 `maps/305/map.pcd`、`map.pgm`、`map.yaml`，与仿真地图分开。实机使用前设置 `hardware.yaml` 的 `map_name: "305"`、执行 `config`，启动导航后用2D Pose Estimate给出初始位置。完整步骤见[305说明](maps/305/README.md)。本次没有切换实机当前地图。
 
@@ -231,7 +240,9 @@ bash scripts/start.sh report logs/evaluation/某次测试目录
 |---|---|
 | 改速度、容差、轮廓、规划器、DDS | [config/](config/README.md) |
 | 查询完整命令与上层调用 | [scripts/](scripts/README.md) |
-| 编译或修改 ROS 软件包 | [ros2_ws/](ros2_ws/README.md) |
+| 编译、离线检查 | [构建说明](docs/build.md) |
+| 修改实现代码 | [src/](src/README.md) |
+| 查看上游驱动与 SDK | [third_party/](third_party/README.md) |
 | 查看地图、点位和导出选项 | [maps/](maps/README.md) |
 | 调整显示、理解 RViz 状态 | [config/rviz/](config/rviz/README.md) |
 | 了解模块关系、算法、恢复策略和评价口径 | [设计原理.md](设计原理.md) |

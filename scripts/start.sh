@@ -3,10 +3,14 @@ set -e
 # 可从任意工作目录调用；所有路径按本脚本所在的项目目录解析。
 # config 只生成文件；navigation 默认 dry_run，只有 enable_motion:=true 才发实机速度。
 G1_START_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+export G1_NAV_ROOT="$G1_START_ROOT"
+export PYTHONPATH="$G1_START_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 g1_usage() {
   cat <<'USAGE'
 用法：bash scripts/start.sh <命令> [参数]
   config       根据 config/hardware.yaml 生成运行配置
+  build        编译项目；构建缓存位于 ~/.cache/g1_nav/workspaces/
+  test         离线Python与C++检查；结果保存到 logs/development/
   mapping      启动建图；可加 rviz:=false
   save         导出地图；可加 --offline 或 --from-pcd
   navigation   启动导航；实机运动需加 enable_motion:=true
@@ -28,18 +32,20 @@ G1_START_MODE="$1"
 shift
 case "$G1_START_MODE" in
   -h|--help) g1_usage ;;
+  build) exec bash "$G1_START_ROOT/scripts/build.sh" "$@" ;;
+  test) exec bash "$G1_START_ROOT/scripts/test.sh" "$@" ;;
   config)
-    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/generate_config.py" "$@" ;;
+    exec /usr/bin/python3 -m g1_nav.configuration.generate_config "$@" ;;
   save)
     source "$G1_START_ROOT/scripts/env.sh" navigation
-    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/export_map.py" "$@" ;;
+    exec /usr/bin/python3 -m g1_nav.mapping.export_map "$@" ;;
   points)
     source "$G1_START_ROOT/scripts/env.sh" navigation
-    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/stations.py" "$@" ;;
+    exec /usr/bin/python3 -m g1_nav.stations.stations "$@" ;;
   mapping|navigation)
     # 参数原样交给 ROS launch，例如 camera:=false、rviz:=false、evaluation:=false。
     source "$G1_START_ROOT/scripts/env.sh" navigation
-    exec /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/launch/$G1_START_MODE.launch.py" "$@" ;;
+    exec /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/$G1_START_MODE.launch.py" "$@" ;;
   simulation)
     source "$G1_START_ROOT/scripts/env.sh" navigation
     # 仿真中小矩阵计算频繁，避免 BLAS 线程抢占雷达、停车检查和渲染。
@@ -96,33 +102,33 @@ PY
       exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
       flock -n 9 || { echo '请先退出仿真，再安装或更新仿真资源。' >&2; exit 1; }
       if [[ "$g1_sim_setup_mode" == assets ]]; then
-        g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/lab_assets.py" "$@"
+        g1_simulation_limited_exec 2048 200 /usr/bin/python3 -m g1_nav.simulation.assets.lab_assets "$@"
       fi
       if [[ "$g1_sim_setup_mode" == scan ]]; then
-        g1_simulation_limited_exec 4096 200 /usr/bin/python3 "$G1_START_ROOT/simulation/scanned_lab.py" "$@"
+        g1_simulation_limited_exec 4096 200 /usr/bin/python3 -m g1_nav.simulation.scenes.scanned_lab "$@"
       fi
-      g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/locomotion.py" "$@"
+      g1_simulation_limited_exec 2048 200 /usr/bin/python3 -m g1_nav.simulation.backends.locomotion "$@"
     fi
     if [[ "${1:-}" == route ]]; then
       shift
-      exec /usr/bin/python3 "$G1_START_ROOT/simulation/scenarios.py" "$@"
+      exec /usr/bin/python3 -m g1_nav.simulation.scenarios "$@"
     fi
     if [[ "${1:-}" == obstacle || "${1:-}" == drive || "${1:-}" == save ]]; then
       if [[ "$1" == save ]]; then
-        g1_simulation_limited_exec 2048 200 /usr/bin/python3 "$G1_START_ROOT/simulation/bridge.py" "$@"
+        g1_simulation_limited_exec 2048 200 /usr/bin/python3 -m g1_nav.simulation.bridge "$@"
       fi
-      exec /usr/bin/python3 "$G1_START_ROOT/simulation/bridge.py" "$@"
+      exec /usr/bin/python3 -m g1_nav.simulation.bridge "$@"
     fi
     # 同一用户只运行一套仿真，避免两组 Nav2 使用同一仿真通信域。
     mkdir -p "$HOME/.cache/g1_nav/simulation"
     exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
     flock -n 9 || { echo '仿真已经运行，请先关闭上一套。' >&2; exit 1; }
-    g1_simulation_limited_exec 5120 400 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/simulation/navigation.launch.py" "$@" ;;
+    g1_simulation_limited_exec 5120 400 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;
   camera)
     # 独立相机入口：PC2 服务与导航分开管理，退出导航不等于停止 PC2 相机。
     source /opt/ros/humble/setup.bash
-    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/camera_control.py" "$@" ;;
+    exec /usr/bin/python3 -m g1_nav.camera.camera_control "$@" ;;
   report)
-    exec /usr/bin/python3 "$G1_START_ROOT/scripts/internal/navigation_metrics.py" --report "$@" ;;
+    exec /usr/bin/python3 -m g1_nav.evaluation.navigation_metrics --report "$@" ;;
   *) g1_usage; exit 2 ;;
 esac

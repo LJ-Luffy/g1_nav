@@ -28,6 +28,6 @@
 - **NAVIGATING**：仍在行进或调整；**WAITING**：等通路；**RECOVERING**：脱困。
 - 只有收到导航成功才显示绿色 **ARRIVED**；**CANCELLED** 为取消，**NOT REACHED** 为未完成。
 - 模型缺失先看Global Status、定位及TF。相机No Image时执行 `camera status`、`camera logs`，并检查 `/g1_camera/status`。
-- 没有Mark Station时，[编译g1_navigation](../../ros2_ws/README.md#编译)，重新启动并加载工作空间。
+- 没有Mark Station时，[编译g1_navigation](../../docs/build.md#编译)，重新启动并加载工作空间。
 
 实机操作见[主README](../../README.md#4-实机导航)，显示话题的模块来源见[设计原理](../../设计原理.md#8-标定点与显示)。

@@ -6,6 +6,8 @@ import os
 import signal
 import sys
 import time
+from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import rclpy
 from rclpy.clock import Clock, ClockType
@@ -14,12 +16,12 @@ from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 
-from lab_scene import get_scene
-from pedestrian_routes import WanderRoute, walking_command
+from g1_nav.simulation.scenes.lab_scene import get_scene
+from g1_nav.simulation.scenes.pedestrian_routes import WanderRoute, walking_command, whole_map_graph
 
 
 class Pedestrians(Node):
-    def __init__(self, scene, behavior='yielding', seed=42):
+    def __init__(self, scene, behavior='yielding', seed=42, cache=None):
         super().__init__('simulation_pedestrians')
         if os.getenv('ROS_DOMAIN_ID') != '84' or not self.get_parameter('use_sim_time').value:
             raise RuntimeError('仿真行人仅允许 ROS_DOMAIN_ID=84、use_sim_time=true')
@@ -29,6 +31,10 @@ class Pedestrians(Node):
         self.robot_received = -math.inf
         self.robot_stamp = -math.inf
         self.previous_sim = None
+        graph=None
+        if any(p.get('wander',{}).get('full_map') for p in scene['people']):
+            if cache is None:raise ValueError('305全图随机行走缺少仿真缓存路径')
+            graph=whole_map_graph(ET.parse(Path(cache)/'lab.sdf').find('world'),Path(cache)/'actor_routes',scene)
         # Both person poses and this topic are world poses. FAST-LIO /odom
         # starts at the IMU origin and must never be compared to world positions.
         # This ground truth is used only to control synthetic pedestrians.
@@ -36,7 +42,12 @@ class Pedestrians(Node):
         for specification in scene['people']:
             person = dict(specification, pose=None, received=-math.inf, target=1, wait_until=0.)
             person.update(stamp=-math.inf,last_velocity=(0.,0.))
-            if 'wander' in specification:person['route']=WanderRoute(specification['wander'],seed+len(self.people)*101)
+            if 'wander' in specification:
+                route_graph=specification['wander']
+                if route_graph.get('full_map'):
+                    start=min(range(len(graph['nodes'])),key=lambda i:math.dist(graph['nodes'][i],specification['start']))
+                    route_graph={**graph,'start':start}
+                person['route']=WanderRoute(route_graph,seed+len(self.people)*101)
             prefix = '/simulation/'+person['name']
             person['publisher'] = self.create_publisher(Twist, prefix+'/cmd_vel', 1)
             self.create_subscription(Odometry, prefix+'/odometry',
@@ -96,9 +107,7 @@ class Pedestrians(Node):
                         person['wait_until'] = sim+person['pause']
                 elif route:
                     linear,angular=walking_command(person['pose'],target,route.speed,person['last_velocity'],dt)
-                    # Separate lab/corridor graphs keep the two proxies apart.
-                    # Keep the existing yielding distance; appearance changes
-                    # do not require making the actors approach the G1 closer.
+                    # Both proxies share the map; keep the existing G1 yielding distance.
                     if self.behavior=='yielding':
                         rx,ry=self.robot[0]-x,self.robot[1]-y
                         if math.hypot(rx,ry)<1.05 and linear*(math.cos(yaw)*rx+math.sin(yaw)*ry)>0:
@@ -133,6 +142,7 @@ def main():
     parser = argparse.ArgumentParser(description='仿真实验室行人')
     parser.add_argument('--scene', choices=['normal', 'complex','305'], default='normal')
     parser.add_argument('--seed',type=int,default=42)
+    parser.add_argument('--cache',type=Path)
     parser.add_argument('--behavior', choices=['crossing', 'yielding'], default='yielding')
     args, ros_args = parser.parse_known_args()
     from rclpy.signals import SignalHandlerOptions
@@ -140,7 +150,7 @@ def main():
     def request_stop(*_):stopping[0]=True
     signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
     rclpy.init(args=ros_args,signal_handler_options=SignalHandlerOptions.NO)
-    node = Pedestrians(get_scene(args.scene), args.behavior,args.seed)
+    node = Pedestrians(get_scene(args.scene), args.behavior,args.seed,args.cache)
     try:
         while not stopping[0] and rclpy.ok():rclpy.spin_once(node,timeout_sec=.05)
     except KeyboardInterrupt:

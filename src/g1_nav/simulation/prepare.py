@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """只生成仿真缓存；不改实机配置、地图或上游 G1 模型。"""
+from g1_nav.paths import ROOT, APP, VENDOR_ROS
 import math
 import hashlib
 import json
@@ -12,12 +13,10 @@ import sys
 import numpy as np
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts/internal'))
-from common import rotation_from_rpy, sensor_in_base, validate_config
-from generate_config import generate
-from unitree_joint_state_bridge import load_profile
-import lab_scene
+from g1_nav.configuration.common import rotation_from_rpy, sensor_in_base, validate_config
+from g1_nav.configuration.generate_config import generate
+from g1_nav.robot.unitree_joint_state_bridge import load_profile
+import g1_nav.simulation.scenes.lab_scene as lab_scene
 
 PROFILE = 'g1_29dof_rev_1_0'
 
@@ -84,7 +83,7 @@ def audit_configuration(cache, template, simulated_hardware):
         dest = reference/'maps'/original['map_name']
         dest.mkdir(parents=True)
         shutil.copy2(source_map, dest/'map.yaml')
-    generate(reference, template, ROOT/'ros2_ws/src')
+    generate(reference, template, VENDOR_ROS)
     validate_config(original)
     comparable = {k: v for k, v in simulated_hardware.items()
                   if k not in ('ros_domain_id', 'map_name', 'simulation')}
@@ -426,7 +425,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         raise ValueError('建图必须使用 localization:=lio，不能用真值替代里程计')
     if task == 'navigation' and map_source == 'slam' and localization == 'ground_truth':
         raise ValueError('SLAM地图使用自己的地图坐标，请保持 localization:=lio')
-    from lab_assets import available
+    from g1_nav.simulation.assets.lab_assets import available
     instruments=available(assets)
     if scene_name=='305' and instruments is None and assets!='builtin':
         raise ValueError('305详细场景缺少仪器/机械臂模型；先运行 bash scripts/start.sh simulation assets')
@@ -447,15 +446,15 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                               'assets': 'chemlab' if instruments else 'builtin','test_case':test_case,
                               'asset_revision': instruments['revision'] if instruments else None}
     if backend == 'mujoco':
-        from locomotion import policy_assets, UNITREE_COMMIT
+        from g1_nav.simulation.backends.locomotion import policy_assets, UNITREE_COMMIT
         _, policy = policy_assets()
         hardware['simulation']['joint_policy'] = dict(source='unitreerobotics/unitree_rl_mjlab',
-            commit=UNITREE_COMMIT, sha256=json.loads((ROOT/'simulation/policy_assets.json').read_text())['policy.onnx']['sha256'],
+            commit=UNITREE_COMMIT, sha256=json.loads((APP / 'simulation/assets/policy_assets.json').read_text())['policy.onnx']['sha256'],
             gait_phase='proportional below command norm 0.1; zero command remains standing')
         ranges = policy['commands']['base_velocity']['ranges']
         # Do not silently lower simulation limits: unsupported settings must be
         # explicit instead of producing a different planner than the real G1.
-        from common import expand_config
+        from g1_nav.configuration.common import expand_config
         limits = expand_config(hardware)
         requested = {'lin_vel_x': (-min(limits['max_forward_speed'], .25), limits['max_forward_speed']),
                      'lin_vel_y': (-limits['max_lateral_speed'], limits['max_lateral_speed']),
@@ -469,7 +468,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     (cache/'config').mkdir()
     (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware, allow_unicode=True))
     (cache/'config/bt').symlink_to(ROOT/'config/bt', target_is_directory=True)
-    scene = ET.parse(ROOT/'simulation/lab.sdf')
+    scene = ET.parse(APP / 'simulation/scenes/lab.sdf')
     # SDFormat 1.9 adds lidar visibility_mask; Fortress uses sdformat12.
     scene.getroot().set('version', '1.9')
     world = scene.getroot().find('world')
@@ -511,7 +510,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                 raise ValueError('仿真地图文件不完整或已改变，请重新保存地图：'+name)
             shutil.copy2(saved/name, cache/'maps'/selected['map_name']/name)
         initial_pose = metadata['initial_pose']
-        from truth_reference import checked_transform
+        from g1_nav.simulation.truth_reference import checked_transform
         if checked_transform(metadata.get('truth_alignment')) is not None:
             truth_alignment=metadata['truth_alignment']
     hardware['simulation']['truth_alignment']=truth_alignment
@@ -530,18 +529,18 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     share = Path(get_package_share_directory(profile['description_package']))
     urdf = (share/profile['urdf_relative_path']).read_text()
     # Verify upstream hash and geometry through the existing project helper.
-    from launch_common import self_filter_geometry
+    from g1_nav.bringup.launch_common import self_filter_geometry
     geometry = self_filter_geometry(ROOT, PROFILE)
     template = Path(get_package_share_directory('nav2_bringup'))/'params/nav2_params.yaml'
-    generate(cache, template, ROOT/'ros2_ws/src')
+    generate(cache, template, VENDOR_ROS)
     fastlio = yaml.safe_load((cache/'config/generated/fastlio.yaml').read_text())
     raw_range = float(fastlio['/**']['ros__parameters']['mapping']['det_range'])
     make_robot(world, hardware, profile, urdf, share, selected, raw_range)
     scene.write(cache/'lab.sdf', encoding='unicode', xml_declaration=True)
     if backend == 'mujoco':
-        from locomotion import ASSETS
+        from g1_nav.simulation.backends.locomotion import ASSETS
         import subprocess
-        subprocess.run([str(ASSETS/'venv/bin/python3'), str(ROOT/'simulation/locomotion.py'),
+        subprocess.run([str(ASSETS/'venv/bin/python3'), str(APP / 'simulation/backends/locomotion.py'),
                         '--prepare', str(cache),*(['--with-viewer'] if viewer else [])], check=True, timeout=60)
     params = cache/'config/generated/nav2.yaml'
     nav = yaml.safe_load(params.read_text())
@@ -574,7 +573,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                         navigation_range_m=hardware['scan_max_range']),
         'sensor_translation_m': sensor_in_base(hardware)[1].tolist(),
         'sensor_rotation': sensor_in_base(hardware)[0].tolist(),
-        'algorithm_configuration_source': 'scripts/internal/generate_config.py',
+        'algorithm_configuration_source': 'src/g1_nav/configuration/generate_config.py',
         'localization_source': localization, 'backend': backend,
         'differences': ['ROS 域84、仅本机、仿真时钟',
             ('CPU规则射线，非真实非重复扫描' if backend == 'mujoco' else 'GPU规则射线，非真实非重复扫描'),

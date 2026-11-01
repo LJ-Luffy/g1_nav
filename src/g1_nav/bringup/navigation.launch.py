@@ -1,3 +1,4 @@
+from g1_nav.paths import ROOT, APP
 import atexit
 import sys
 from pathlib import Path
@@ -12,13 +13,11 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts' / 'internal'))
-from launch_common import (ready_config, frontend, localization_backend, python_process,
+from g1_nav.bringup.launch_common import (ready_config, frontend, localization_backend, python_process,
                            robot_visualization, sdk_environment, rviz, dds_launch_actions)
-from camera_control import load_config as load_camera_config, DISPLAY_TOPIC
-from common import dds_environment, dds_settings
-from motion_safety import acquire_command_lock
+from g1_nav.camera.camera_control import load_config as load_camera_config, DISPLAY_TOPIC
+from g1_nav.configuration.common import dds_environment, dds_settings
+from g1_nav.robot.motion_safety import acquire_command_lock
 
 
 def launch_boolean(context, name):
@@ -61,11 +60,11 @@ def setup(context):
         raise
     atexit.register(navigation_lock.close)
     params = str(ROOT / 'config' / 'generated' / 'nav2.yaml')
-    command_bridge = python_process(ROOT, 'g1_cmd_bridge.py', ROOT / 'config' / 'hardware.yaml',
+    command_bridge = python_process(ROOT, 'robot.g1_cmd_bridge', ROOT / 'config' / 'hardware.yaml',
         ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')], sdk_environment(config) if enabled else {})
     nav_nodes = [
         RegisterEventHandler(OnProcessExit(target_action=command_bridge, on_exit=bridge_exited)),
-        ExecuteProcess(cmd=['/usr/bin/python3',str(ROOT/'scripts/internal/stations.py'),
+        ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'stations/stations.py'),
             '--motion-mode','hardware' if enabled else 'dry_run','serve'],output='screen'),
         Node(package='nav2_map_server', executable='map_server', name='map_server',
              parameters=[params], output='screen'),
@@ -94,7 +93,7 @@ def setup(context):
         evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
         if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         nav_nodes.append(ExecuteProcess(
-            cmd=['/usr/bin/python3', str(ROOT / 'scripts/internal/navigation_metrics.py'),
+            cmd=['/usr/bin/python3', str(APP / 'evaluation/navigation_metrics.py'),
                  '--config', str(ROOT / 'config/hardware.yaml'),
                  '--nav-config', params,
                  '--output-dir',str(evaluation_dir),
@@ -112,10 +111,10 @@ def setup(context):
             raise ValueError('camera.yaml 与 hardware.yaml 的 ROS 域编号不一致')
         if launch_boolean(context, 'rviz'):
             camera_actions.append(ExecuteProcess(
-                cmd=['/usr/bin/python3', str(ROOT / 'scripts/internal/camera_relay.py')], output='screen'))
+                cmd=['/usr/bin/python3', str(APP / 'camera/camera_relay.py')], output='screen'))
         if camera_requested:
             camera_actions.append(ExecuteProcess(
-                cmd=['/usr/bin/python3', str(ROOT / 'scripts' / 'internal' / 'camera_control.py'),
+                cmd=['/usr/bin/python3', '-m', 'g1_nav.camera.camera_control',
                      'start', '--no-wait'], output='screen'))
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as error:
         camera_actions.append(LogInfo(msg=f'相机配置未就绪，导航继续启动：{error}'))

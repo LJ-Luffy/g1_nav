@@ -58,6 +58,6 @@ bash scripts/start.sh report logs/evaluation/某次测试目录  # 指定测试
 | `manual_collision_count` / `manual_takeover_count` | 人工确认的碰撞 / 接管次数 |
 | `manual_note` | 现场备注 |
 
-未观察到或无法确认时留空，不补零。保留原始记录；报告实现入口为 [navigation_metrics.py](../../scripts/internal/navigation_metrics.py)。
+未观察到或无法确认时留空，不补零。保留原始记录；报告实现入口为 [navigation_metrics.py](../../src/g1_nav/evaluation/navigation_metrics.py)，模块划分见[评价源码说明](../../src/g1_nav/evaluation/README.md)。
 
 行走距离按里程计轨迹累计，包含绕行、横移和后退，单位为米；不是起终点直线距离。数据中断时可能少计。累计路程包含本轮中断目标的已走部分，不含未执行目标期间的移动。仿真用时另列，平均速度使用仿真时钟；现实等待时间还受电脑运行速度影响。场景尺寸来自本轮保存的配置，旧记录没有时不补填。

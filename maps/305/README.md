@@ -41,7 +41,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
 bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
 ```
 
-MuJoCo运行真实29关节步态，Gazebo运行底座导航；两者共用家具布局及 `maps/simulation_305/`。MuJoCo按F跟随、O俯瞰；走廊外墙仅观察窗口透明，雷达与碰撞仍保留实体墙。首次换电脑先按[仿真说明](../../simulation/README.md)安装引擎、步态和可选仪器资产；无需复制原始PCD即可使用已保存地图。
+MuJoCo运行真实29关节步态，Gazebo运行底座导航；两者共用家具布局及 `maps/simulation_305/`。MuJoCo按F跟随、O俯瞰；走廊外墙仅观察窗口透明，雷达与碰撞仍保留实体墙。首次换电脑先按[仿真说明](../../src/g1_nav/simulation/README.md)安装引擎、步态和可选仪器资产；无需复制原始PCD即可使用已保存地图。
 
 ## 实机305导航
 
@@ -82,4 +82,4 @@ bash scripts/start.sh simulation drive 0.2 0 0 4
 bash scripts/start.sh simulation save
 ```
 
-完整手动移动步骤见[仿真说明](../../simulation/README.md)。保存更新 `maps/simulation_305/`，以后两个后端都使用这一份；不会覆盖本目录的实机地图。
+完整手动移动步骤见[仿真说明](../../src/g1_nav/simulation/README.md)。保存更新 `maps/simulation_305/`，以后两个后端都使用这一份；不会覆盖本目录的实机地图。

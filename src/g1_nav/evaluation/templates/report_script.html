@@ -1,0 +1,18 @@
+<script>
+(function(){
+  const filterbar=document.querySelector('.filterbar');
+  if(filterbar){filterbar.hidden=false;filterbar.addEventListener('click',function(e){
+    const button=e.target.closest('button[data-filter]');if(!button)return;
+    const key=button.dataset.filter;let shown=0;
+    document.querySelectorAll('#goal-results tbody tr').forEach(function(row){row.hidden=key!=='all'&&row.dataset.result!==key;if(!row.hidden)shown++;});
+    filterbar.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b===button));});
+    document.getElementById('filter-empty').hidden=shown>0;
+  });}
+  function reveal(){const id=decodeURIComponent(location.hash.slice(1));const target=document.getElementById(id);if(!target)return;
+    let node=target;while(node){if(node.tagName==='DETAILS')node.open=true;node=node.parentElement;}
+    target.scrollIntoView({block:'start'});
+  }
+  window.addEventListener('hashchange',reveal);if(location.hash)reveal();
+  document.addEventListener('click',function(e){if(e.target.closest('a[href^="#"]'))setTimeout(reveal,0);});
+})();
+</script>

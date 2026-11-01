@@ -12,10 +12,10 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess, LogInfo, SetEnvironmentVariable, UnsetEnvironmentVariable
 from launch_ros.actions import Node
-from common import (config_digest, validate_config, sensor_in_base, dds_settings,
+from g1_nav.configuration.common import (config_digest, validate_config, sensor_in_base, dds_settings,
                     dds_rmw, require_dds, DDS_PROFILE_VARIABLES, saved_map_resolution)
-from unitree_joint_state_bridge import load_profile
-from common import rotation_from_rpy
+from g1_nav.robot.unitree_joint_state_bridge import load_profile
+from g1_nav.configuration.common import rotation_from_rpy
 
 
 def ready_config(root):
@@ -71,7 +71,7 @@ def python_process(root, name, config_file, ros_args=None, env=None):
     # Small 3x3 transforms/point-cloud batches do not benefit from BLAS thread
     # pools. Match simulation: avoid oversubscribing CPU while Nav2 is solving.
     numerical_env = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1'}
-    return ExecuteProcess(cmd=['/usr/bin/python3', str(root / 'scripts' / 'internal' / name),
+    return ExecuteProcess(cmd=['/usr/bin/python3', '-m', 'g1_nav.'+name,
         '--config', str(config_file)] + (ros_args or []), output='screen',
         additional_env={**numerical_env, **(env or {})})
 
@@ -92,7 +92,7 @@ def robot_visualization(root, hardware, profile_name, connect_feedback):
     xyz = [str(value) for value in profile['base_to_root_xyz']]
     rpy = [str(value * 3.141592653589793 / 180.0) for value in profile['base_to_root_rpy_deg']]
     bridge = ExecuteProcess(cmd=[
-        '/usr/bin/python3', str(root / 'scripts' / 'internal' / 'unitree_joint_state_bridge.py'),
+        '/usr/bin/python3', '-m', 'g1_nav.robot.unitree_joint_state_bridge',
         '--hardware-config', str(root / 'config' / 'hardware.yaml'),
         '--model-config', str(model_config), '--profile', profile_name,
         '--connect-dds', 'true' if connect_feedback else 'false'],
@@ -197,7 +197,7 @@ def frontend(root, config, navigation=False, self_filter_profile=None):
                  'user_config_path': str(generated / 'MID360_config.json')}]),
         Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
              output='screen', parameters=[str(generated / 'fastlio.yaml')]),
-        python_process(root, 'odom_adapter.py', folder / 'hardware.yaml'),
+        python_process(root, 'localization.odom_adapter', folder / 'hardware.yaml'),
         Node(package='g1_navigation', executable='livox_cloud_converter',
              name='livox_cloud_converter', output='screen',
              parameters=[cloud_converter_parameters(config, navigation, self_geometry)])]

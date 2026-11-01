@@ -4,6 +4,7 @@
 Observation/action contract: unitree_rl_mjlab 1425b15f, observation_manager,
 joint_actions and unitree_articulation. Policy outputs actuated joint targets.
 """
+from g1_nav.paths import ROOT, APP
 import argparse
 import hashlib
 import json
@@ -16,14 +17,13 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
 ASSETS = Path.home()/'.cache/g1_nav/locomotion'
 UNITREE_COMMIT = '1425b15f73bd4095f0df53709d7c389c3eb9e790'
 REQUIREMENTS = ('numpy==1.24.4', 'onnxruntime==1.20.1', 'mujoco==3.2.7')
 
 
 def policy_assets():
-    manifest = json.loads((ROOT/'simulation/policy_assets.json').read_text())
+    manifest = json.loads((APP / 'simulation/assets/policy_assets.json').read_text())
     for name, info in manifest.items():
         path = ASSETS/name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']:
@@ -36,7 +36,7 @@ def policy_assets():
 def install_assets():
     """Explicit setup only; startup never downloads executable dependencies."""
     ASSETS.mkdir(parents=True, exist_ok=True)
-    for name, info in json.loads((ROOT/'simulation/policy_assets.json').read_text()).items():
+    for name, info in json.loads((APP / 'simulation/assets/policy_assets.json').read_text()).items():
         path = ASSETS/name
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == info['sha256']: continue
         print('下载步态策略：'+name, flush=True)
@@ -55,10 +55,9 @@ def prepare_model(cache, with_viewer=False):
     import mujoco
     from scipy.spatial.transform import Rotation
     from ament_index_python.packages import get_package_share_directory
-    sys.path.insert(0, str(ROOT/'scripts/internal'))
-    from common import rotation_from_rpy
-    from unitree_joint_state_bridge import load_profile
-    from prepare import pose_matrix
+    from g1_nav.configuration.common import rotation_from_rpy
+    from g1_nav.robot.unitree_joint_state_bridge import load_profile
+    from g1_nav.simulation.prepare import pose_matrix
     assets, _ = policy_assets()
     hardware = yaml.safe_load((cache/'config/hardware.yaml').read_text())
     profile = load_profile(ROOT/'config/robot_models.yaml', 'g1_29dof_rev_1_0')

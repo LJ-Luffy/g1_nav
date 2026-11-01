@@ -1,6 +1,6 @@
-# ROS工作空间
+# SDK安装与项目编译
 
-`src/` 保存源码，`build/` 和 `install/` 为本机构建产物。先完成[主README](../README.md#1-首次部署)中的Humble与系统依赖安装，再按下列顺序安装SDK、编译。命令从 `~/g1_nav` 开始执行。
+`src/` 保存本项目源码，`third_party/` 保存上游依赖；构建产物与源码分开。先完成[主README](../README.md#1-首次部署)中的Humble与系统依赖安装，再按下列顺序安装SDK、编译。命令从 `~/g1_nav` 开始执行。
 
 ## 首次编译前安装 SDK
 
@@ -28,49 +28,37 @@ export CYCLONEDDS_HOME="$HOME/cyclonedds/install"
 export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cd ~/g1_nav
 /usr/bin/python3 -m pip install --user --no-binary=cyclonedds 'cyclonedds==0.10.2'
-/usr/bin/python3 -m pip install --user --no-deps --no-build-isolation -e ./unitree_sdk2_python
+/usr/bin/python3 -m pip install --user --no-deps --no-build-isolation -e ./third_party/unitree_sdk2_python
 ```
 
 这里使用系统Python，避免Conda环境混入ROS。若使用其他安装目录，同步修改hardware的 `cyclonedds_prefix`。版本来源：[Livox-SDK2](https://github.com/Livox-SDK/Livox-SDK2/tree/v1.3.1)、[宇树SDK安装说明](https://github.com/unitreerobotics/unitree_sdk2_python#installation)。
 
+宇树SDK使用可编辑安装；移动项目或SDK目录后，重新执行上述 `pip install ... -e ./third_party/unitree_sdk2_python` 命令，更新本机引用路径。更新源码后重新编译，再生成配置。
+
 ## 编译
 
-需要Gazebo时，先安装 `ros-humble-ros-gz-sim ros-humble-ros-gz-bridge libignition-gazebo6-dev`。然后执行：
+在项目根目录执行，不连接机器人：
 
 ```bash
-cd ~/g1_nav
-cp ros2_ws/src/livox_ros_driver2/package_ROS2.xml ros2_ws/src/livox_ros_driver2/package.xml
-source /opt/ros/humble/setup.bash
-cd ros2_ws
-MAKEFLAGS=-j1 colcon --log-base ../logs/development/colcon build \
-  --executor sequential --parallel-workers 1 --symlink-install \
-  --cmake-args -DROS_EDITION=ROS2 -DDISTRO_ROS=humble \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O1
-cd ..
+bash scripts/start.sh build
 bash scripts/start.sh config
 ```
 
-单任务编译降低内存峰值；编译日志在 `logs/development/colcon/`。之后按[主README](../README.md#2-连接与配置)核对硬件，再启动建图或导航。
-
-只修改本项目导航C++包时可单独重编译：
+仅重编译本项目包：
 
 ```bash
-cd ~/g1_nav
-source scripts/env.sh
-cd ros2_ws
-MAKEFLAGS=-j1 colcon --log-base ../logs/development/colcon build \
-  --packages-select g1_navigation --executor sequential --symlink-install
-cd ..
+bash scripts/start.sh build --packages-select g1_nav g1_navigation g1_description
 ```
 
-编译成功后重新启动程序；在已有终端单独运行ROS命令前，执行 `source scripts/env.sh` 重新加载工作空间。
+入口使用单任务编译，并保留原有编译选项。首次构建会准备Livox的ROS2清单；上游源码位于 `third_party/ros/`，项目源码位于 `src/`。
 
-## 源码与生成目录
+构建和安装产物存入 `~/.cache/g1_nav/workspaces/<项目标识>/build`、`install`；不同项目路径使用不同标识，避免工作空间相互覆盖。编译日志存入项目的 `logs/development/colcon/`。目录移动后需要重新编译，不能直接搬用旧CMake缓存。
 
-| 目录 | 内容 |
-|---|---|
-| [src/](src/README.md) | 本项目包及雷达、FAST-LIO子模块 |
-| `build/` | CMake中间文件，可重新编译生成 |
-| `install/` | 节点、插件、模型和ROS环境脚本 |
+```bash
+# 查询当前项目的构建位置
+PYTHONPATH=src python3 -m g1_nav.paths workspace
+# 运行离线Python检查和C++检查，不启动实机运动
+bash scripts/start.sh test
+```
 
-子模块缺失时在项目根目录执行 `git submodule update --init --recursive`。不要把构建产物当作源码修改或提交。
+新终端运行独立ROS命令前执行 `source scripts/env.sh`。缺少构建产物时会提示先执行build；不会悄悄使用其他项目的安装目录。

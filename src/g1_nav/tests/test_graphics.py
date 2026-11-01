@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from simulation.graphics import rendering_environment
+from g1_nav.simulation.backends.graphics import rendering_environment
 
 
 class GraphicsTests(unittest.TestCase):

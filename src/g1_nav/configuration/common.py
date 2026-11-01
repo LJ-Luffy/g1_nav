@@ -1,4 +1,5 @@
 """Shared geometry and configuration helpers; importing this file makes no connection."""
+from g1_nav.paths import ROOT
 import argparse
 import hashlib
 import ipaddress
@@ -14,7 +15,7 @@ import yaml
 DDS_IMPLEMENTATIONS = {'fastdds': 'rmw_fastrtps_cpp', 'cyclonedds': 'rmw_cyclonedds_cpp'}
 DDS_PROFILE_VARIABLES = ('CYCLONEDDS_URI', 'FASTRTPS_DEFAULT_PROFILES_FILE',
                          'FASTDDS_DEFAULT_PROFILES_FILE', 'RMW_FASTRTPS_USE_QOS_FROM_XML')
-HARDWARE_CONFIG = Path(__file__).resolve().parents[2] / 'config/hardware.yaml'
+HARDWARE_CONFIG = ROOT / 'config/hardware.yaml'
 
 
 # 固定外参、算法细节和安全预算集中在内部；hardware.yaml 保留常用设置。
@@ -431,7 +432,7 @@ if __name__ == '__main__':
         require_dds(choices[role])
         domain, uri = hardware['ros_domain_id'], ''
         if role == 'camera':
-            from camera_control import load_config, camera_dds_uri
+            from g1_nav.camera.camera_control import load_config, camera_dds_uri
             camera = load_config(HARDWARE_CONFIG.with_name('camera.yaml'), args.hardware_config)
             domain = camera['ros_domain_id']
             if choices[role] == 'cyclonedds':

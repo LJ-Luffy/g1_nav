@@ -11,12 +11,10 @@ import numpy as np
 import yaml
 from scipy.ndimage import binary_dilation,label
 
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts/internal'))
-from common import expand_config
-from lab_scene import get_scene,add_lab
-from prepare import collision_projection,pose_matrix,scene_signature,make_map
-from scenarios import targets,active_simulation
+from g1_nav.configuration.common import expand_config
+from g1_nav.simulation.scenes.lab_scene import get_scene,add_lab
+from g1_nav.simulation.prepare import collision_projection,pose_matrix,scene_signature,make_map
+from g1_nav.simulation.scenarios import targets,active_simulation
 
 
 class CollisionProjectionTests(unittest.TestCase):

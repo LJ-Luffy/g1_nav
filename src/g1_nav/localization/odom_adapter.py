@@ -10,7 +10,7 @@ from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import TransformStamped
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
-from common import (base_pose, read_config_argument, rotation_from_rpy,
+from g1_nav.configuration.common import (base_pose, read_config_argument, rotation_from_rpy,
                     rotation_from_quaternion, quaternion_from_rotation)
 
 

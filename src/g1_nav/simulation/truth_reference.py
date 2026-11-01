@@ -86,8 +86,7 @@ def registration_from_database(database,capture_path,signature):
     if not Path(capture_path).is_file():return None
     # Imported here so normal mapping callbacks never load the export stack.
     import sys
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts/internal'))
-    from export_map import decode_saved_matrix
+    from g1_nav.mapping.export_map import decode_saved_matrix
     captured=json.loads(Path(capture_path).read_text())
     if captured.get('scene_signature')!=signature:return None
     with sqlite3.connect(Path(database).resolve().as_uri()+'?mode=ro',uri=True) as db:

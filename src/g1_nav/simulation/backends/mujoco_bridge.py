@@ -4,6 +4,7 @@
 JointState/IMU/lidar are measured from this model. No analytic joint animation,
 base velocity setter, balance tether, pose correction or Unitree SDK is used.
 """
+from g1_nav.paths import ROOT
 import argparse
 import json
 import math
@@ -26,13 +27,12 @@ from std_msgs.msg import String
 from scipy.spatial.transform import Rotation
 import yaml
 
-from locomotion import JointPolicy, ROOT
-from prepare import SENSOR_MODEL
-from lab_scene import get_scene
-from bridge import TrialFailure
-sys.path.insert(0, str(ROOT/'scripts/internal'))
-from common import sensor_in_base, rotation_from_rpy
-from unitree_joint_state_bridge import load_profile
+from g1_nav.simulation.backends.locomotion import JointPolicy, ROOT
+from g1_nav.simulation.prepare import SENSOR_MODEL
+from g1_nav.simulation.scenes.lab_scene import get_scene
+from g1_nav.simulation.bridge import TrialFailure
+from g1_nav.configuration.common import sensor_in_base, rotation_from_rpy
+from g1_nav.robot.unitree_joint_state_bridge import load_profile
 
 
 def stamp(seconds):
@@ -58,7 +58,7 @@ def render_scene(cache, state, state_lock, stopped):
     with state_lock: initial=np.array(state[:])
     mujoco.mj_setState(model,data,initial,flags);mujoco.mj_forward(model,data)
     scene=get_scene(json.loads((cache/'simulation.json').read_text())['scene'])
-    from display import apply_mujoco_cutaway
+    from g1_nav.simulation.backends.display import apply_mujoco_cutaway
     apply_mujoco_cutaway(model, scene['name'])
     mode={'value':'follow'}
     def keypress(key):

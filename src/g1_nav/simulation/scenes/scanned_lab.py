@@ -4,6 +4,7 @@
 The simulation uses complete furniture models, never scan voxels. The real
 localization map retains measured surfaces, never synthetic furniture points.
 """
+from g1_nav.paths import ROOT
 import argparse
 import hashlib
 import json
@@ -18,7 +19,6 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from matplotlib.path import Path as Polygon
 
-ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT/'maps/305/305.pcd'
 LAYOUT = ROOT/'maps/305/layout.yaml'
 
@@ -59,7 +59,7 @@ def load_manifest():
 
 
 def scene_definition():
-    from pedestrian_routes import people_305
+    from g1_nav.simulation.scenes.pedestrian_routes import people_305
     data=load_manifest(); scene=data['scene']
     return dict(name='305', label='305实测布局实验室', **{k:scene[k] for k in
         ('width','height','start','view_center','origin')}, map_width=round((scene['width']+2)/.05),
@@ -103,7 +103,7 @@ def permitted_points(points,layout):
 
 
 def _wall(world,name,a,b,height=2.8,thickness=.14):
-    from lab_scene import _box,WALL
+    from g1_nav.simulation.scenes.lab_scene import _box,WALL
     a,b=np.array(a),np.array(b);mid=(a+b)/2;delta=b-a
     if np.linalg.norm(delta)<.01:return
     _box(world,name,*mid,height/2,float(np.linalg.norm(delta)),thickness,height,WALL,
@@ -112,7 +112,7 @@ def _wall(world,name,a,b,height=2.8,thickness=.14):
 
 def _bench(world,item):
     """Surveyed closed-base lab cabinet with a measured countertop envelope."""
-    from lab_scene import _assembly,_part,WORKTOP,WHITE,METAL
+    from g1_nav.simulation.scenes.lab_scene import _assembly,_part,WORKTOP,WHITE,METAL
     x0,y0,x1,y1=item['bounds'];sx,sy=x1-x0,y1-y0
     _,link=_assembly(world,'bench_'+item['name'],(x0+x1)/2,(y0+y1)/2)
     top=item.get('tabletop_z',.9);plinth=.09;body_top=top-.08;body_height=body_top-plinth
@@ -141,8 +141,8 @@ def _bench(world,item):
 
 def _measured_asset(world,item,index):
     """Fit a labelled shape analogue to its surveyed envelope, not to a guessed brand."""
-    from lab_scene import _assembly,_part,_child,_material,WHITE
-    from lab_assets import CACHE
+    from g1_nav.simulation.scenes.lab_scene import _assembly,_part,_child,_material,WHITE
+    from g1_nav.simulation.assets.lab_assets import CACHE
     low=np.array(item['bounds'][:3]);high=np.array(item['bounds'][3:]);extent=high-low
     yaw=math.radians(item.get('yaw_deg',0));center=(low+high)/2
     _,link=_assembly(world,item['name'],center[0],center[1],low[2],yaw)
@@ -185,7 +185,7 @@ def _measured_asset(world,item,index):
 
 
 def _workcell(world,item):
-    from lab_scene import _assembly,_part,WHITE,METAL,WORKTOP
+    from g1_nav.simulation.scenes.lab_scene import _assembly,_part,WHITE,METAL,WORKTOP
     a=np.array(item['bounds'][:3]);b=np.array(item['bounds'][3:]);size=b-a;mid=(a+b)/2
     yaw=math.radians(item.get('yaw_deg',0))
     _,link=_assembly(world,item['name'],*mid,yaw)
@@ -220,7 +220,7 @@ def _workcell(world,item):
 
 
 def _glass_portal(world,door,height):
-    from lab_scene import _assembly,_part,_box,WHITE,METAL
+    from g1_nav.simulation.scenes.lab_scene import _assembly,_part,_box,WHITE,METAL
     x,y,width,top=door['x'],door['y'],door['width'],door['height'];frame=door['frame_width']
     _,link=_assembly(world,door['name'],x,y)
     for side in (-1,1):
@@ -241,8 +241,8 @@ def _glass_portal(world,door,height):
 
 
 def _observation_window(world,item,height):
-    from lab_scene import _assembly,_part,_child,_material,WHITE,METAL
-    from lab_assets import CACHE
+    from g1_nav.simulation.scenes.lab_scene import _assembly,_part,_child,_material,WHITE,METAL
+    from g1_nav.simulation.assets.lab_assets import CACHE
     x0,z0,x1,z1=item['bounds'];y=item['y'];width=x1-x0;mid=(x0+x1)/2;c=item['chamfer']
     _,link=_assembly(world,item['name'],mid,y)
     _part(link,'sill_wall',(0,0,z0/2),(width,.6,z0),(.84,.89,.86,1.))
@@ -267,7 +267,7 @@ def _observation_window(world,item,height):
 
 def add_scene(world,assets=None):
     """Surveyed architecture and equipment; one model for physics and both engines."""
-    from lab_scene import _box,_assembly,_part,_cabinet,WHITE,METAL
+    from g1_nav.simulation.scenes.lab_scene import _box,_assembly,_part,_cabinet,WHITE,METAL
     data=load_manifest();room=data['scene']['room'];height=data['scene']['wall_height']
     partition=data['scene'].get('front_partition_height',height)
     # Portal and viewing-window segments occupy measured positions along the corridor wall.

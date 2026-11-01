@@ -1,7 +1,7 @@
 """Initialization retries/acknowledgements, no simulator or hardware SDK."""
 import unittest
 
-from bridge import InitialPoseSeed
+from g1_nav.simulation.bridge import InitialPoseSeed
 
 
 class InitialPoseSeedTests(unittest.TestCase):

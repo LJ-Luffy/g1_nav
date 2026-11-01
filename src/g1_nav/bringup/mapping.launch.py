@@ -1,3 +1,4 @@
+from g1_nav.paths import ROOT
 import sys
 from pathlib import Path
 
@@ -6,9 +7,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts' / 'internal'))
-from launch_common import ready_config, frontend, mapping_backend, robot_visualization, rviz, dds_launch_actions
+from g1_nav.bringup.launch_common import ready_config, frontend, mapping_backend, robot_visualization, rviz, dds_launch_actions
 
 
 def launch_boolean(context, name):

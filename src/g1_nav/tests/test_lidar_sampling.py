@@ -5,9 +5,8 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-from prepare import SENSOR_MODEL
-from common import expand_config, sensor_in_base
+from g1_nav.simulation.prepare import SENSOR_MODEL
+from g1_nav.configuration.common import expand_config, sensor_in_base
 
 
 class LidarSamplingTests(unittest.TestCase):

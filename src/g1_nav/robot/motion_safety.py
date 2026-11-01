@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from scipy.spatial import ConvexHull, QhullError
 
-from common import sensor_in_base, COLLISION_QUANTIZATION_MARGIN
+from g1_nav.configuration.common import sensor_in_base, COLLISION_QUANTIZATION_MARGIN
 
 ESCAPE_MAX_DISTANCE = .50
 ESCAPE_MAX_TIME = 8.

@@ -15,7 +15,7 @@ import signal
 import sys
 import time
 
-from lab_scene import get_scene
+from g1_nav.simulation.scenes.lab_scene import get_scene
 
 CASES={'basic':'基础定点到达','workstations':'工作台靠近','patrol':'跨区域巡检'}
 
@@ -23,7 +23,7 @@ CASES={'basic':'基础定点到达','workstations':'工作台靠近','patrol':'�
 def targets(scene, case):
     if case not in CASES:raise ValueError('未知测试：'+case)
     if scene['name']=='305':
-        from scanned_lab import load_manifest
+        from g1_nav.simulation.scenes.scanned_lab import load_manifest
         if case=='workstations':raise ValueError('305工位尚未人工标定，请使用 points --simulation teach')
         return load_manifest()['test_targets']+[dict(name='返回起点',pose=scene['start'])]
     if case=='workstations':return scene['stations']+[dict(name='返回起点',pose=scene['start'])]
@@ -46,7 +46,7 @@ def active_simulation(marker=None,require_scene_map=True):
         raise ValueError('几何坐标模板只用于显式 map_source:=scene 对照；SLAM地图请用 points --simulation go 执行已标定点')
     try:
         live=(state.get('boot_id')==Path('/proc/sys/kernel/random/boot_id').read_text().strip() and
-              b'simulation/navigation.launch.py' in Path(f'/proc/{pid}/cmdline').read_bytes())
+              b'bringup/simulation.launch.py' in Path(f'/proc/{pid}/cmdline').read_bytes())
     except OSError:live=False
     if not live:
         raise ValueError('仿真已退出，请重新启动')
@@ -60,7 +60,7 @@ def run(case, goal_timeout=180.):
     lock=(cache/'control.lock').open('a')
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:raise ValueError('已有一轮仿真目标测试在运行')
-    from bridge import DDS_URI
+    from g1_nav.simulation.bridge import DDS_URI
     for key in ('FASTRTPS_DEFAULT_PROFILES_FILE','FASTDDS_DEFAULT_PROFILES_FILE','RMW_FASTRTPS_USE_QOS_FROM_XML'):
         os.environ.pop(key,None)
     os.environ.update(ROS_DOMAIN_ID='84',ROS_LOCALHOST_ONLY='1',RMW_IMPLEMENTATION='rmw_cyclonedds_cpp',CYCLONEDDS_URI=DDS_URI)

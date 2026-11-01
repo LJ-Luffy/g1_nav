@@ -1,6 +1,6 @@
 # 点云、定位与Nav2扩展包
 
-本项目的C++节点、Nav2插件、RViz标点工具及回归测试在此。用户参数入口在 [config/](../../../config/README.md)，编译步骤见[工作空间说明](../../README.md#编译)。
+本项目的C++节点、Nav2插件、RViz标点工具及回归测试在此。用户参数入口在 [config/](../../config/README.md)，编译步骤见[工作空间说明](../../docs/build.md#编译)。
 
 | 实现 | 职责 |
 |---|---|
@@ -23,4 +23,4 @@
 - `planners.xml`、`controllers.xml`、`critics.xml`、`behaviors.xml`、`costmap_layers.xml`、`rviz_tools.xml`：插件注册。
 - [CMakeLists.txt](CMakeLists.txt) / [package.xml](package.xml)：构建与依赖。
 
-检测到Gazebo开发库时，也编译 [gazebo_visuals.cpp](../../../simulation/gazebo_visuals.cpp) 外观插件。模块关系、门槛与依据见[设计原理](../../../设计原理.md)，本README只说明包的组成。
+检测到Gazebo开发库时，也编译 [gazebo_visuals.cpp](src/simulation/gazebo_visuals.cpp) 外观插件。模块关系、门槛与依据见[设计原理](../../设计原理.md)，本README只说明包的组成。

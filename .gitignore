@@ -1,7 +1,4 @@
-# ROS 2 / colcon 构建产物和运行日志
-/ros2_ws/build/
-/ros2_ws/install/
-/ros2_ws/log/
+# ROS 2构建和安装产物位于 ~/.cache/g1_nav/workspaces/，不进入源码目录。
 
 # 导航评价结果按测试时间生成；目录用途说明保留。
 /logs/evaluation/*

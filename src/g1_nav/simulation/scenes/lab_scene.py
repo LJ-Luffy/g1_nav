@@ -16,7 +16,7 @@ MAP_ORIGIN = (-1.0, -1.0, 0.0)
 def get_scene(name='normal'):
     """场景入口：保持家具真实尺寸，只改变布局和物体数量。单位均为米。"""
     if name == '305':
-        from scanned_lab import scene_definition
+        from g1_nav.simulation.scenes.scanned_lab import scene_definition
         return scene_definition()
     if name not in ('normal', 'complex'):
         raise ValueError('scene 只能为 normal（普通）、complex（复杂）或305（实扫）')
@@ -201,7 +201,7 @@ def _instrument(world,name,key,x,y,z,index,yaw=0.):
             model,link=_assembly(world,name,x,y,z,yaw)
             _part(link,'body',(0,0,sz/2),(sx,sy,sz),WHITE)
         return
-    from lab_assets import CACHE
+    from g1_nav.simulation.assets.lab_assets import CACHE
     data=index['assets'][key];model,link=_assembly(world,name,x,y,z,yaw)
     for i,coll in enumerate(data['collisions']):
         c=_child(link,'collision',name='proxy_'+str(i));_child(c,'pose',' '.join(map(str,coll['pose'])))
@@ -326,7 +326,7 @@ def _add_complex(world, assets):
 def add_lab(world, scene=None, moving=True, include_people=True, assets=None, backend='gazebo'):
     scene=get_scene() if scene is None else scene
     if scene['name'] == '305':
-        from scanned_lab import add_scene
+        from g1_nav.simulation.scenes.scanned_lab import add_scene
         add_scene(world,assets)
         if include_people:
             for person in scene['people']:_person(world,person,moving)

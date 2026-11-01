@@ -36,7 +36,7 @@ bash scripts/start.sh config
 | `navigation.enable_backtrack_recovery` | 是否允许持续卡住后的多方向短移脱困 |
 | `evaluation.enabled` / `sample_rate` | 是否记录 / 每秒采样次数，不改变控制频率 |
 
-位置参考点、轮廓边距、定位/二维图高度差异、频率及MPPI内部默认值集中在[设计原理：参数基线](../设计原理.md#9-参数基线与调参位置)。固定默认值在 [common.py](../scripts/internal/common.py)，生成逻辑在 [generate_config.py](../scripts/internal/generate_config.py)。
+位置参考点、轮廓边距、定位/二维图高度差异、频率及MPPI内部默认值集中在[设计原理：参数基线](../设计原理.md#9-参数基线与调参位置)。固定默认值在 [common.py](../src/g1_nav/configuration/common.py)，生成逻辑在 [generate_config.py](../src/g1_nav/configuration/generate_config.py)。
 
 ## 规划器选择
 
@@ -70,7 +70,7 @@ source ~/realsense_ws/install/setup.bash
 ros2 pkg prefix realsense2_camera
 ```
 
-服务模板加载上述环境，并加入 `/opt/ros/noetic/lib/aarch64-linux-gnu` 库路径；安装布局不同需核对[服务模板](../scripts/internal/camera_control.py)。相机被其他取流程序占用时需先释放。
+服务模板加载上述环境，并加入 `/opt/ros/noetic/lib/aarch64-linux-gnu` 库路径；安装布局不同需核对[服务模板](../src/g1_nav/camera/camera_control.py)。相机被其他取流程序占用时需先释放。
 
 ### 导航电脑设置
 

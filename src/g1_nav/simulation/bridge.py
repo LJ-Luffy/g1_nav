@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Gazebo/MuJoCo 关节和安全速度适配；默认不向导航注入真值。"""
+from g1_nav.paths import ROOT, APP
 import argparse
 import copy
 import json
@@ -13,7 +14,6 @@ import threading
 import time
 from dataclasses import dataclass
 
-ROOT = Path(__file__).resolve().parents[1]
 PARTITION = f'g1_nav_sim_{os.getuid()}'
 # Cyclone's default localhost participant limit is too small for separate Nav2
 # servers plus Gazebo/RViz/recorder. Keep all discovery on loopback.
@@ -195,7 +195,7 @@ def active_mapping():
     try:
         os.kill(int(state['pid']), 0)
         if (state.get('boot_id') != Path('/proc/sys/kernel/random/boot_id').read_text().strip() or
-                b'simulation/navigation.launch.py' not in Path(f'/proc/{int(state["pid"])}/cmdline').read_bytes()):
+                b'bringup/simulation.launch.py' not in Path(f'/proc/{int(state["pid"])}/cmdline').read_bytes()):
             raise ProcessLookupError()
     except (OSError, ProcessLookupError):
         raise SystemExit('上次仿真已退出。请重新启动 simulation task:=mapping')
@@ -255,7 +255,7 @@ def mapping_command(command, arguments):
             import tempfile, shutil, hashlib
             with tempfile.TemporaryDirectory(prefix='.g1-simulation-export-', dir=ROOT/'maps') as temporary:
                 staged = Path(temporary)
-                result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/internal/export_map.py'),
+                result = subprocess.run(['/usr/bin/python3', str(APP / 'mapping/export_map.py'),
                     '--config', str(cache/'config/hardware.yaml'), '--output-dir', str(staged),
                     '--database', str(cache/'maps'/state.get('map_name','simulation_'+state['scene'])/'map.db')])
                 if result.returncode:
@@ -266,7 +266,7 @@ def mapping_command(command, arguments):
                 # interrupted save must not pair an old DB with a new PCD.
                 metadata = dict(state, static_map=json.loads((cache/'configuration_check.json').read_text())['static_map'])
                 metadata['sensor_model']=json.loads((cache/'configuration_check.json').read_text())['sensors']
-                from truth_reference import registration_from_database
+                from g1_nav.simulation.truth_reference import registration_from_database
                 import sqlite3
                 try:
                     metadata['truth_alignment']=registration_from_database(staged/'map.db',cache/'truth_anchors.json',state['scene_signature'])
@@ -288,8 +288,7 @@ def mapping_command(command, arguments):
                     'bash scripts/start.sh simulation backend:=gazebo scene:='+state['scene']+' gui:=true\n'
                     'bash scripts/start.sh simulation backend:=mujoco scene:='+state['scene']+' gui:=true\n```\n\n'
                     'map.pcd供定位，map.pgm/map.yaml供规划，simulation.json保存校验及真值坐标对应；map.db是本地保留的建图数据库，仅重导出时需要，导航不依赖它。重新建图后请重新标定点位。\n')
-                sys.path.insert(0, str(ROOT/'scripts/internal'))
-                from export_map import install_exports
+                from g1_nav.mapping.export_map import install_exports
                 install_exports([(staged/name, folder/name) for name in
                     ['map.pcd','map.pgm','map.yaml','map.db','simulation.json','README.md']])
         finally:
@@ -382,9 +381,8 @@ def run():
     from std_msgs.msg import String
     from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
     import yaml
-    sys.path.insert(0, str(ROOT/'scripts/internal'))
-    from common import sensor_in_base, validate_config
-    from unitree_joint_state_bridge import load_profile
+    from g1_nav.configuration.common import sensor_in_base, validate_config
+    from g1_nav.robot.unitree_joint_state_bridge import load_profile
     from scipy.spatial.transform import Rotation
 
     class Adapter(Node):
@@ -403,7 +401,7 @@ def run():
             validate_config(hardware)
             self.truth_capture=None
             if self.task=='mapping':
-                from truth_reference import AnchorCapture
+                from g1_nav.simulation.truth_reference import AnchorCapture
                 from rtabmap_msgs.msg import Info
                 cache=Path(config_path).parents[1]
                 self.truth_capture=AnchorCapture(cache,json.loads((cache/'simulation.json').read_text())['scene_signature'])

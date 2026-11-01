@@ -1,4 +1,5 @@
 """Offline regression checks; never load the SDK or connect to a robot."""
+from g1_nav.paths import ROOT, BRINGUP
 import sys
 import unittest
 from unittest import mock
@@ -15,15 +16,14 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts/internal'))
-from common import expand_config, sensor_in_base, rotation_from_rpy
-from motion_safety import (MotionSafety, ramp_rearmed_command, validate_navigation_fsm,
+from g1_nav.configuration.common import expand_config, sensor_in_base, rotation_from_rpy
+from g1_nav.robot.motion_safety import (MotionSafety, ramp_rearmed_command, validate_navigation_fsm,
                            acquire_command_lock, SdkSendMetrics, read_navigation_fsm)
-from navigation_metrics import (Metrics, ObservationFreshness, navigation_fault, goal_end_reason, navigation_setup,
+from g1_nav.evaluation.navigation_metrics import (Metrics, ObservationFreshness, navigation_fault, goal_end_reason, navigation_setup,
                                 report_setup, add_failure_evidence,GroundTruthSamples,
                                 report_speed_trend,report_arrival_values,build_report,context_from_report,
                                 command_snapshot,control_diagnostics_summary)
-from stations import StationStore, navigation_display
+from g1_nav.stations.stations import StationStore, navigation_display
 
 
 class NavigationFsmTests(unittest.TestCase):
@@ -132,7 +132,7 @@ class BridgePipelineTests(unittest.TestCase):
     """运行实际桥接方法，SDK始终由本地假客户端替代；需要ROS Python环境。"""
     def bridge(self):
         try:
-            from g1_cmd_bridge import CommandBridge
+            from g1_nav.robot.g1_cmd_bridge import CommandBridge
         except ImportError as error:
             self.skipTest('source ROS环境后运行桥接方法检查：'+str(error))
         node=object.__new__(CommandBridge)
@@ -152,9 +152,9 @@ class BridgePipelineTests(unittest.TestCase):
         return node
 
     def test_slow_simulation_uses_its_clock_without_weakening_real_timeouts(self):
-        from g1_cmd_bridge import blocking_reasons
+        from g1_nav.robot.g1_cmd_bridge import blocking_reasons
         node=self.perception_bridge();node.simulated_input_clock=True
-        with mock.patch('g1_cmd_bridge.time.monotonic',return_value=1000.):
+        with mock.patch('g1_nav.robot.g1_cmd_bridge.time.monotonic',return_value=1000.):
             node.mark('cloud')
             self.assertEqual(node.received['cloud'],100.)
             received=dict.fromkeys(('cmd','odom','cloud','localization'),100.)
@@ -189,7 +189,7 @@ class BridgePipelineTests(unittest.TestCase):
             node.safety.add_cloud.assert_not_called()
 
     def test_required_obstacle_timeout_has_not_been_relaxed(self):
-        from g1_cmd_bridge import blocking_reasons
+        from g1_nav.robot.g1_cmd_bridge import blocking_reasons
         node=self.perception_bridge();node.on_marking(self.obstacle_scan())
         now=node.received['cloud'];node.received.update(cmd=now,odom=now,localization=now)
         self.assertNotIn('cloud',blocking_reasons((.1,0.,0.),now+.39,node.received,node.config))
@@ -284,7 +284,7 @@ class BridgePipelineTests(unittest.TestCase):
 
     def test_duplicate_navigation_fails_before_creating_any_nodes(self):
         self.bridge()  # 确认ROS Python环境可用；不创建ROS节点或SDK客户端。
-        path=Path(__file__).resolve().parents[1]/'launch/navigation.launch.py'
+        path=BRINGUP/'navigation.launch.py'
         spec=importlib.util.spec_from_file_location('navigation_lock_regression',path)
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         self.assertEqual(module.bridge_exited(SimpleNamespace(returncode=1),SimpleNamespace(is_shutdown=True)),[])
@@ -317,6 +317,19 @@ class StationTests(unittest.TestCase):
         (folder/'map.yaml').write_text(yaml.safe_dump(dict(image='map.pgm',resolution=1.,
             origin=origin or [0.,0.,0.],negate=0,occupied_thresh=.65,free_thresh=.196)))
         return StationStore(folder/'map.yaml',folder/'stations.yaml')
+
+    def test_resolve_reads_existing_station_file_after_source_move(self):
+        from g1_nav.stations import stations
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);folder=root/'maps/room_01';folder.mkdir(parents=True)
+            existing=self.make_store(folder);existing.save('bench',[2.5,.5,0])
+            config=root/'hardware.yaml'
+            config.write_text(yaml.safe_dump(expand_config(dict(map_name='room_01'))))
+            args=SimpleNamespace(config=config,map_yaml=None,simulation=False)
+            with mock.patch.object(stations,'ROOT',root):
+                _,resolved=stations.resolve(args)
+            self.assertEqual(resolved.path,existing.path)
+            self.assertEqual(resolved.load()['points']['bench']['pose'],[2.5,.5,0])
 
     def test_reject_unknown_obstacle_and_outside_without_overwriting_points(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -372,8 +385,7 @@ class StationTests(unittest.TestCase):
 
 class PrecisionSamplingTests(unittest.TestCase):
     def test_thin_wall_faces_are_not_averaged_into_wall_middle(self):
-        sys.path.insert(0,str(Path(__file__).resolve().parent))
-        from prepare import make_localization_map
+        from g1_nav.simulation.prepare import make_localization_map
         world=ET.fromstring('<world><model name="wall"><static>true</static><pose>.075 1 1 0 0 0</pose>'
             '<link name="body"><collision name="c"><geometry><box><size>.15 2 2</size></box></geometry>'
             '</collision></link></model></world>')
@@ -403,9 +415,9 @@ class SensorExtrinsicsTests(unittest.TestCase):
         np.testing.assert_allclose(imu_in_lidar,[.011,.02329,-.04412],atol=1e-9)
 
     def test_sensor_geometry_agrees_with_selected_official_urdf_at_zero_waist(self):
-        root=Path(__file__).resolve().parents[1]
+        root=ROOT
         profile=yaml.safe_load((root/'config/robot_models.yaml').read_text())['profiles']['g1_29dof_rev_1_0']
-        tree=ET.parse(root/'ros2_ws/src/g1_description'/profile['urdf_relative_path']).getroot()
+        tree=ET.parse(ROOT/'src/g1_description'/profile['urdf_relative_path']).getroot()
         frames={'pelvis':np.eye(4)};pending=list(tree.findall('joint'))
         while pending:
             changed=False
@@ -911,7 +923,7 @@ class EvaluationReportTests(unittest.TestCase):
 
 class SimulationConfigParityTests(unittest.TestCase):
     def test_hidden_simulation_tuning_is_rejected(self):
-        from prepare import compare_algorithm_config
+        from g1_nav.simulation.prepare import compare_algorithm_config
         a = dict(controller_frequency=10., footprint=[[-.175, -.3], [.175, .3]],
                  sensor_timeout=.4)
         for changed in (dict(a, controller_frequency=20.), dict(a, sensor_timeout=.8),
@@ -920,7 +932,7 @@ class SimulationConfigParityTests(unittest.TestCase):
                 compare_algorithm_config(a, changed)
 
     def test_only_clock_and_same_resource_type_paths_may_differ(self):
-        from prepare import compare_algorithm_config
+        from g1_nav.simulation.prepare import compare_algorithm_config
         changes=[]
         a=dict(use_sim_time=False, map_file='/robot/maps/room/map.pcd', resolution=.05)
         b=dict(use_sim_time=True, map_file='/sim/maps/lab/map.pcd', resolution=.050000000745)

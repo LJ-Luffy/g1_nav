@@ -5,6 +5,7 @@ GLB import/export uses trimesh. The source URDF's primitive collision proxies
 are retained at zero joint positions; its executable instrument runtimes are
 not installed. Assets stay outside the repository and carry their own licence.
 """
+from g1_nav.paths import APP
 import argparse
 from collections import defaultdict
 import hashlib
@@ -19,9 +20,8 @@ import venv
 import warnings
 import xml.etree.ElementTree as ET
 
-ROOT=Path(__file__).resolve().parents[1]
 CACHE=Path.home()/'.cache/g1_nav/lab_assets'
-MANIFEST=ROOT/'simulation/lab_assets.json'
+MANIFEST=APP / 'simulation/assets/lab_assets.json'
 FORMAT=3
 
 

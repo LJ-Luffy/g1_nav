@@ -11,4 +11,4 @@
 | `nav2.yaml` | 规划器、控制器、地图层、行为服务器及速度平滑 |
 | `generated_state.json` | 生成输入与结果摘要，供启动时检查过期 |
 
-固定默认值在 [common.py](../../scripts/internal/common.py)，生成逻辑在 [generate_config.py](../../scripts/internal/generate_config.py)。文件缺失或提示过期时重新执行config；不要手工改摘要绕过检查。上级入口见[配置说明](../README.md)。
+固定默认值在 [common.py](../../src/g1_nav/configuration/common.py)，生成逻辑在 [generate_config.py](../../src/g1_nav/configuration/generate_config.py)。文件缺失或提示过期时重新执行config；不要手工改摘要绕过检查。上级入口见[配置说明](../README.md)。

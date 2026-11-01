@@ -1,6 +1,6 @@
 # C++实现文件
 
-修改这里后需[重新编译g1_navigation](../../../README.md#编译)并重启程序。参数入口与插件清单见[软件包说明](../README.md)。
+修改这里后需[重新编译g1_navigation](../../../docs/build.md#编译)并重启程序。参数入口与插件清单见[软件包说明](../README.md)。
 
 | 文件 | 职责 |
 |---|---|
@@ -17,4 +17,4 @@
 | [g1_obstacle_layer.cpp](g1_obstacle_layer.cpp) | 当前共用的ConfirmedObstacleLayer及兼容层 |
 | [station_tool.cpp](station_tool.cpp) | RViz Mark Station交互 |
 
-这些组件共享的速度出口和恢复关系见[设计原理](../../../../设计原理.md)，不要另起并行速度发送进程。
+这些组件共享的速度出口和恢复关系见[设计原理](../../../设计原理.md)，不要另起并行速度发送进程。

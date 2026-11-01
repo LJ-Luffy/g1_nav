@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """独立接收PC2原始图像，通过有界共享内存向本机RViz转发最新帧。"""
+from g1_nav.paths import ROOT
 import argparse
 from array import array
 import json
@@ -12,8 +13,8 @@ import time
 
 import numpy as np
 
-from camera_control import ROOT, DISPLAY_TOPIC, load_config, camera_dds_uri
-from common import dds_environment, require_dds
+from g1_nav.camera.camera_control import ROOT, DISPLAY_TOPIC, load_config, camera_dds_uri
+from g1_nav.configuration.common import dds_environment, require_dds
 
 
 def environment(choice, domain, local, cyclone_uri=None):

@@ -5,6 +5,7 @@ The RViz Mark Station tool publishes a separate teaching topic. Saving never
 starts motion. Each dispatched goal has a UUID, allowing exact evaluation
 association without publishing a duplicate /goal_pose navigation request.
 """
+from g1_nav.paths import ROOT
 import argparse
 from datetime import datetime
 import fcntl
@@ -20,9 +21,8 @@ import time
 import uuid
 
 import yaml
-from common import validate_config
+from g1_nav.configuration.common import validate_config
 
-ROOT=Path(__file__).resolve().parents[2]
 SESSION='/g1_navigation/session'
 REQUEST='/g1_navigation/goal_request'
 
@@ -120,9 +120,8 @@ def resolve(args):
     config_path=args.config or ROOT/'config/hardware.yaml'
     map_yaml=args.map_yaml
     if args.simulation:
-        sys.path.insert(0,str(ROOT/'simulation'))
-        from scenarios import active_simulation
-        from bridge import DDS_URI
+        from g1_nav.simulation.scenarios import active_simulation
+        from g1_nav.simulation.bridge import DDS_URI
         state,cache=active_simulation(require_scene_map=False)
         config_path=cache/'config/hardware.yaml';map_yaml=cache/'maps'/state['map_name']/'map.yaml'
         args.control_lock=cache/'control.lock'

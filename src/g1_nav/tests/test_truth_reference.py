@@ -11,8 +11,7 @@ import zlib
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts/internal'))
-from truth_reference import AnchorCapture,checked_transform,pose_matrix,registration_from_database
+from g1_nav.simulation.truth_reference import AnchorCapture,checked_transform,pose_matrix,registration_from_database
 
 
 class TruthRegistrationTests(unittest.TestCase):
