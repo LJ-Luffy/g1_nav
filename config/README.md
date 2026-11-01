@@ -14,7 +14,7 @@ bash scripts/start.sh config
 |---|---|---|
 | [hardware.yaml](hardware.yaml) | 网络、地图、轮廓、速度、目标容差、规划器、DDS、评价开关 | 日常部署和调参 |
 | [camera.yaml](camera.yaml) | PC2地址、相机工作空间、彩色分辨率/帧率、接收地址 | 接入或调整相机 |
-| [robot_models.yaml](robot_models.yaml) | 型号、官方URDF和关节映射 | 更换机器人型号时核对 |
+| [robot_models.yaml](robot_models.yaml) | G1官方URDF、关节映射与反馈校验 | 更换G1模型版本或核对关节反馈时 |
 | [bt/](bt/README.md) | Nav2单目标、多点行为树 | 修改任务流程时 |
 | [rviz/](rviz/README.md) | 建图和导航界面布局 | 调整显示时 |
 | [generated/](generated/README.md) | 启动实际读取的生成参数 | 查看，不直接修改 |

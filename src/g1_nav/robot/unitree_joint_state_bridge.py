@@ -22,16 +22,13 @@ def boolean(value):
 
 
 def load_profile(path, requested=None):
-    """Load and validate a data-driven robot profile (also used by future H2)."""
+    """读取并校验G1模型、关节映射和低状态反馈要求。"""
     document = yaml.safe_load(Path(path).read_text())
     if not isinstance(document, dict) or document.get('schema_version') != 1:
         raise ValueError('robot_models.yaml 的 schema_version 必须为 1')
     name = requested or document.get('active_profile')
     profiles = document.get('profiles', {})
     if name not in profiles:
-        reserved = document.get('reserved_profiles', {})
-        if name in reserved:
-            raise ValueError(f'机器人配置 {name} 仅预留接口，尚未完成实机模型和标定')
         raise ValueError(f'没有机器人配置：{name}')
     profile = dict(profiles[name])
     profile['name'] = name

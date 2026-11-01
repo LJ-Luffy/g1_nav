@@ -1,4 +1,4 @@
-# 机器人模型与关节反馈配置；RViz显示和自身回波过滤共用这些映射。
+# G1模型与关节反馈配置；RViz显示和自身回波过滤共用这些映射。
 schema_version: 1
 active_profile: g1_29dof_rev_1_0
 
@@ -52,12 +52,3 @@ profiles:
       - {name: right_wrist_roll_joint, index: 26}
       - {name: right_wrist_pitch_joint, index: 27}
       - {name: right_wrist_yaw_joint, index: 28}
-
-# 预留型号模板，不作为已支持配置；启用前需完成模型、固件、关节和外参核对。
-reserved_profiles:
-  h2:
-    family: h2
-    expected_joint_count: 31
-    lowstate_topic: rt/lowstate
-    state_type: unitree_hg.msg.dds_.LowState_
-    required_before_enable: [official_urdf_and_meshes, mode_machine, joint_mapping, lidar_extrinsics, footprint]
