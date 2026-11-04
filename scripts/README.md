@@ -97,3 +97,9 @@ bash scripts/start.sh --help
 ```
 
 `source scripts/env.sh camera` 加载相机通信环境。不要用这个环境代替仿真的域84环境去发布仿真目标；仿真目标使用 `points --simulation` 或对应RViz。
+
+## 无线PC2导航
+
+在本机项目根目录执行 `bash scripts/start.sh wireless configure` 更新两端地址；`wireless start` 默认无运动检查，追加 `enable_motion:=true` 后允许实机行走；需要可视化时，另一个本机终端执行 `wireless view` 显示。导航终端Ctrl+C结束并自动取回记录，保存在两端 `logs/wireless/`，中断后用 `wireless fetch` 补取。默认不开相机。前置准备、Wi-Fi/IP和完整步骤见[用户指南](../docs/G1_PC2用户使用.md)。PC2安装清单见[pc2.Dockerfile](../config/pc2.Dockerfile)。
+
+标定点使用points capture/set/list/go保存和执行；无线建图、地图同步和SSH启动导航见[用户说明](../docs/G1_PC2用户使用.md)。

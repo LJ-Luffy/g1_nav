@@ -73,6 +73,13 @@ def load_config(path, hardware_path=None):
     config['enable_depth'] = config.get('enable_depth', False)
     if not isinstance(config['enable_depth'], bool):
         raise ValueError('enable_depth 应为 true 或 false')
+    for key in ('enable_infra1', 'enable_infra2', 'enable_gyro', 'enable_accel',
+                'align_depth', 'enable_pointcloud'):
+        config[key] = config.get(key, False)
+        if not isinstance(config[key], bool):
+            raise ValueError(f'{key} 应为 true 或 false')
+    if (config['align_depth'] or config['enable_pointcloud']) and not config['enable_depth']:
+        raise ValueError('对齐深度或点云需要 enable_depth: true')
     address = config.get('receiver_address', 'auto')
     if address != 'auto':
         try:
@@ -127,7 +134,10 @@ def service_files(config):
     params_path = workspace + '/g1_camera_params.yaml'
     params = MARKER + '\n' + yaml.safe_dump({'/camera/camera': {'ros__parameters': {
         'rgb_camera.profile': config['color_profile'], 'color_qos': config['color_qos'],
-        'enable_depth': config['enable_depth'], 'enable_sync': False}}},
+        'enable_depth': config['enable_depth'], 'enable_sync': False,
+        **{key: config[key] for key in ('enable_infra1', 'enable_infra2', 'enable_gyro', 'enable_accel')},
+        'align_depth.enable': config['align_depth'],
+        'pointcloud.enable': config['enable_pointcloud']}}},
         sort_keys=False)
     # This installed Foxy wrapper evaluates config_file as a Python expression.
     # Keep literal quotes around the path inside the launch argument.

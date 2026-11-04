@@ -7,10 +7,10 @@
 | [livox_cloud_converter.cpp](livox_cloud_converter.cpp) | 点云逐点时间处理、地面/自身过滤和障碍证据 |
 | [gicp_localizer.cpp](gicp_localizer.cpp) | GICP定位、初始位姿及质量检查 |
 | [localization_registration.hpp](localization_registration.hpp) | 定位配准共用计算 |
-| [g1_goal_planner.cpp](g1_goal_planner.cpp) | 原生二维搜索包装及矩形路线复核 |
-| [g1_heading_controller.cpp](g1_heading_controller.cpp) | 单控制器调用、末段调整和转身扫掠 |
-| [g1_motion_critic.cpp](g1_motion_critic.cpp) | MPPI自然行走与目标附近软评分 |
-| [g1_precision_goal_checker.cpp](g1_precision_goal_checker.cpp) / [precision_control.hpp](precision_control.hpp) | 到达误差与停稳确认 |
+| [g1_goal_planner.cpp](g1_goal_planner.cpp) | 原生二维搜索包装、矩形路线复核及保持机身朝向的离台路径 |
+| [g1_heading_controller.cpp](g1_heading_controller.cpp) | 原生控制器衔接、靠墙目标对齐及原始容差内可站位置的末段修正 |
+| [g1_motion_critic.cpp](g1_motion_critic.cpp) | MPPI行走偏好与指令变化评分 |
+| [g1_precision_goal_checker.cpp](g1_precision_goal_checker.cpp) / [precision_control.hpp](precision_control.hpp) | 到达误差、停稳确认、刹停扫掠及巡航评分共用计算 |
 | [g1_navigation_bt.cpp](g1_navigation_bt.cpp) | 目标有效性、等待与脱困调度 |
 | [g1_escape_behavior.cpp](g1_escape_behavior.cpp) | Nav2行为服务器中的短移脱困执行 |
 | [navigation_recovery_geometry.hpp](navigation_recovery_geometry.hpp) | 轮廓碰撞、连通性、路线及恢复几何 |

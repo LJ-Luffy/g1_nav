@@ -4,7 +4,7 @@
   "revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
   "license": "CC-BY-NC-4.0",
   "credit": "Zirui Song, Jiadong Zhang, Jiahao Zhang, Xiaosong Ma, Xiaojun Chang, Xiuying Chen (MBZUAI), 2026",
-  "modifications": "ChemLab GLB parts baked and grouped by colour into STL meshes; URDF primitive collisions held at zero joint positions. Menagerie arm frozen at the documented pose, grouped into OBJ meshes with authored normals preserved. No instrument behaviour runtime.",
+  "modifications": "ChemLab GLB parts baked and grouped by colour into STL meshes; audited per-asset visual rotations align Y-up GLBs with Z-up URDF primitive collisions held at zero joint positions. Menagerie arm frozen at the documented pose, grouped into OBJ meshes with authored normals preserved. No instrument behaviour runtime.",
   "converter": "trimesh==4.5.3",
   "licenses": {
     "LICENSE-ASSETS.md": {
@@ -96,6 +96,7 @@
     },
     "agilent_hplc1260": {
       "label": "液相色谱系统 Agilent1260",
+      "visual_rpy_deg": [90, 0, 0],
       "files": {
         "model.glb": {
           "path": "assets/basic40_batch02/t3_analytical/agilent_hplc1260/model.glb",
@@ -111,6 +112,7 @@
     },
     "eppendorf_5910ri": {
       "label": "台式离心机 Eppendorf5910",
+      "visual_rpy_deg": [90, 0, 0],
       "files": {
         "model.glb": {
           "path": "assets/basic40_batch02/t3_analytical/eppendorf_5910ri/model.glb",

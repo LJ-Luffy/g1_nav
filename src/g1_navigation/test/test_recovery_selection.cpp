@@ -79,7 +79,8 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
   if(!rclcpp::ok())rclcpp::init(0,nullptr);
   auto fixture=std::make_shared<rclcpp::Node>("supervisor_fixture");
   auto node=std::make_shared<rclcpp::Node>("supervisor_bt",rclcpp::NodeOptions().parameter_overrides({
-      rclcpp::Parameter("recovery_footprint","[[0.175,0.3],[0.175,-0.3],[-0.175,-0.3],[-0.175,0.3]]")}));
+      rclcpp::Parameter("recovery_footprint","[[0.175,0.3],[0.175,-0.3],[-0.175,-0.3],[-0.175,0.3]]"),
+      rclcpp::Parameter("escape_body_footprint","[[0.1,0.225],[0.1,-0.225],[-0.1,-0.225],[-0.1,0.225]]")}));
   auto buffer=std::make_shared<tf2_ros::Buffer>(node->get_clock());
   tf2_ros::TransformListener listener(*buffer);tf2_ros::TransformBroadcaster broadcaster(fixture);
   auto maps=fixture->create_publisher<nav_msgs::msg::OccupancyGrid>("/map",rclcpp::QoS(1).transient_local());

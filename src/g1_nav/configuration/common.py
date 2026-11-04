@@ -21,8 +21,22 @@ HARDWARE_CONFIG = ROOT / 'config/hardware.yaml'
 # 固定外参、算法细节和安全预算集中在内部；hardware.yaml 保留常用设置。
 # 外参按当前G1安装标定；更换雷达安装位置或机器人型号时必须重新核对。
 # Radius covering the safety gate's 2 cm cloud-cell quantization (sqrt(2)*1 cm).
-# Share it with planning so an accepted route cannot enter a forbidden margin.
+# Coarse point tests use it; exact-point rechecks retain the configured margin.
 COLLISION_QUANTIZATION_MARGIN = 0.015
+
+def planning_footprint(config):
+    """Conservative Euclidean dilation of the body by the exact guard margin.
+
+    A circumscribed octagon covers the 6 cm disk without square-padding its
+    corners to 10.6 cm. Both costmaps and recovery use this same polygon.
+    """
+    from scipy.spatial import ConvexHull
+    body = np.asarray(config['footprint'], dtype=float)
+    radius = max(.05,config['collision_guard']['padding']) / math.cos(math.pi/8)
+    angles = (np.arange(8)*2+1)*math.pi/8
+    offsets = radius*np.column_stack((np.cos(angles), np.sin(angles)))
+    points = (body[:, None, :]+offsets[None, :, :]).reshape(-1, 2)
+    return points[ConvexHull(points).vertices].tolist()
 
 DEFAULT_HARDWARE = {'hardware_verified': True,
  'network_interface': 'enp0s31f6',
@@ -341,10 +355,7 @@ def validate_config(c, require_verified=False):
             raise ValueError(f'collision_guard.{key} 必须是正数')
     if not 0.20 <= guard.get('min_range', 0.20) < c['scan_max_range']:
         raise ValueError('collision_guard.min_range 必须不小于 0.20 m 且小于雷达上限')
-    pad = guard.get('padding', 0.06) + 0.015
-    padded_radius = max(math.hypot(x+math.copysign(pad, x) if x else 0.0,
-                                   y+math.copysign(pad, y) if y else 0.0)
-                        for x, y in c['footprint'])
+    padded_radius = max(math.hypot(x,y) for x,y in planning_footprint(c))
     required_radius = padded_radius
     if c['inflation_radius'] < required_radius:
         raise ValueError(f'inflation_radius 须覆盖加边距矩形外接半径（至少 {required_radius:.2f} m）')

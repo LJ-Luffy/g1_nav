@@ -65,6 +65,35 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
             attempt?"temporary rectangular detour exclusions":"unchanged live map");
         return plan;
       }
+      std::vector<geometry_msgs::msg::PoseStamped> departure;
+      size_t ahead=0;double preview=0;
+      while(ahead+1<plan.poses.size()&&preview<.4) {
+        const auto& a=plan.poses[ahead].pose.position;
+        const auto& b=plan.poses[++ahead].pose.position;
+        preview+=std::hypot(b.x-a.x,b.y-a.y);
+      }
+      if(preview>.1) {
+        const auto& p=plan.poses[ahead].pose.position;
+        const double yaw=tf2::getYaw(start.pose.orientation);
+        const auto stand=recovery::departureStand(grid,body_,start.pose.position.x,start.pose.position.y,
+            yaw,std::atan2(p.y-start.pose.position.y,p.x-start.pose.position.x));
+        const double distance=std::hypot(stand.first-start.pose.position.x,stand.second-start.pose.position.y);
+        if(distance>1e-6) {
+          auto anchor=start;anchor.pose.position.x=stand.first;anchor.pose.position.y=stand.second;
+          auto route=primary_->createPlan(anchor,goal);
+          if(!route.poses.empty()) {
+            for(int i=0,n=int(std::ceil(distance/.025));i<=n;++i) {
+              auto pose=start;pose.header=plan.header;
+              pose.pose.position.x+=(stand.first-start.pose.position.x)*i/n;
+              pose.pose.position.y+=(stand.second-start.pose.position.y)*i/n;
+              departure.push_back(pose);
+            }
+            plan=std::move(route);
+            RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
+                "Route departure: translate %.1f cm at the measured body heading before turning",100*distance);
+          }
+        }
+      }
       // Grid search returns cell centres, not necessarily the Action goal.
       // Correct only a short, free connection; never bridge an occupied cell
       // or turn a tolerance fallback on the far side of a wall into success.
@@ -87,6 +116,7 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
       const auto blocked=recovery::blockedTransit(grid,body_,points);
       if(blocked.empty()) {
+        plan.poses.insert(plan.poses.begin(),departure.begin(),departure.end());
         if(attempt)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
             "Rectangular transit rejected a narrow shortcut; found detour after %u searches",attempt);
         return plan;

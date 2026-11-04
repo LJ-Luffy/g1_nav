@@ -22,7 +22,7 @@ import xml.etree.ElementTree as ET
 
 CACHE=Path.home()/'.cache/g1_nav/lab_assets'
 MANIFEST=APP / 'simulation/assets/lab_assets.json'
-FORMAT=3
+FORMAT=4
 
 
 def digest(path):
@@ -66,6 +66,12 @@ def convert(source, destination):
         return result
     for key,info in spec['assets'].items():
         scene=trimesh.load(source/key/'model.glb',force='scene')
+        # Some GLBs keep glTF's Y-up frame while their URDF proxies are Z-up.
+        # Others already bake Z-up into the vertices. Normalize only the
+        # explicitly audited assets, before deriving bounds or fitting a scan.
+        visual_frame=np.eye(4)
+        visual_frame[:3,:3]=Rotation.from_euler('xyz',info.get('visual_rpy_deg',[0,0,0]),degrees=True).as_matrix()
+        scene.apply_transform(visual_frame)
         groups=defaultdict(list)
         for node in scene.graph.nodes_geometry:
             matrix,name=scene.graph[node];part=scene.geometry[name].copy()

@@ -60,3 +60,5 @@ bash scripts/start.sh points teach bench_a
 ```
 
 仅复制备份、保留旧 `stations.yaml` 不会解除旧地图绑定。标点前先启动对应地图导航；仿真命令需加 `--simulation`。选点与往返例子见[主README](../README.md#5-保存和使用标定点)。
+
+PC2机载建图的配网、在线保存顺序和两端地图同步命令见[无线使用说明：建图](../docs/G1_PC2用户使用.md#5-建图两端保存地图切换地图)。两端保存同一次导出的PCD、二维图和YAML，数据库在建图正常退出后再复制。

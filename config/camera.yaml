@@ -20,6 +20,13 @@ initial_reset: true
 
 # 当前导航只显示彩色画面，关闭未使用的深度采集；其他项目需要时可设为 true。
 enable_depth: false
+# 按需开启的D435i数据流；修改后 camera restart。深度对齐和点云依赖深度采集。
+enable_infra1: false
+enable_infra2: false
+enable_gyro: false
+enable_accel: false
+align_depth: false
+enable_pointcloud: false
 # 本机显示只保留最新帧；超过此接收间隔标记停帧，不反复转发旧帧。
 display_max_fps: 30.0
 display_timeout: 0.40

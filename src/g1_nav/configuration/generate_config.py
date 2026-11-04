@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 
 import yaml
-from g1_nav.configuration.common import config_digest, validate_config, saved_map_resolution, COLLISION_QUANTIZATION_MARGIN
+from g1_nav.configuration.common import config_digest, validate_config, saved_map_resolution, planning_footprint
 
 
 
@@ -148,9 +148,7 @@ def generate(root, nav_template, source_root=None):
         'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node',
         'nav2_back_up_action_bt_node', 'g1_navigation_bt']
-    padding = max(.05, hardware['collision_guard']['padding']+COLLISION_QUANTIZATION_MARGIN)
-    padded = [[math.copysign(abs(x)+padding,x), math.copysign(abs(y)+padding,y)]
-              for x,y in hardware['footprint']]
+    padded = planning_footprint(hardware)
     # Nav2's BT helper nodes have their own node names. Wildcard overrides also
     # reach those helpers, rather than silently using empty/default parameters.
     nav['/**'] = {'ros__parameters': {
@@ -223,9 +221,11 @@ def generate(root, nav_template, source_root=None):
         'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
                        'critical_cost': 300.0, 'consider_footprint': True,
                        'collision_cost': 1000000.0, 'near_goal_distance': .5},
-        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+        # Metre/radian errors have comparable cost at the 5 cm/0.1 rad
+        # arrival limits. These replace the separate normalized terminal cost.
+        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 20.0,
                        'threshold_to_consider': 1.4},
-        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
+        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
                             # Final-yaw scoring starts with precision approach,
                             # not while there is still 0.8 m of path to follow.
                             'threshold_to_consider': 0.5},
@@ -239,8 +239,8 @@ def generate(root, nav_template, source_root=None):
                              # the remaining route is a clear straight line.
                              'offset_from_furthest': 5, 'threshold_to_consider': 0.5},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
-        # 保留指令连续性、净空直线巡航和末段位姿评分；路线进度交给原生评分。
-        'G1MotionCritic': {'enabled': True, 'cost_weight': 10.0,
+        # 保留指令连续性和净空直线巡航；路线与末段位姿交给原生评分。
+        'G1MotionCritic': {'enabled': True,
                            'command_change_weight': 0.05,
                            # Bounded preference only in clear, straight transit;
                            # turn/obstacle/final-approach scoring remains primary.
@@ -253,15 +253,13 @@ def generate(root, nav_template, source_root=None):
     }
     if natural:
         follow = controller['FollowPath']
-        follow.update(
-            goal_heading_distance=goal_heading_distance,
-            heading_linear_acceleration=acc_x, heading_lateral_acceleration=acc_y,
-            heading_angular_acceleration=acc_yaw, precision_approach_distance=0.60)
+        follow.update(precision_approach_distance=.60,goal_heading_distance=goal_heading_distance,heading_linear_acceleration=acc_x,
+                      heading_lateral_acceleration=acc_y,heading_angular_acceleration=acc_yaw)
         follow['critics'].extend(['PathAngleCritic', 'PreferForwardCritic'])
         follow['PathAngleCritic'] = {
             'enabled': True, 'cost_power': 1, 'cost_weight': 4.0,
             'offset_from_furthest': 4, 'threshold_to_consider': goal_heading_distance,
-            'max_angle_to_furthest': 0.26, 'forward_preference': True}
+            'max_angle_to_furthest': 0.10, 'forward_preference': True}
         follow['PreferForwardCritic'] = {
             'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
             'threshold_to_consider': goal_heading_distance}
@@ -283,18 +281,15 @@ def generate(root, nav_template, source_root=None):
             'regulated_linear_scaling_min_speed': min(.12, max_x),
             'use_rotate_to_heading': True, 'allow_reversing': False,
             'max_angular_accel': acc_yaw, 'rotate_to_heading_angular_vel': max_yaw,
-            'max_robot_pose_search_dist': 5.0, 'wz_max': max_yaw, 'vx_max': max_x,
-            'goal_heading_distance': navigation['goal_heading_distance'],
-            'heading_linear_acceleration': acc_x, 'heading_lateral_acceleration': acc_y,
-            'heading_angular_acceleration': acc_yaw}
+            'max_robot_pose_search_dist': 5.0, 'vx_max': max_x}
 
     # 全局和局部共用去地面后的观测，让全局重规划也能绕过新障碍。
     for name in ['local_costmap', 'global_costmap']:
         cost = nav[name][name]['ros__parameters']
-        cost.update(robot_base_frame='base_footprint', footprint=json.dumps(hardware['footprint']),
-                    # 规划余量包含最终保护的边距及点云近似补偿。
-                    footprint_padding=max(0.05, hardware['collision_guard']['padding']+
-                                          COLLISION_QUANTIZATION_MARGIN), transform_tolerance=0.30)
+        # Already dilated by the exact guard margin. A second Nav2 padding
+        # would enlarge it again and undo the rounded-corner geometry.
+        cost.update(robot_base_frame='base_footprint', footprint=json.dumps(padded),
+                    footprint_padding=0.0, transform_tolerance=0.30)
         cost['update_frequency'] = 10.0 if name == 'local_costmap' else 3.0
         cost.pop('robot_radius', None)
         cost.pop('voxel_layer', None)

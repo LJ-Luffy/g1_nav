@@ -182,9 +182,8 @@ class NavigationSupervisor final : public BT::ControlNode {
     }
     if(phase_==Phase::Sensors) {
       stuck_={};
-      if(stable_since_<0)stable_since_=now;
-      announce("waiting_sensors","数据已恢复，确认稳定后继续");
-      if(now-stable_since_<.5)return BT::NodeStatus::RUNNING;
+      // Health/freshness has already passed above; do not add a fixed delay
+      // to every new target. The downstream velocity gate remains unchanged.
       phase_=Phase::Following;
     }
     if(wait_timeout_>0&&blocked_since_>=0&&now-blocked_since_>wait_timeout_)
@@ -217,11 +216,12 @@ class NavigationSupervisor final : public BT::ControlNode {
           current_map,*tf_,map_frame_,"base_footprint",.20);
       const bool near_goal=have_goal_pose&&!recovery::translationRecoveryNeeded(
           std::hypot(current_map.pose.position.x-map_goals_.back().pose.position.x,
-                     current_map.pose.position.y-map_goals_.back().pose.position.y),tolerance_);
+                     current_map.pose.position.y-map_goals_.back().pose.position.y),tolerance_,
+          stuck_.failures>=3&&stuck_.persistent(now,2*progress_timeout_));
       if(!current_pose||!have_goal_pose||near_goal||!stopped_||!stuck_.persistent(now,progress_timeout_)) {
         config().blackboard->set("g1_escape_allowed",false);
         phase_=Phase::Waiting;retry_at_=now+1.;
-        announce("waiting_route",near_goal?"目标附近继续调整位姿，不启动大于剩余距离的平移脱困":
+        announce("waiting_route",near_goal?"目标附近优先调整位姿；尚无持续失败和无进展的证据，不启动脱困":
             "先重规划原目标；尚无持续卡住证据，不启动脱困");
         return BT::NodeStatus::RUNNING;
       }

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from g1_nav.configuration.common import expand_config, sensor_in_base, rotation_from_rpy
+from g1_nav.configuration.common import expand_config, sensor_in_base, rotation_from_rpy, planning_footprint
 from g1_nav.robot.motion_safety import (MotionSafety, ramp_rearmed_command, validate_navigation_fsm,
                            acquire_command_lock, SdkSendMetrics, read_navigation_fsm)
 from g1_nav.evaluation.navigation_metrics import (Metrics, ObservationFreshness, navigation_fault, goal_end_reason, navigation_setup,
@@ -520,6 +520,21 @@ class ReadableReportTests(unittest.TestCase):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_planning_contour_keeps_six_centimetres_without_square_corner_padding(self):
+        from g1_nav.robot.motion_safety import polygon_clearance
+        config=expand_config({})
+        contour=np.asarray(planning_footprint(config))
+        np.testing.assert_allclose(np.ptp(contour,axis=0),[.32,.57],atol=1e-9)
+        # Every physical-body point plus a 6 cm circular offset is enclosed.
+        angles=np.linspace(0,2*np.pi,721)
+        for vertex in np.asarray(config['footprint']):
+            circle=vertex+.06*np.column_stack((np.cos(angles),np.sin(angles)))
+            self.assertTrue(np.all(polygon_clearance(circle,contour)<=1e-8))
+        # Boundary remains at least the actual final guard margin from body.
+        boundary=np.concatenate([a[None,:]+np.linspace(0,1,20)[:,None]*(z-a)
+            for a,z in zip(contour,np.roll(contour,-1,axis=0))])
+        self.assertGreaterEqual(polygon_clearance(boundary,np.asarray(config['footprint'])).min(),.06-1e-8)
+
     def safety(self):
         safety=MotionSafety(expand_config({}))
         safety.history.append((1.,np.zeros(3),np.eye(3),np.array([0,0,0,1])))
@@ -662,6 +677,14 @@ class GeometryTests(unittest.TestCase):
         output,reason,_=safety.limit((.5,0,0),(.5,0,0),1.1,1.)
         self.assertEqual(output,(0.,0.,0.))
         self.assertEqual(reason,'collision_stopping_distance')
+
+    def test_normal_guard_stop_records_which_geometry_failed(self):
+        safety=self.safety();safety.points=np.array([[.15,0.,1.]])
+        output,reason,_=safety.limit((.2,0.,0.),(0.,0.,0.),1.1,1.)
+        self.assertEqual(output,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
+        self.assertEqual(safety.observation['blocking_stage'],'current_footprint')
+        self.assertAlmostEqual(safety.observation['minimum_gap_m'],.05)
+        self.assertAlmostEqual(safety.observation['reference_gap_m'],.06)
 
     def test_stale_geometry_never_authorizes_motion(self):
         safety=self.safety();safety.points=np.empty((0,3))

@@ -311,8 +311,12 @@ class MotionSafety:
         if not np.any(np.abs(velocity) > 1e-8) and not np.any(np.abs(target) > 1e-8):
             hit=inside_padded_polygon(points, self.footprint, padding)
             if record and hit.any():
-                self.observation.update(blocking_point_xy=points[np.flatnonzero(hit)[0]].round(4).tolist(),
-                    blocking_pose_xyyaw=[0.,0.,0.],blocking_at_start=True)
+                at=int(np.flatnonzero(hit)[0])
+                self.observation.update(blocking_point_xy=points[at].round(4).tolist(),
+                    blocking_pose_xyyaw=[0.,0.,0.],blocking_at_start=True,
+                    blocking_stage='current_footprint',
+                    minimum_gap_m=float(polygon_clearance(points[at:at+1],self.footprint)[0]),
+                    reference_gap_m=float(padding))
             return not hit.any()
         dt = 0.025
         horizon = reaction + max(np.maximum(np.abs(velocity), np.abs(target)) / self.acceleration) + dt
@@ -324,8 +328,12 @@ class MotionSafety:
             hit=inside_padded_polygon(local, self.footprint, padding)
             if hit.any():
                 if record:
-                    self.observation.update(blocking_point_xy=points[np.flatnonzero(hit)[0]].round(4).tolist(),
-                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=bool(t==0.))
+                    at=int(np.flatnonzero(hit)[0])
+                    self.observation.update(blocking_point_xy=points[at].round(4).tolist(),
+                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=bool(t==0.),
+                        blocking_stage='current_footprint' if t==0. else 'braking_sweep',
+                        minimum_gap_m=float(polygon_clearance(local[at:at+1],self.footprint)[0]),
+                        reference_gap_m=float(padding))
                 return False
             x += (velocity[0] * cosine - velocity[1] * sine) * dt
             y += (velocity[0] * sine + velocity[1] * cosine) * dt

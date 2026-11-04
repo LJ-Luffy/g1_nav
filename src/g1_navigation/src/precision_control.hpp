@@ -1,25 +1,11 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
 
 namespace g1_navigation {
-template<class Fits>
-inline bool goalRotationNeedsRoom(double current,double target,Fits fits) {
-  // Even the exact final footprint may need a small offset inside the user's
-  // XY tolerance. It still needs its large turn BEFORE entering that tight spot.
-  const double turn=std::atan2(std::sin(target-current),std::cos(target-current));
-  const int steps=std::max(1,int(std::ceil(std::abs(turn)/.05)));
-  for(int i=0;i<=steps;++i)if(!fits(current+turn*i/steps))return true;
-  return false;
-}
-inline double finalYawSpeed(double error,double current,double dt,double maximum,
-                            double acceleration,double tolerance) {
-  const double stopping=std::sqrt(2*acceleration*std::max(0.,std::abs(error)-.5*tolerance));
-  const double desired=std::copysign(std::min(maximum,stopping),error);
-  return std::clamp(desired,current-acceleration*dt,current+acceleration*dt);
-}
 struct GoalReference {
   std::string frame;
   double x=0, y=0, yaw=0;
@@ -55,25 +41,37 @@ struct ArrivalWindow {
   }
 };
 
-// Target an inner band, leaving room for physical stopping drift. This is a
-// soft rollout objective: collision checking and the user's outer tolerance
-// retain their original meaning.
-inline double goalHeadingBlend(double current_distance, double approach_distance,
-                               double xy_tolerance) {
-  const double inner = std::max(.10, 2 * xy_tolerance);
-  if (approach_distance <= inner) return 1.;
-  return std::clamp((approach_distance-current_distance)/(approach_distance-inner), 0., 1.);
+// Predict one controller/transport reaction interval and a full stop. The
+// caller supplies the actual padded footprint check, including unknown cells.
+// Check measured, queued and proposed velocities separately at the call site.
+template<class Fits>
+inline bool poseCorrectionSweepFree(std::array<double,3> pose,
+    std::array<double,3> velocity,const std::array<double,3>& requested,
+    const std::array<double,3>& acceleration,double reaction,double step,Fits fits) {
+  if(!(reaction>0&&step>0)||!std::isfinite(reaction+step))return false;
+  for(const auto& values:{pose,velocity,requested})
+    for(double value:values)if(!std::isfinite(value))return false;
+  for(double a:acceleration)if(!std::isfinite(a)||a<=0)return false;
+  const double horizon=2*reaction+std::max({std::abs(velocity[0])/acceleration[0],
+      std::abs(velocity[1])/acceleration[1],std::abs(velocity[2])/acceleration[2],
+      std::abs(requested[0])/acceleration[0],std::abs(requested[1])/acceleration[1],
+      std::abs(requested[2])/acceleration[2]})+step;
+  if(!std::isfinite(horizon)||horizon>10.)return false;
+  for(double t=0;t<=horizon+step/2;t+=step) {
+    if(!fits(pose[0],pose[1],pose[2]))return false;
+    const auto before=velocity;
+    for(size_t i=0;i<3;++i) {
+      const double target=t<reaction?velocity[i]:(t<2*reaction?requested[i]:0.);
+      velocity[i]+=std::clamp(target-velocity[i],-acceleration[i]*step,acceleration[i]*step);
+    }
+    const double vx=(before[0]+velocity[0])/2,vy=(before[1]+velocity[1])/2;
+    const double wz=(before[2]+velocity[2])/2,angle=pose[2]+wz*step/2;
+    pose[0]+=(vx*std::cos(angle)-vy*std::sin(angle))*step;
+    pose[1]+=(vx*std::sin(angle)+vy*std::cos(angle))*step;pose[2]+=wz*step;
+  }
+  return true;
 }
 
-inline double precisionPoseCost(double distance, double angle, double xy_tolerance,
-                                double yaw_tolerance, double heading_weight=1.) {
-  return std::max(0., distance - .5 * xy_tolerance) / std::max(.10, 2 * xy_tolerance) +
-         .5 * heading_weight * std::max(0., std::abs(angle) - .5 * yaw_tolerance) /
-         std::max(.20, 2 * yaw_tolerance);
-}
-
-// A bounded preference, not a minimum velocity. Fade it out before a bend,
-// obstacle or final approach so slow sideways/reverse avoidance remains valid.
 inline double cruisePreferenceScale(double clearance, double heading_error,
                                     double path_bend, double goal_distance) {
   const auto blend = [](double value, double low, double high) {

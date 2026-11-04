@@ -36,7 +36,7 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
     raw_client_=node->create_client<nav_msgs::srv::GetPlan>("/g1_navigation/check_escape",rmw_qos_profile_services_default,group_);
   }
   nav2_behaviors::Status onRun(const std::shared_ptr<const nav2_msgs::action::BackUp::Goal> goal) override {
-    stopRobot();clearRequest();grid_={};last_speed_=0.;raw_approved_=false;
+    stopRobot();clearRequest();grid_={};last_speed_=0.;raw_approved_=false;progress_={};
     const double distance=std::hypot(goal->target.x,goal->target.y);
     if(!std::isfinite(distance+goal->speed)||distance<.15||distance>recovery::escapeMaxDistance+.01||goal->target.z!=0||
         goal->speed<=0||goal->speed>.100001||!client_->service_is_ready()||!raw_client_->service_is_ready()||!current(initial_)) {
@@ -92,6 +92,8 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
       stopRobot();return nav2_behaviors::Status::SUCCEEDED;
     }
     if(remaining<1e-4)return fail("脱困终点的规划轮廓仍被阻挡");
+    if(!progress_.update(remaining,now))
+      return fail("脱困2秒未向出口接近1厘米，停止本方向并重新检查出口");
     std::string rejection;
     if(!recovery::escapePathFree(grid_,body_,padded_,x,y,yaw,dx,dy,0.,&rejection,true)) {
       RCLCPP_WARN(logger_,"Escape grid rejection=%s, pose=(%.4f,%.4f,%.4f), target=(%.4f,%.4f), map_age=%.3f",
@@ -138,6 +140,7 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
   std::optional<rclcpp::Client<nav2_msgs::srv::GetCostmap>::FutureAndRequestId> future_;
   std::optional<rclcpp::Client<nav_msgs::srv::GetPlan>::FutureAndRequestId> raw_future_;
   bool raw_approved_=false;
+  recovery::EscapeProgress progress_;
   double raw_requested_at_=0.;
   double target_x_=0,target_y_=0,initial_yaw_=0,speed_=0,end_=0,last_cycle_=0,last_speed_=0,map_stamp_=-1e9,requested_at_=0;
 };

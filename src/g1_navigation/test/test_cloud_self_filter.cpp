@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 // Exercise the production scan classification, including height and ray labels.
 #define main converter_executable_main
 #include "../src/livox_cloud_converter.cpp"
@@ -205,6 +206,51 @@ TEST(ScanMotion, WalkingTiltDoesNotCreateAboveFloorObstacleReturns) {
   auto marking=marking_cloud(*labelled);EXPECT_EQ(marking->width,0u);
 }
 
+TEST(SelfFilter, RigidBodyIsClassifiedBeforeWorldMotionDeskew) {
+  auto f=nearFilter(10.);f.scan_duration_ns=100000000;
+  f.sensor_to_base=tf2::Transform(tf2::Quaternion::getIdentity(),{0.,0.,1.3});
+  // Scan motions of this order occur in the real walking log. The body
+  // follows the sensor, whereas an external wall belongs to the fixed world.
+  f.motion.knots={tf2::Transform(tf2::Quaternion::getIdentity(),{0.,.07,0.}),
+                  tf2::Transform::getIdentity()};
+  const tf2::Vector3 shoulder(.08,.23,-.15);
+  EXPECT_TRUE(self_return(f,shoulder,0.,1.15));
+  f.motion.knots.front().setOrigin({0.,-.07,0.});
+  EXPECT_FALSE(self_return(f,tf2::Vector3(.08,.29,-.15),0.,1.15));
+  auto scan=darkPoint(.08,.29,-.15,5);
+  auto cloud=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
+  ASSERT_EQ(marking_cloud(*cloud)->width,1u);
+}
+
+TEST(LivoxConfidence, EveryConfidenceGroupIsCheckedBeforeMarkingAndClearing) {
+  for(uint8_t tag : {0x02,0x03,0x08,0x0c,0x20,0x30,0x12,0x18}) {
+    auto scan=darkPoint(.35,0.,0.,20);scan.points.front().tag=tag;
+    // Strong adjacent points cannot rescue a low-confidence/dust/glue return.
+    for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.35,y,0.,20).points.front());
+    auto f=nearFilter(10.);validMask(scan,f);
+    EXPECT_EQ(f.valid_returns.front(),0)<<int(tag);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,3u);
+    EXPECT_EQ(make_cloud(scan,.2,12.)->width,(tag&0x30)>=0x20?3u:4u); // Raw branch unchanged.
+  }
+  for(uint8_t tag : {0x01,0x04,0x10,0x15}) {
+    auto scan=darkPoint(.35,0.,0.,20);scan.points.front().tag=tag;
+    auto f=nearFilter(10.);validMask(scan,f);EXPECT_EQ(f.valid_returns.front(),0)<<int(tag);
+    scan.points.push_back(darkPoint(.35,.02,0.,20).points.front());
+    validMask(scan,f);EXPECT_EQ(f.valid_returns.front(),1)<<int(tag);
+  }
+}
+
+TEST(LivoxConfidence, BoundedEvidenceRetainsOriginalTagAndSignalAfterRejection) {
+  auto scan=darkPoint(.35,0.,0.,7);scan.points.front().tag=0x02;
+  for(int i=0;i<20;++i)scan.points.push_back(darkPoint(.40+i*.01,.02,0.,30).points.front());
+  auto f=nearFilter(10.);f.sensor_to_base=tf2::Transform(tf2::Quaternion::getIdentity(),{0.,0.,1.3});
+  validMask(scan,f);const auto evidence=nlohmann::json::parse(near_return_evidence(scan,f));
+  ASSERT_EQ(evidence.size(),8u);
+  EXPECT_EQ(evidence[0]["tag"],2);EXPECT_EQ(evidence[0]["reflectivity"],7);
+  EXPECT_EQ(evidence[0]["accepted"],false);
+  EXPECT_EQ(evidence[1]["accepted"],true);
+}
+
 TEST(SelfFilter, UpperBodyUncertaintyDoesNotEraseLowOrExternalObstacles) {
   NavigationFilter f;
   f.sensor_to_footprint=f.sensor_to_base=tf2::Transform::getIdentity();
@@ -229,4 +275,31 @@ TEST(SelfFilter, UpperBodyUncertaintyDoesNotEraseLowOrExternalObstacles) {
   EXPECT_EQ(*flag,0.f);++flag;EXPECT_EQ(*flag,0.f);
   ++flag;EXPECT_EQ(*flag,1.f);++flag;EXPECT_EQ(*flag,1.f);
   EXPECT_EQ(marking_cloud(*labelled)->width,2u);
+}
+
+TEST(SelfFilter, WalkingRollCannotTurnTheShoulderIntoAnObstacleOrEraseItsNeighbour) {
+  for (double roll : {-.08, .08}) {
+    auto f=nearFilter(10.);
+    tf2::Quaternion q;q.setRPY(roll,0.,0.);
+    f.sensor_to_footprint=tf2::Transform(q,tf2::Vector3(0,0,0));
+    // A valid measured model leaves the existing upper-body core enabled.
+    SelfShape unused;unused.sensor_low=tf2::Vector3(10,10,10);
+    unused.sensor_high=tf2::Vector3(11,11,11);f.self_shapes={unused};
+    f.self_low=unused.sensor_low;f.self_high=unused.sensor_high;
+    for (double side : {-1.,1.}) {
+      // Coordinates retained in the real test at 1793624961 / 1793624979.
+      const tf2::Vector3 shoulder(.051,side*.222,1.054);
+      EXPECT_TRUE(self_return(f,shoulder,0.,1.054));
+      // Roll projects this external point into the flat navigation footprint;
+      // it is still outside the physical body and must remain an obstacle.
+      EXPECT_FALSE(self_return(f,tf2::Vector3(.051,side*.29,1.054),0.,1.054));
+      EXPECT_FALSE(self_return(f,tf2::Vector3(.051,side*.222,.30),0.,.30));
+      auto scan=darkPoint(.051,side*.222,1.054,5);
+      scan.points.push_back(darkPoint(.051,side*.29,1.054,5).points.front());
+      scan.points.push_back(darkPoint(.051,side*.222,.30,5).points.front());
+      const auto clearing=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
+      EXPECT_EQ(clearing->width,3u); // Only measured, bounded free ray segments.
+      EXPECT_EQ(marking_cloud(*clearing)->width,2u); // External object + chair leg.
+    }
+  }
 }

@@ -7,8 +7,8 @@
 | `livox_cloud_converter` | 点云转换、自身回波过滤、地面与障碍/清障观测 |
 | `gicp_localizer` | 三维地图匹配、质量检查及map→odom定位 |
 | `G1RoutePlanner` | 包装Smac 2D/NavFn，复核矩形路线并搜索绕路 |
-| `G1HeadingController` | 包装单个MPPI/RPP，处理末段朝向与安全转身 |
-| `G1MotionCritic` | MPPI自然行走、接近目标及指令变化软评分 |
+| `G1HeadingController` | 衔接MPPI/RPP、靠墙目标对齐、小范围位置修正与停稳确认 |
+| `G1MotionCritic` | MPPI自然行走与指令变化软评分；目标位姿使用原生评分 |
 | `G1PrecisionGoalChecker` | 位置、朝向与连续停稳确认 |
 | `g1_navigation_bt` / `G1Escape` | 目标与数据检查、等待，以及多方向短移脱困 |
 | `ConfirmedObstacleLayer` | 实机和仿真共用的障碍标记、清除与动态记忆层 |

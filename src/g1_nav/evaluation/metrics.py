@@ -273,6 +273,13 @@ def command_snapshot(data, age, rates):
                guard_retained_points=observation.get('retained_points'),
                guard_braking_time_s=observation.get('braking_time_s'),
                guard_nearest_m=min((math.hypot(*p) for p in nearest), default=None))
+    # Preserve the existing bounded safety diagnostics, not another cloud
+    # subscriber or point-cloud recording process. These are raw CSV fields.
+    row.update(guard_nearest_points_xyz=json.dumps(observation.get('nearest_points_xyz',[])[:8],separators=(',',':')),
+               guard_blocking_point_xy=json.dumps(observation.get('blocking_point_xy'),separators=(',',':')),
+               guard_blocking_stage=observation.get('blocking_stage'),
+               guard_minimum_gap_m=observation.get('minimum_gap_m'),
+               guard_reference_gap_m=observation.get('reference_gap_m'))
     for key, prefix in [('input', 'request'), ('output', 'output')]:
         values = data.get(key, [])
         if isinstance(values, list) and len(values) == 3:

@@ -26,7 +26,7 @@ bash scripts/start.sh config
 | `network_interface` / `host_ip` / `lidar_ip` | 电脑有线网卡 / 电脑IP / 雷达IP；系统IP需另行设置 |
 | `map_name` | 读取或保存 `maps/这个名称/` |
 | `robot_length` / `robot_width` | 机器人基础占用范围的总长、总宽，单位米 |
-| `collision_guard.padding` | 最终速度保护在外壳轮廓每侧增加的米数 |
+| `collision_guard.padding` | 原始点保护边距，也用于生成规划与脱困保护轮廓 |
 | `inflation_radius` | 障碍周围增加绕行代价的半径，并非整圈禁止通行 |
 | `cost_scaling_factor` | 越大，代价越集中在障碍附近 |
 | `obstacle_min_height` / `obstacle_max_height` | 用于实时避障的离地高度上下限，单位米 |
@@ -77,3 +77,9 @@ ros2 pkg prefix realsense2_camera
 核对 `camera.yaml` 的 `pc2`、`workspace`、`image_topic`、`receiver_address`。接收IP需与hardware中的电脑IP一致，两端ROS域相同。`color_profile` 设置采集尺寸与帧率，`display_max_fps` 设置本机转发上限，`display_timeout` 设置停帧判断时间。
 
 配置完成后按[相机命令](../scripts/README.md#相机)安装和启停服务。相机仅供观察，不参与避障或定位。
+
+## 无线操作端
+
+[wireless.yaml](wireless.yaml)保存PC2登录地址、本机无线IP、PC2项目路径及容器名。退出导航后执行 `bash scripts/start.sh wireless configure` 更新两端XML并备份旧配置。机内网卡与雷达参数仍由PC2的hardware.yaml管理。[pc2.Dockerfile](pc2.Dockerfile)是原厂20.04/arm64 PC2所需的Humble环境安装清单；步骤见[部署指南](../docs/G1_PC2无线导航部署.md)。
+
+相机默认只采彩色；camera.yaml中的深度、红外、陀螺仪、加速度计、深度对齐和点云开关按需开启后执行camera restart。读取话题与录制命令见[无线用户指南](../docs/G1_PC2用户使用.md#6-相机采集与数据读取)。

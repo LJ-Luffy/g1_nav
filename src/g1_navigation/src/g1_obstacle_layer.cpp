@@ -581,12 +581,31 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
       last_status_report_ = now;
       size_t retained = 0;
       const int64_t stamp = clock_->now().nanoseconds();
+      std::vector<std::pair<double,size_t>> nearest;
       for (const size_t index : active_columns_) {
-        if (!protectedCell(index)) continue;
+        if (!protectedCell(index) || columns_[index].empty()) continue;
+        double x,y;mapToWorld(index%getSizeInCellsX(),index/getSizeInCellsX(),x,y);
+        nearest.emplace_back(std::hypot(x-robot_x_,y-robot_y_),index);
         if (std::any_of(columns_[index].begin(), columns_[index].end(), [this, stamp](const Band& band) {
             return (stamp-band.hit_stamp)*1e-9 > max_age_;
         })) ++retained;
       }
+      const size_t count=std::min(size_t(8),nearest.size());
+      std::partial_sort(nearest.begin(),nearest.begin()+count,nearest.end());
+      std::string cells="[";
+      for(size_t i=0;i<count;++i) {
+        const auto index=nearest[i].second;double x,y;
+        mapToWorld(index%getSizeInCellsX(),index/getSizeInCellsX(),x,y);
+        int low=std::numeric_limits<int>::max(),high=std::numeric_limits<int>::lowest();int64_t latest=0;
+        for(const auto& band:columns_[index]) {
+          low=std::min(low,band.height);high=std::max(high,band.height);latest=std::max(latest,band.hit_stamp);
+        }
+        if(i)cells+=",";
+        cells+="["+std::to_string(x)+","+std::to_string(y)+","+
+            std::to_string(low*height_resolution_)+","+std::to_string((high+1)*height_resolution_)+","+
+            std::to_string((stamp-latest)*1e-9)+"]";
+      }
+      cells+="]";
       std_msgs::msg::String status;
       status.data = std::string("{\"costmap\":\"") + (rolling_window_ ? "local" : "global") +
           "\",\"layer_update_ms\":" + std::to_string(ms) +
@@ -595,6 +614,9 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
           ",\"near_retained_cells\":" + std::to_string(retained) +
           ",\"ray_cleared_bands\":" + std::to_string(ray_cleared_bands_) +
           ",\"expired_bands\":" + std::to_string(expired_bands_) +
+          ",\"nearby_evidence\":{\"frame\":\""+global_frame_+"\",\"robot_xy\":["+
+          std::to_string(robot_x_)+","+std::to_string(robot_y_)+"],\"stamp_s\":"+
+          std::to_string(stamp*1e-9)+",\"cells\":"+cells+"}"+
           ",\"current\":" + (current_ ? "true" : "false") + "}";
       status_publisher_->publish(status);
       update_peak_ms_ = 0.0;

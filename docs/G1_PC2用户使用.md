@@ -1,0 +1,318 @@
+# G1 PC2无线导航使用
+
+PC2运行建图和导航，自己的电脑负责操作和显示。以下项目目录均为 `~/g1_nav`，示例无线IP为 **PC2：192.168.1.20，自己电脑：192.168.1.22**，使用时换成现场地址。PC2安装步骤见[部署说明](G1_PC2无线导航部署.md)。
+
+## 1. 准备自己的电脑（首次使用）
+
+取得项目后，在**自己电脑**安装操作工具：`openssh-client`用于SSH登录PC2，`rsync`用于复制地图和日志，`python3-yaml`供脚本读取配置。已安装可跳过。
+
+```bash
+sudo apt update
+sudo apt install openssh-client rsync python3-yaml
+cd ~/g1_nav
+```
+
+查看RViz或接收相机数据时，本机还需Ubuntu 22.04和[ROS 2 Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)。添加好官方软件源后安装：
+
+```bash
+sudo apt update
+sudo apt install ros-humble-ros-base ros-humble-rviz2 \
+  ros-humble-rmw-fastrtps-cpp ros-humble-rmw-cyclonedds-cpp \
+  ros-humble-nav2-msgs ros-humble-demo-nodes-cpp ros-humble-rqt-image-view \
+  ros-humble-rosbag2 ros-humble-cv-bridge ros-humble-sensor-msgs-py \
+  python3-colcon-common-extensions python3-numpy python3-scipy python3-opencv \
+  build-essential cmake git fonts-noto-cjk
+bash scripts/start.sh build --packages-select g1_description
+```
+
+已有上述环境可跳过。只用SSH和点位命令时，本机安装基础操作工具即可。
+
+## 2. 给G1连接Wi-Fi
+
+自己的电脑通过系统网络菜单连接Wi-Fi；G1通过网线登录PC2来配置无线网络。
+
+1. 用网线连接电脑与G1。
+2. 在电脑的**设置 → 网络 → 有线 → IPv4**中选择手动，填写地址 `192.168.123.222`、掩码 `255.255.255.0`，网关和DNS留空，保存并重新连接。
+3. 在**自己电脑**打开终端登录PC2：
+
+```bash
+ssh unitree@192.168.123.164
+```
+
+在登录后的 **PC2终端**连接Wi-Fi并查IP：
+
+```bash
+nmcli device wifi list ifname wlan0
+sudo nmcli --ask device wifi connect "你的Wi-Fi名称" ifname wlan0
+ip -br -4 address show dev wlan0
+```
+
+按提示输入密码。若显示 `192.168.1.20/24`，PC2无线IP就是 `192.168.1.20`；已经连接时只查IP即可。保留PC2机内的eth0配置。
+
+输入 `exit` 回到自己电脑，通过系统Wi-Fi详情查看本机无线IP，也可以执行：
+
+```bash
+ip -br -4 address
+ssh unitree@192.168.1.20
+```
+
+选择无线网卡的地址，例如 `wlp0s20f3`。无线SSH登录成功后，输入 `exit` 返回，拔掉网线。
+
+在**自己电脑、项目目录**修改地址：
+
+```bash
+nano config/wireless.yaml
+```
+
+```yaml
+pc2: unitree@192.168.1.20
+computer_ip: 192.168.1.22
+project: /home/unitree/g1_nav
+container: g1-nav
+```
+
+保存后应用配置：
+
+```bash
+bash scripts/start.sh wireless configure
+```
+
+**换Wi-Fi时：**结束导航，按本节接网线给G1连接新Wi-Fi，再查询两端IP、更新配置。地图和点位继续使用。
+
+## 3. 启动导航
+
+机器人先站稳并进入厂家允许行走的状态。以下两种启动方式选一种。
+
+### 从自己电脑启动
+
+在**自己电脑终端A、项目目录**执行：
+
+```bash
+bash scripts/start.sh wireless start enable_motion:=true
+```
+
+这会通过SSH启动PC2导航，收到目标后机器人会行走。PC2后台运行，默认不开相机，并保存两端记录。终端A保持运行。
+
+只检查雷达、定位和规划时，用 `bash scripts/start.sh wireless start`，默认 `enable_motion:=false`，不发送实机行走速度。
+
+### 可选：打开RViz
+
+在**自己电脑终端B、项目目录**执行：
+
+```bash
+bash scripts/start.sh wireless view
+```
+
+显示地图、机器人、路径和代价图。用 **2D Pose Estimate** 校正初始定位，用 **2D Goal Pose** 指定目标位置和朝向。RViz仅负责显示和交互，标定点命令可独立使用。
+
+### 通过SSH在PC2启动
+
+在**自己电脑**登录PC2，然后执行：
+
+```bash
+ssh unitree@192.168.1.20
+docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh navigation enable_motion:=true rviz:=false camera:=false \
+  evaluation:=true evaluation_dir:=logs/wireless/ssh
+```
+
+同样允许机器人执行导航，终端保持运行。本方式的报告保存在PC2 `logs/wireless/ssh/`，结束后按[第7节](#7-查看记录)取回。
+
+需要显示时，在**自己电脑的另一终端、项目目录**执行：
+
+```bash
+source scripts/env.sh navigation
+rviz2 -d config/rviz/navigation.rviz
+```
+
+### 结束导航
+
+在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
+
+## 4. 保存和执行标定点
+
+以下命令在 **PC2容器终端**执行。先从自己电脑另开终端登录并进入容器：
+
+```bash
+ssh unitree@192.168.1.20
+docker exec -it -w /home/unitree/g1_nav g1-nav bash
+```
+
+### 保存点位
+
+导航和定位保持运行，用遥控器把机器人带到实验站位，停稳后保存位置和朝向：
+
+```bash
+bash scripts/start.sh points capture bench_a
+```
+
+`bench_a`是自定义点名，只保存，不执行导航；覆盖同名点加 `--replace`。
+
+已知地图坐标时也可直接保存，例如X为2.30米、Y为-1.10米、朝向90度：
+
+```bash
+bash scripts/start.sh points set bench_b 2.30 -1.10 90
+```
+
+点位保存在PC2 `maps/当前地图/stations.yaml`，与当前地图绑定。
+
+### 查看和执行
+
+```bash
+bash scripts/start.sh points list
+bash scripts/start.sh points go bench_a
+```
+
+`go`会让机器人行走，需要主导航以 `enable_motion:=true`运行。输出“已到达：bench_a”表示成功；停住或显示WAITING不代表到达。执行终端按Ctrl+C可取消任务。
+
+两个点依次执行10轮，每次到达后停留2秒：
+
+```bash
+bash scripts/start.sh points go bench_a bench_b --repeat 10 --pause 2
+```
+
+需要把点位复制到**自己电脑**时，在本机项目目录执行：
+
+```bash
+rsync -av unitree@192.168.1.20:~/g1_nav/maps/room_01/stations.yaml maps/room_01/
+```
+
+将 `room_01`换成当前地图名。
+
+## 5. 建图和切换地图
+
+### 选择地图、启动建图
+
+先结束导航。在 **PC2终端**设置新地图名，例如 `lab_305_new`：
+
+```bash
+cd ~/g1_nav
+nano config/hardware.yaml
+```
+
+修改 `map_name: lab_305_new`，然后执行：
+
+```bash
+docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav bash scripts/start.sh config
+mkdir -p logs/wireless/mapping
+docker exec -it -e ROS_LOG_DIR=/home/unitree/g1_nav/logs/wireless/mapping/ros \
+  -w /home/unitree/g1_nav g1-nav bash scripts/start.sh mapping rviz:=false
+```
+
+程序开始采集雷达并建图；用厂家遥控器带机器人缓慢覆盖房间和过道，再返回扫描过的区域形成回环。试建新地图时使用新名称，保留已有地图。
+
+需要实时看图时，在**自己电脑、项目目录**执行：
+
+```bash
+source scripts/env.sh navigation
+rviz2 -d config/rviz/mapping.rviz
+```
+
+### 保存地图并复制到自己电脑
+
+机器人停稳后，保持建图运行，在**另一个PC2终端、项目目录**保存：
+
+```bash
+docker exec -it -w /home/unitree/g1_nav g1-nav bash scripts/start.sh save
+```
+
+看到“导出完成”后，回到建图终端按Ctrl+C退出。PC2的 `maps/lab_305_new/` 中包含：`map.db`建图数据库、`map.pcd`定位点云、`map.pgm`二维图和 `map.yaml`地图配置。
+
+在**自己电脑、项目目录**取回地图和建图记录：
+
+```bash
+mkdir -p maps/lab_305_new logs/wireless/mapping
+rsync -av unitree@192.168.1.20:~/g1_nav/maps/lab_305_new/ maps/lab_305_new/
+rsync -av unitree@192.168.1.20:~/g1_nav/logs/wireless/mapping/ logs/wireless/mapping/
+xdg-open maps/lab_305_new/map.pgm
+```
+
+两端保留同一套地图文件，RViz显示PC2发布的地图。
+
+使用新地图或切回 `305`、`room_01`时，在PC2修改 `map_name`、执行 `config`，再启动导航。重新建图后重新保存标定点。地图重导等操作见[地图说明](../maps/README.md#保存与重新导出)。
+
+## 6. 相机数据
+
+相机默认关闭。需要时在**自己电脑、项目目录**启动，首次准备见[相机部署](G1_PC2无线导航部署.md#7-可选相机准备)：
+
+```bash
+bash scripts/start.sh camera start
+bash scripts/start.sh camera status
+```
+
+查看导航画面中的彩色图，使用 `bash scripts/start.sh wireless view --camera`。相机独立运行，使用结束执行 `bash scripts/start.sh camera stop`。
+
+### 开启需要的数据流
+
+修改本机 `config/camera.yaml`，保存后执行 `bash scripts/start.sh camera restart`：
+
+| 开关 | 数据 |
+|---|---|
+| `enable_depth: true` | 原始深度图 |
+| `align_depth: true` | 对齐彩色的深度图，需开启depth |
+| `enable_pointcloud: true` | 深度点云，需开启depth |
+| `enable_infra1: true` / `enable_infra2: true` | 左/右红外图 |
+| `enable_gyro: true` / `enable_accel: true` | 相机陀螺仪/加速度计 |
+
+相机数据可供程序订阅；当前导航使用雷达，开启图像或深度采集不会自动将其融合进导航。
+
+### 读取和录制
+
+在**自己电脑的新终端、项目目录**加载相机环境：
+
+```bash
+source scripts/env.sh camera
+ros2 topic list -t
+```
+
+| 数据 | 话题 | 类型（sensor_msgs/msg） |
+|---|---|---|
+| 彩色 | `/camera/color/image_raw` | Image |
+| 原始深度 | `/camera/depth/image_rect_raw` | Image |
+| 对齐深度 | `/camera/aligned_depth_to_color/image_raw` | Image |
+| 左/右红外 | `/camera/infra1/image_rect_raw`、`/camera/infra2/image_rect_raw` | Image |
+| 彩色/深度内参 | `/camera/color/camera_info`、`/camera/depth/camera_info` | CameraInfo |
+| 对齐深度内参 | `/camera/aligned_depth_to_color/camera_info` | CameraInfo |
+| 点云 | `/camera/depth/color/points` | PointCloud2 |
+| 陀螺仪/加速度计 | `/camera/gyro/sample`、`/camera/accel/sample` | Imu |
+
+话题以实际开启的数据流为准；坐标变换在 `/tf`、`/tf_static`。查看图像、内参和IMU：
+
+```bash
+ros2 run rqt_image_view rqt_image_view
+ros2 topic echo /camera/color/camera_info --once --qos-reliability best_effort
+ros2 topic echo /camera/gyro/sample --once --qos-reliability best_effort
+```
+
+在图像窗口选择彩色、深度或红外话题。程序订阅上表话题即可获取数据，使用Sensor Data QoS；深度换算按消息编码和驱动深度单位，空间计算结合对应内参和TF。
+
+录制需要的数据，例如彩色、深度及内参：
+
+```bash
+ros2 bag record -o "logs/wireless/camera_$(date +%Y-%m-%d_%H-%M-%S)" \
+  /camera/color/image_raw /camera/color/camera_info \
+  /camera/depth/image_rect_raw /camera/depth/camera_info /tf /tf_static
+```
+
+Ctrl+C结束。bag保存在执行录制的电脑上；导航记录默认只保存导航数据。
+
+## 7. 查看记录
+
+使用 `wireless start`结束后，两端记录保存在 `logs/wireless/本轮目录/`：本机有 `computer/`操作记录和取回的 `pc2/`记录，PC2保留原始 `pc2/`记录。打开其中 `evaluation/测试目录/report.html`查看报告，旁边是 `goals.csv`和 `trace.csv`。
+
+记录没有取回时，在**自己电脑、项目目录**补取：
+
+```bash
+bash scripts/start.sh wireless fetch
+```
+
+通过SSH直接启动的导航，在退出后回到**自己电脑、项目目录**复制报告：
+
+```bash
+mkdir -p logs/wireless/ssh
+rsync -av unitree@192.168.1.20:~/g1_nav/logs/wireless/ssh/ logs/wireless/ssh/
+```
+
+建图记录见第5节，相机录制见第6节。无线SSH能连但ROS画面没有数据时，先核对两端IP并重新 `wireless configure`，再打开RViz；Wi-Fi需允许设备互访。

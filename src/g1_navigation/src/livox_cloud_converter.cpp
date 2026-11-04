@@ -5,7 +5,9 @@
 #include <deque>
 #include <memory>
 #include <map>
+#include <limits>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -110,10 +112,14 @@ struct NavigationFilter {
 enum class NavigationCloud { All, Marking, Clearing };
 
 bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
-                 double fraction,double height) {
-  const auto body=filter.sensor_to_footprint*sensor;
+                 double fraction,double /*height*/) {
+  // Test the body at the instant of the return, BEFORE ego-motion deskew.
+  // A rigid body return moves with the sensor; treating it as a static world
+  // point first can shift it outside its own model during a walking scan.
+  // Articulated parts below likewise use acquisition-time joint transforms.
+  const auto body=filter.sensor_to_base*sensor;
   const double core_min=filter.self_shapes.empty()?filter.min_height:filter.core_min_height;
-  if(height>=core_min && height<=filter.max_height &&
+  if(body.z()>=core_min && body.z()<=filter.max_height &&
       inside_core(body.x(),body.y(),filter.footprint,filter.self_padding))return true;
   bool candidate=!filter.self_shapes.empty();
   for(int axis=0;candidate&&axis<3;++axis)
@@ -123,9 +129,9 @@ bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
   return false;
 }
 
-// MID-360 bits 4..5 describe confidence, not an echo number (Livox MID-360
-// Ethernet protocol, Tag Information). Keep high-confidence returns, including
-// a single thin chair leg, immediately. A medium-confidence return needs
+// All three MID-360 confidence groups matter: other (4..5), particles (2..3),
+// and glue points (0..1). Low/reserved in ANY group invalidates the whole ray.
+// Keep a normal thin chair leg immediately. A medium-confidence return needs
 // spatial support in THIS scan: a normal return or three distinct other
 // returns within 5 cm. No waiting across scans and no enlarged blind radius.
 // Reject the whole unsupported measurement: it cannot clear space either.
@@ -138,10 +144,10 @@ std::vector<uint8_t> navigation_return_mask(
   for (size_t i = 0; i < input.points.size(); ++i) {
     const auto& p = input.points[i];
     const double squared = double(p.x)*p.x + double(p.y)*p.y + double(p.z)*p.z;
-    const auto confidence = p.tag & 0x30;
+    const auto confidence = std::max({(p.tag>>4)&3,(p.tag>>2)&3,p.tag&3});
     if (!std::isfinite(squared) || squared < min_range*min_range || squared > max_range*max_range ||
-        (confidence != 0 && confidence != 0x10)) { valid[i] = 0; continue; }
-    if (confidence == 0x10) medium.push_back(cloud->size());
+        confidence >= 2) { valid[i] = 0; continue; }
+    if (confidence == 1) medium.push_back(cloud->size());
     cloud->emplace_back(p.x, p.y, p.z); originals.push_back(i);
   }
   if (medium.empty()) return valid;
@@ -504,6 +510,37 @@ sensor_msgs::msg::PointCloud2::UniquePtr marking_cloud(const sensor_msgs::msg::P
   output->is_dense = true;
   return output;
 }
+
+// Bounded diagnostic evidence retains the ORIGINAL confidence and signal,
+// which xyz-only point clouds cannot reconstruct after a false stop. It is
+// logged at most once per 10 s, without another topic or full-cloud recording.
+std::string near_return_evidence(const livox_ros_driver2::msg::CustomMsg& input,
+                                const NavigationFilter& filter) {
+  std::vector<std::pair<double,size_t>> nearby;
+  for(size_t i=0;i<input.points.size();++i) {
+    const auto& p=input.points[i];const tf2::Vector3 sensor(p.x,p.y,p.z);
+    if(!std::isfinite(sensor.length2()) || sensor.length2()<.04 || sensor.length2()>.64)continue;
+    const double f=filter.scan_duration_ns?double(p.offset_time)/filter.scan_duration_ns:0.;
+    const auto body=filter.sensor_to_base*(filter.motion.at(f)*sensor);
+    const double height=body.z()+(filter.ground.x()*body.x()+filter.ground.y()*body.y()+filter.ground.w())/filter.ground.z();
+    if(height<filter.obstacle_min_height || height>filter.obstacle_max_height ||
+        self_return(filter,sensor,f,height))continue;
+    nearby.emplace_back(body.x()*body.x()+body.y()*body.y(),i);
+  }
+  const size_t n=std::min(size_t(8),nearby.size());
+  std::partial_sort(nearby.begin(),nearby.begin()+n,nearby.end());
+  std::ostringstream out;out.precision(5);out<<"[";
+  for(size_t j=0;j<n;++j) {
+    const auto i=nearby[j].second;const auto& p=input.points[i];
+    const double f=filter.scan_duration_ns?double(p.offset_time)/filter.scan_duration_ns:0.;
+    const auto body=filter.sensor_to_base*(filter.motion.at(f)*tf2::Vector3(p.x,p.y,p.z));
+    if(j)out<<",";
+    out<<"{\"sensor\":["<<p.x<<","<<p.y<<","<<p.z<<"],\"base\":["<<body.x()<<","<<body.y()<<","<<body.z()
+       <<"],\"tag\":"<<int(p.tag)<<",\"reflectivity\":"<<int(p.reflectivity)
+       <<",\"accepted\":"<<(i<filter.valid_returns.size()&&filter.valid_returns[i]?"true":"false")<<"}";
+  }
+  out<<"]";return out.str();
+}
 }  // namespace
 
 class LivoxCloudConverter final : public rclcpp::Node {
@@ -861,6 +898,12 @@ class LivoxCloudConverter final : public rclcpp::Node {
         throw std::runtime_error(failure);
       }
       const auto near=near_field_support_.apply(input,filter_,min_range_);
+      const double diagnostic_time=now().seconds();
+      if(diagnostic_time<last_near_evidence_ || diagnostic_time-last_near_evidence_>=10.) {
+        const auto evidence=near_return_evidence(input,filter_);
+        RCLCPP_INFO(get_logger(),"Navigation near-field raw evidence: %s",evidence.c_str());
+        last_near_evidence_=diagnostic_time;
+      }
       size_t self_removed = 0;
       auto clearing = make_cloud(input, navigation_min_range_, max_range_, &filter_, NavigationCloud::Clearing,
                                   &self_removed);
@@ -912,6 +955,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
   std::vector<SelfShape> self_bounds_;
   std::string self_sensor_frame_;
   int self_joint_count_ = 29;
+  double last_near_evidence_ = -std::numeric_limits<double>::infinity();
   bool real_joint_source_ = false, continuous_joints_ = false;
   rclcpp::Time self_source_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_joint_time_{0, 0, RCL_ROS_TIME};

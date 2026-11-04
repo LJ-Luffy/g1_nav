@@ -20,6 +20,7 @@ g1_usage() {
                simulation assets 安装化学仪器模型；simulation scan 导出305实扫导航地图
                scene:=305 使用305实测布局；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
+  wireless     无线操作PC2：configure / start / view / fetch；记录存入 logs/wireless/
   report       重新生成最近一次导航评价报告；可传入某次测试目录
   points       地图标定点：teach / capture / set / list / go；仿真在子命令前加 --simulation
 USAGE
@@ -36,6 +37,16 @@ case "$G1_START_MODE" in
   test) exec bash "$G1_START_ROOT/scripts/test.sh" "$@" ;;
   config)
     exec /usr/bin/python3 -m g1_nav.configuration.generate_config "$@" ;;
+  wireless)
+    # configure/start/fetch need SSH and Python only; view also needs local ROS.
+    if [[ "${1:-}" == view ]]; then
+      source /opt/ros/humble/setup.bash
+      g1_wireless_install="$(/usr/bin/python3 -m g1_nav.paths install)"
+      if [[ -f "$g1_wireless_install/setup.bash" ]]; then source "$g1_wireless_install/setup.bash"; fi
+      export PYTHONPATH="$G1_START_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+    fi
+    cd "$G1_START_ROOT"
+    exec /usr/bin/python3 -m g1_nav.wireless "$@" ;;
   save)
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 -m g1_nav.mapping.export_map "$@" ;;

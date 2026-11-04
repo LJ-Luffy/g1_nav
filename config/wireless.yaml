@@ -1,0 +1,5 @@
+# 只供本机操作端使用；换Wi-Fi后查IP、改这里，再执行 wireless configure。
+pc2: unitree@192.168.1.20
+computer_ip: 192.168.1.22
+project: /home/unitree/g1_nav
+container: g1-nav

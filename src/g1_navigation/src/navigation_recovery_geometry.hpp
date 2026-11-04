@@ -11,10 +11,27 @@
 
 namespace g1_navigation::recovery {
 inline constexpr double escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.10;
-// A 20 cm escape is not an appropriate substitute for a few centimetres of
-// final pose correction. Leave that region to the collision-checked controller.
-inline bool translationRecoveryNeeded(double goal_distance,double tolerance) {
-  return std::isfinite(goal_distance+tolerance) && goal_distance > std::max(.15,2*tolerance);
+// Watch actual closing toward the fixed escape endpoint, not requested speed
+// or arbitrary stance motion. A 1 cm improvement within 2 s is deliberately
+// much smaller than the 20 cm implied by a 0.1 m/s command.
+struct EscapeProgress {
+  double best=std::numeric_limits<double>::infinity();
+  double at=std::numeric_limits<double>::quiet_NaN();
+  bool update(double remaining,double now) {
+    if(!std::isfinite(remaining+now)||remaining<0)return false;
+    if(!std::isfinite(at)) {best=remaining;at=now;}
+    if(now<at)return false;
+    if(remaining<=best-.01) {best=remaining;at=now;}
+    return now-at<=2.;
+  }
+};
+// Prefer final-pose control nearby. Once the caller confirms repeated failures
+// and a full prolonged stall, XY tolerance alone cannot forbid recovery: yaw
+// may still be blocked. Success is decided by the complete goal checker.
+inline bool translationRecoveryNeeded(double goal_distance,double tolerance,
+    bool persistent_near_goal_stall=false) {
+  return std::isfinite(goal_distance+tolerance) && (goal_distance > std::max(.15,2*tolerance) ||
+      persistent_near_goal_stall);
 }
 using Point = std::pair<double, double>;
 
@@ -293,22 +310,58 @@ inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Poi
 }
 
 enum class GoalState {Valid, Outside, Unknown, Occupied, FootprintBlocked};
+inline bool turnFree(const Grid& grid,const std::vector<Point>& body,
+                     double x,double y,double from,double to) {
+  const double angle=std::remainder(to-from,2*M_PI);
+  const int count=std::max(1,int(std::ceil(std::abs(angle)/.05)));
+  for(int i=0;i<=count;++i)
+    if(!poseFree(grid,body,x,y,from+angle*i/count))return false;
+  return true;
+}
+// A route may begin with translation at the current body heading. Find the
+// shortest such segment which leaves enough room for its next turn.
+inline Point departureStand(const Grid& grid,const std::vector<Point>& body,
+                            double x,double y,double yaw,double route_yaw) {
+  if(turnFree(grid,body,x,y,yaw,route_yaw))return {x,y};
+  const double step=std::min(.025,grid.resolution/2);
+  for(double distance=step;distance<=escapeMaxDistance+1e-9;distance+=step) {
+    for(int direction:{0,8,4,12,2,6,10,14,1,3,5,7,9,11,13,15}) {
+      const double angle=yaw+direction*M_PI/8;
+      const double dx=distance*std::cos(angle),dy=distance*std::sin(angle);
+      if(!turnFree(grid,body,x+dx,y+dy,yaw,route_yaw))continue;
+      bool free=true;
+      for(int i=0,n=int(std::ceil(distance/step));i<=n&&free;++i)
+        free=poseFree(grid,body,x+dx*i/n,y+dy*i/n,yaw);
+      if(free)return {x+dx,y+dy};
+    }
+  }
+  return {x,y};
+}
+inline std::optional<Point> goalStand(const Grid& grid, const std::vector<Point>& body,
+                                    double x,double y,double yaw,double tolerance) {
+  if(poseFree(grid,body,x,y,yaw))return Point{x,y};
+  const double step=std::min(.005,grid.resolution/5);
+  const int n=int(std::ceil(tolerance/step));
+  double best=tolerance*tolerance+1e-12;
+  std::optional<Point> stand;
+  for(int iy=-n;iy<=n;++iy)for(int ix=-n;ix<=n;++ix) {
+    const double dx=ix*step,dy=iy*step,distance=dx*dx+dy*dy;
+    if(distance<=tolerance*tolerance+1e-12 && distance<best &&
+        poseFree(grid,body,x+dx,y+dy,yaw)) {stand=Point{x+dx,y+dy};best=distance;}
+  }
+  return stand;
+}
 inline GoalState goalState(const Grid& grid, const std::vector<Point>& body,
                           double x, double y, double yaw, double tolerance) {
   const int index=grid.index(x,y);
   if(index<0)return GoalState::Outside;
   if(grid.cells[index]==grid.unknown)return GoalState::Unknown;
   if(grid.blocked(index))return GoalState::Occupied;
-  if(poseFree(grid,body,x,y,yaw))return GoalState::Valid;
   // Arrival tolerance is part of the actual contract. Do not reject a pose
   // beside a bench if a safe stand WITHIN that tolerance is available.
-  const double step=std::min(.025,grid.resolution/2);
-  const int n=int(std::ceil(tolerance/step));
-  for(int iy=-n;iy<=n;++iy)for(int ix=-n;ix<=n;++ix) {
-    const double dx=ix*step,dy=iy*step;
-    if(std::hypot(dx,dy)<=tolerance+1e-9 && poseFree(grid,body,x+dx,y+dy,yaw))return GoalState::Valid;
-  }
-  return GoalState::FootprintBlocked;
+  // This is a one-time target check, not trajectory sampling. A half-cell
+  // lattice can miss the small valid region within a 5 cm arrival circle.
+  return goalStand(grid,body,x,y,yaw,tolerance)?GoalState::Valid:GoalState::FootprintBlocked;
 }
 
 // A necessary (optimistic) condition only: unknown cells are traversable here,

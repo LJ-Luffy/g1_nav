@@ -77,7 +77,12 @@ def render_scene(cache, state, state_lock, stopped):
                 with state_lock: snapshot=np.array(state[:])
                 with window.lock():
                     mujoco.mj_setState(model,data,snapshot,flags)
-                    mujoco.mj_forward(model,data)
+                    # This private data is displayed, never used by physics,
+                    # sensors or contact diagnostics. Update only transforms
+                    # and subtree COM needed by the tracking camera.
+                    mujoco.mj_kinematics(model,data)
+                    mujoco.mj_comPos(model,data)
+                    mujoco.mj_camlight(model,data)
                     if selected!=mode['value']:
                         selected=mode['value']
                         if selected=='follow':

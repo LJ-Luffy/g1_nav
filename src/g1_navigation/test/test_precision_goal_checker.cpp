@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
+#include <deque>
 #include <rcl/time.h>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <nav2_core/goal_checker.hpp>
+#include <nav2_core/controller.hpp>
 #include <pluginlib/class_loader.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include "../src/precision_control.hpp"
@@ -30,7 +32,55 @@ class PrecisionPlugin : public testing::Test {
     geometry_msgs::msg::Pose p;p.position.x=x;p.position.y=y;
     p.orientation=tf2::toMsg(tf2::Quaternion(0,0,std::sin(yaw/2),std::cos(yaw/2)));return p;
   }
+  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> tracking() {
+    node->declare_parameter("controller_frequency",10.);
+    node->declare_parameter("FollowPath.motion_model",std::string("Omni"));
+    node->declare_parameter("FollowPath.model_dt",.1);
+    node->declare_parameter("FollowPath.batch_size",1000);
+    node->declare_parameter("FollowPath.time_steps",35);
+    node->declare_parameter("FollowPath.vx_max",.5);
+    node->declare_parameter("FollowPath.vx_min",-.25);
+    node->declare_parameter("FollowPath.vy_max",.25);
+    node->declare_parameter("FollowPath.wz_max",.5);
+    node->declare_parameter("FollowPath.vx_std",.12);
+    node->declare_parameter("FollowPath.vy_std",.10);
+    node->declare_parameter("FollowPath.wz_std",.16);
+    // These are the critics active inside the real configuration's final
+    // 15 cm. Path and forward-preference critics have already faded out.
+    node->declare_parameter("FollowPath.critics",std::vector<std::string>{
+        "ConstraintCritic","CostCritic","GoalCritic","GoalAngleCritic","TwirlingCritic","G1MotionCritic"});
+    node->declare_parameter("FollowPath.TwirlingCritic.cost_weight",1.);
+    node->declare_parameter("FollowPath.CostCritic.consider_footprint",true);
+    auto map=std::make_shared<nav2_costmap_2d::Costmap2DROS>("trim_regression_map");
+    map->set_parameters({rclcpp::Parameter("global_frame","odom"),
+        rclcpp::Parameter("plugins",std::vector<std::string>{"inflation_layer"}),
+        rclcpp::Parameter("footprint",std::string("[[0.16,0.285],[0.16,-0.285],[-0.16,-0.285],[-0.16,0.285]]")),
+        rclcpp::Parameter("origin_x",-2.),rclcpp::Parameter("origin_y",-2.)});
+    map->declare_parameter("inflation_layer.plugin",std::string("nav2_costmap_2d::InflationLayer"));
+    map->configure();map->getCostmap()->resizeMap(100,100,.05,-2.,-2.);
+    controller=controllers.createSharedInstance("g1_navigation::G1HeadingController");
+    controller->configure(node,"FollowPath",map->getTfBuffer(),map);controller->activate();
+    return map;
+  }
+  void target(double x=0.,double y=0.,double yaw=0.) {
+    nav_msgs::msg::Path path;path.header.frame_id="odom";
+    geometry_msgs::msg::PoseStamped goal;goal.header=path.header;goal.pose=pose(x,y,yaw);
+    path.poses={goal};controller->setPlan(path);
+  }
+  geometry_msgs::msg::Twist command(double seconds,double x,double y,double yaw,
+                                    const geometry_msgs::msg::Twist& velocity) {
+    at(seconds);geometry_msgs::msg::PoseStamped current;current.header.frame_id="odom";
+    current.pose=pose(x,y,yaw);
+    return controller->computeVelocityCommands(current,velocity,checker.get()).twist;
+  }
+  void finish(const std::shared_ptr<nav2_costmap_2d::Costmap2DROS>& map) {
+    controller->deactivate();controller->cleanup();map->cleanup();
+  }
   pluginlib::ClassLoader<nav2_core::GoalChecker> loader{"nav2_core","nav2_core::GoalChecker"};
+  // LifecycleNode keeps weak publisher control blocks. Keep plugin libraries
+  // loaded until that parent is destroyed, including the nested MPPI loader.
+  pluginlib::ClassLoader<nav2_core::Controller> controllers{"nav2_core","nav2_core::Controller"};
+  nav2_core::Controller::Ptr controller;
   std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node;
   nav2_core::GoalChecker::Ptr checker;
   geometry_msgs::msg::Twist stopped;
@@ -102,4 +152,160 @@ TEST_F(PrecisionPlugin, CurrentControlErrorAndArrivalCannotUseDifferentMapCorrec
   EXPECT_FALSE(checker->isGoalReached(query,query,stopped)); // Still 7.1 cm away.
   at(11.3);reference();consumer->setGoalError(std::numeric_limits<double>::quiet_NaN(),0.);
   EXPECT_FALSE(checker->isGoalReached(query,query,stopped));
+}
+
+TEST_F(PrecisionPlugin, StationaryOutsideToleranceMustNeverBecomeSuccessful) {
+  auto* consumer=dynamic_cast<g1_navigation::GoalReferenceConsumer*>(checker.get());
+  ASSERT_NE(consumer,nullptr);
+  for(int i=0;i<100;++i) {
+    at(20.+i*.1);reference();consumer->setGoalError(.056,0.);
+    EXPECT_FALSE(checker->isGoalReached(pose(0.,0.),pose(.056,0.),stopped));
+  }
+}
+
+TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteWalkingDeadbandAndDelay) {
+  auto map=tracking();target();
+  double x=.11;bool reached=false;geometry_msgs::msg::Twist measured;
+  std::deque<geometry_msgs::msg::Twist> queued(2);
+  for(int i=0;i<100&&!reached;++i) {
+    const auto c=command(80.+i*.1,x,0.,0.,measured);
+    reached=checker->isGoalReached(pose(x,0.),pose(0.,0.),measured);
+    queued.push_back(c);const auto applied=queued.front();queued.pop_front();
+    measured=geometry_msgs::msg::Twist();
+    if(std::hypot(applied.linear.x,applied.linear.y)>=.08)measured=applied;
+    x+=measured.linear.x*.1;
+    EXPECT_GT(x,-.05); // A delayed last step must not walk through the goal.
+  }
+  EXPECT_TRUE(reached);EXPECT_LT(std::abs(x),.05);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, LastPositionCorrectionRetainsYawFeedback) {
+  auto map=tracking();target(0.,0.,.15);
+  const auto c=command(80.,-.11,0.,0.,stopped);
+  EXPECT_GT(c.linear.x,0.);EXPECT_GT(c.angular.z,0.);
+  EXPECT_LE(std::hypot(c.linear.x,c.linear.y),.12);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ExternalSpeedLimitBoundsCorrectionEvenWithQueuedFasterMotion) {
+  auto map=tracking();target();controller->setSpeedLimit(20.,true);
+  geometry_msgs::msg::Twist measured;measured.linear.x=.3;measured.linear.y=.1;measured.angular.z=.05;
+  const auto c=command(80.,-.11,0.,0.,measured);
+  EXPECT_LE(std::abs(c.linear.x),.1+1e-9);EXPECT_LE(std::abs(c.linear.y),.05+1e-9);
+  EXPECT_LE(std::abs(c.angular.z),.1+1e-9);finish(map);
+}
+
+TEST_F(PrecisionPlugin, TightGoalTurnsInRoomAndCompensatesTranslationalDrift) {
+  auto map=tracking();
+  auto* grid=map->getCostmap();
+  // Goal x=.65 needs a small stand offset at yaw=pi/2. Its full turn does
+  // not fit beside the wall, while the current pose has room to turn safely.
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI/2);
+  const auto begin=command(80.,0.,0.,0.,stopped);
+  EXPECT_GT(begin.angular.z,0.);
+  geometry_msgs::msg::Twist drift;drift.linear.x=.035;drift.angular.z=.05;
+  const auto compensate=command(80.1,.02,.01,.01,drift);
+  EXPECT_LT(compensate.linear.x,0.);EXPECT_GT(compensate.angular.z,0.);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, AcceptablePoseBrakesWithoutDemandingMoreYawOrTranslation) {
+  auto map=tracking();target();
+  geometry_msgs::msg::Twist moving;moving.linear.y=.07;moving.angular.z=.05;
+  const auto c=command(40.,.045,0.,.09,moving);
+  EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);EXPECT_DOUBLE_EQ(c.angular.z,0.);
+  // Stopping is not success while the measured robot is still moving.
+  EXPECT_FALSE(checker->isGoalReached(pose(.045,0.,.09),pose(0.,0.),moving));
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ExcursionResumesFeedbackWithoutASecondSettleTimer) {
+  auto map=tracking();target();
+  command(40.,.035,0.,0.,stopped);
+  for(int i=1;i<8;++i) {
+    target(); // Ordinary replans must not interrupt completion of the last step.
+    const auto c=command(40.+i*.1,.055,0.,0.,stopped);
+    EXPECT_LT(c.linear.x,0.);
+    EXPECT_DOUBLE_EQ(c.linear.y,0.);
+    EXPECT_FALSE(checker->isGoalReached(pose(.055,0.,0.),pose(0.,0.),stopped));
+  }
+  // The checker alone owns settling; an outside pose never counts as arrived.
+  const auto c=command(40.9,.065,0.,.02,stopped);EXPECT_LT(c.linear.x,0.);
+  target(.3);const auto fresh=command(41.,.035,0.,.02,stopped);
+  EXPECT_GT(std::hypot(fresh.linear.x,fresh.linear.y)+std::abs(fresh.angular.z),0.);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, FastFinalApproachBrakesBeforeCrossingTolerance) {
+  auto map=tracking();target();
+  geometry_msgs::msg::Twist approaching;approaching.linear.x=.20;
+  const auto c=command(80.,-.08,0.,0.,approaching);
+  EXPECT_LT(c.linear.x,approaching.linear.x);
+  EXPECT_GE(c.linear.x,0.); // Decelerate without asking for a reverse step.
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, BlockedCentreClosesTowardItsFreeStandAndKeepsOriginalArrivalError) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI_2);
+  const auto c=command(80.,.59,.05,M_PI_2,stopped);
+  // Slide along the wall toward the admissible stand rather than taking the
+  // direct diagonal into the blocked requested centre.
+  EXPECT_LT(c.linear.x,0.);
+  EXPECT_LT(std::abs(c.linear.y),std::abs(c.linear.x));
+  EXPECT_FALSE(checker->isGoalReached(pose(.59,.05,M_PI_2),pose(.65,0.,M_PI_2),stopped));
+  // Being near the shifted stand cannot create another 5 cm arrival circle.
+  command(80.1,.56,0.,M_PI_2,stopped);
+  EXPECT_FALSE(checker->isGoalReached(pose(.56,0.,M_PI_2),pose(.65,0.,M_PI_2),stopped));
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, FinalTurnKeepsPositionFeedbackActive) {
+  auto map=tracking();target(0.,0.,1.);
+  geometry_msgs::msg::Twist measured;measured.linear.x=.04;measured.angular.z=.18;
+  for(int i=0;i<8;++i) {
+    const auto c=command(40.+i*.1,i%2?.065:.035,0.,i*.03,measured);
+    EXPECT_GT(c.angular.z,0.);
+    EXPECT_GT(std::hypot(c.linear.x,c.linear.y),1e-4);
+  }
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ShortTranslationDoesNotForceARotatingRobotIntoABrakePhase) {
+  auto map=tracking();target(.11,0.,1.);
+  geometry_msgs::msg::Twist rotating;rotating.angular.z=.12;
+  const auto c=command(40.,0.,0.,0.,rotating);
+  EXPECT_GT(c.angular.z,0.);EXPECT_GT(std::hypot(c.linear.x,c.linear.y),1e-4);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, PositionFeedbackCompensatesDriftDuringALargeFinalTurn) {
+  // The failing MuJoCo run had ~0.04 m/s translation during a requested
+  // pure turn. Unlike a bounded sway, this displacement accumulates.
+  // Exercise the real active MPPI critics with that bias and 0.3 s delay.
+  auto map=tracking();target(0.,0.,2.8);
+  double x=0.,y=0.,yaw=0.,maximum_error=0.;bool reached=false;int coupled=0;
+  geometry_msgs::msg::Twist measured,actuated;
+  std::deque<geometry_msgs::msg::Twist> delay(3);
+  for(int i=0;i<300&&!reached;++i) {
+    const auto c=command(60.+i*.1,x,y,yaw,measured);
+    reached=checker->isGoalReached(pose(x,y,yaw),pose(0.,0.,2.8),measured);
+    coupled+=std::abs(c.angular.z)>.05&&std::hypot(c.linear.x,c.linear.y)>.01;
+    delay.push_back(c);const auto request=delay.front();delay.pop_front();
+    const auto follow=[](double v,double request,double step){return v+std::clamp(request-v,-step,step);};
+    actuated.linear.x=follow(actuated.linear.x,request.linear.x,.03);
+    actuated.linear.y=follow(actuated.linear.y,request.linear.y,.03);
+    actuated.angular.z=follow(actuated.angular.z,request.angular.z,.05);
+    measured=actuated;
+    measured.linear.x+=.035*actuated.angular.z/.3;
+    measured.linear.y-=.025*actuated.angular.z/.3;
+    x+=(measured.linear.x*std::cos(yaw)-measured.linear.y*std::sin(yaw))*.1;
+    y+=(measured.linear.x*std::sin(yaw)+measured.linear.y*std::cos(yaw))*.1;
+    yaw+=measured.angular.z*.1;maximum_error=std::max(maximum_error,std::hypot(x,y));
+  }
+  EXPECT_TRUE(reached);EXPECT_LT(maximum_error,.12);EXPECT_GT(coupled,5);
+  finish(map);
 }

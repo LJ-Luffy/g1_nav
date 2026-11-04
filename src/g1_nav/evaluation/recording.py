@@ -558,6 +558,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                            controller_compute_overruns=data.get('overruns'))
             for role, (data, received) in self.obstacle_status.items():
                 if now-received <= 2.0:
+                    row[role+'_nearby_evidence']=json.dumps(data.get('nearby_evidence'),separators=(',',':'))
                     row.update({role+'_'+field: data.get(source) for field, source in [
                         ('obstacle_layer_peak_ms', 'layer_peak_ms'),
                         ('obstacle_active_cells', 'active_cells'),

@@ -8,6 +8,11 @@
 /logs/development/*
 !/logs/development/README.md
 
+# 无线导航两端原始记录，不提交测试数据和本机DDS地址。
+/logs/wireless/*
+!/logs/wireless/README.md
+/DEFAULT_FASTRTPS_PROFILES.xml
+
 # 本机运行配置由 start.sh config 生成；保留目录说明
 /config/generated/*
 !/config/generated/README.md

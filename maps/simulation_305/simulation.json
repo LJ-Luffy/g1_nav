@@ -1,8 +1,8 @@
 {
   "scene": "305",
-  "scene_signature": "7d1a5c108a3a6e24441cb4ecfa6f9fc2156a185b4d741bcd0b567e0c83cf969b",
+  "scene_signature": "f32172418a1eff81f5c4ed047e5f50a91bfb6fd66669b316b6b3c5c09a4be580",
   "task": "mapping",
-  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_6kmgjf_7",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_upu8o950",
   "initial_pose": [
     0.0,
     0.0,
@@ -14,21 +14,21 @@
     "map_from_world": [
       [
         1.0,
-        -9.891967783914879e-05,
-        -3.2190488127525896e-05,
-        -7.200498242192407
+        -2.2237041775952093e-05,
+        2.5489716790616512e-05,
+        -7.200214929136746
       ],
       [
-        9.894948016153648e-05,
+        2.22137550736079e-05,
         0.9999995827674866,
-        0.000927284883800894,
-        -6.499750430794665
+        0.0009131975239142776,
+        -6.499546791003377
       ],
       [
-        3.2098734664032236e-05,
-        -0.0009272880852222443,
+        -2.5510022169328295e-05,
+        -0.0009131970000453293,
         0.9999995827674866,
-        0.008360494926455431
+        0.00869209716183832
       ],
       [
         0.0,
@@ -39,9 +39,9 @@
     ],
     "node_id": 1,
     "stamp": 0.38,
-    "checked_pairs": 2,
-    "max_pair_gap_s": 0.020000000000000018,
-    "max_anchor_position_residual_m": 0.007909747822894452
+    "checked_pairs": 1,
+    "max_pair_gap_s": 0.019999999999999962,
+    "max_anchor_position_residual_m": 4.336808689942018e-19
   },
   "people_included": false,
   "backend": "gazebo",
@@ -57,8 +57,10 @@
     "collisions": 2011,
     "mesh_instances": 261
   },
-  "pid": 290558,
-  "boot_id": "82840b6b-c77d-4ada-831c-0f0b71527b39",
+  "pedestrian_seed": 42,
+  "pedestrian_model": "primitive_person_and_mobile_robot",
+  "pid": 1079940,
+  "boot_id": "452364ce-e1b4-44c7-b126-3901993285cb",
   "static_map": {
     "min_height": 0.08,
     "max_height": 1.4,
@@ -90,10 +92,10 @@
     "navigation_range_m": 12.0
   },
   "files_sha256": {
-    "map.pcd": "9d38a55345d555c6b20ed2a6444af96f958824b0a594fa31b5a303add10e4f0e",
-    "map.pgm": "868e1fc4320745280cb91acc28afce0167e205238005c5154f4d9be757d7b36b",
-    "map.yaml": "31f75383fc4827b8b4d25259dd55ca396a4771c9401f90052ef0ec550af9ba2d",
-    "map.db": "11360aecd2f21894e4340248e348329df54000ebd7c6e5f067c433ac57b05384"
+    "map.pcd": "0cc9fec23900012e576fc930be5a3a0796ed83793d7428d4d48672554cc082fe",
+    "map.pgm": "c52f1897a79a6d8f52e94f53628b7d3157a52929181093f02f8b07c6b47a7368",
+    "map.yaml": "3be606350cae8bd01d10cfd5c145565db3737fa71d26ba0432571d07ce3dbcec",
+    "map.db": "00d87e6841b7d9f2bcf1c1f7db4ba3ee184f699af0613280bedc95f2a5b9c2d5"
   },
   "shared_backends": [
     "gazebo",
