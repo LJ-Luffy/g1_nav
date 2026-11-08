@@ -99,7 +99,7 @@ struct NavigationFilter {
   std::vector<double> footprint;
   double min_height = 0.0, max_height = 1.40;
   double core_min_height = 0.80;
-  double obstacle_min_height = 0.12, obstacle_max_height = 1.70;
+  double obstacle_min_height = 0.08, obstacle_max_height = 1.40;
   Eigen::Vector4f ground = Eigen::Vector4f(0, 0, 1, 0);
   std::vector<SelfShape> self_shapes;
   tf2::Vector3 self_low, self_high;
@@ -561,8 +561,8 @@ class LivoxCloudConverter final : public rclcpp::Node {
           std::vector<double>{0.10, 0.225, 0.10, -0.225, -0.10, -0.225, -0.10, 0.225});
       filter_.max_height = declare_parameter("self_filter_max_height", 1.40);
       filter_.core_min_height = declare_parameter("self_filter_core_min_height", 0.80);
-      filter_.obstacle_min_height = declare_parameter("obstacle_min_height", 0.12);
-      filter_.obstacle_max_height = declare_parameter("obstacle_max_height", 1.70);
+      filter_.obstacle_min_height = declare_parameter("obstacle_min_height", 0.08);
+      filter_.obstacle_max_height = declare_parameter("obstacle_max_height", 1.40);
       if (filter_.footprint.size() < 6 || filter_.footprint.size() % 2 != 0 ||
           !std::isfinite(filter_.max_height) || filter_.max_height <= 0.0 ||
           !std::isfinite(filter_.core_min_height) || filter_.core_min_height < 0.0 ||

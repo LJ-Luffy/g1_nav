@@ -55,7 +55,7 @@ class GicpLocalizer final : public rclcpp::Node {
     source_leaf_ = declare_parameter("scan_voxel_size", 0.10);
     map_radius_ = declare_parameter("map_radius", 14.0);
     min_height_ = declare_parameter("min_height", 0.12);
-    max_height_ = declare_parameter("max_height", 1.70);
+    max_height_ = declare_parameter("max_height", 2.00);
     max_range_ = declare_parameter("max_range", 12.0);
     min_interval_ = declare_parameter("min_match_interval", 0.8);
     max_age_ = declare_parameter("max_cloud_age", 2.0);

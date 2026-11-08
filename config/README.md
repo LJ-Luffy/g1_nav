@@ -30,6 +30,7 @@ bash scripts/start.sh config
 | `inflation_radius` | 障碍周围增加绕行代价的半径，并非整圈禁止通行 |
 | `cost_scaling_factor` | 越大，代价越集中在障碍附近 |
 | `obstacle_min_height` / `obstacle_max_height` | 用于实时避障的离地高度上下限，单位米 |
+| `gicp.min_height` / `gicp.max_height` | 用于GICP定位的离地高度上下限，单位米，独立于避障配置 |
 | `max_forward_speed` / `max_yaw_speed` | 前进m/s / 转向rad/s的上限，平均速度通常更低 |
 | `navigation.xy_goal_tolerance` / `yaw_goal_tolerance` | 脚下导航中心的位置误差（米）/ 最终朝向误差（弧度） |
 | `navigation.blocked_wait_timeout` | 堵路等待秒数，0为持续等待，可取消或换目标 |

@@ -36,10 +36,10 @@ inflation_radius: 0.50
 cost_scaling_factor: 5.0
 
 # ── 5. 多高的物体算作实时障碍 ──
-# 离地 12～170 cm 的回波用于实时避障；低于下限的物体可能漏检。
+# 离地 8～140 cm 的回波用于实时避障；低于下限的物体可能漏检。
 # 定位和二维地图导出有各自的高度范围，见 config/README.md。
-obstacle_min_height: 0.12     # 最低 12 cm。
-obstacle_max_height: 1.70     # 最高 170 cm。
+obstacle_min_height: 0.08     # 最低 8 cm。
+obstacle_max_height: 1.40     # 最高 140 cm。
 
 # ── 6. 最多走多快、转多快 ──
 # 这里设置的是上限；转弯、避障、末段位姿调整及运控实际响应会降低全程平均速度。
@@ -68,3 +68,8 @@ navigation:
 evaluation:
   enabled: true              # true 保存测试数据；false 不保存。
   sample_rate: 5.0           # 每秒记录 5 次；只影响记录，不改变导航控制频率。
+
+# GICP定位使用的离地高度，单位米。
+gicp:
+  min_height: 0.12
+  max_height: 2.00

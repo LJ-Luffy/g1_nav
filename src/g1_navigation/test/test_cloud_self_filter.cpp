@@ -56,6 +56,9 @@ TEST(NearFieldSupport, BodyReturnCannotVouchForAnExternalWeakPoint) {
 }
 TEST(NearFieldSupport, ExternalNearContactPointRetainsImmediateProtection) {
   auto scan=darkPoint(.11,.1,.2);auto f=nearFilter(10.);
+  // This geometry fixture puts a return at 1.5 m, above the 1.4 m body core.
+  // Give it an explicit height range, independent of the runtime defaults.
+  f.obstacle_max_height=1.70;
   f.sensor_to_base=f.sensor_to_footprint=tf2::Transform(tf2::Quaternion::getIdentity(),{0.,0.,1.3});
   validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).rejected,0u);EXPECT_EQ(f.valid_returns[0],1);
