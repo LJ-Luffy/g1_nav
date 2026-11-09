@@ -385,7 +385,7 @@ class StationTests(unittest.TestCase):
 
 class PrecisionSamplingTests(unittest.TestCase):
     def test_thin_wall_faces_are_not_averaged_into_wall_middle(self):
-        from g1_nav.simulation.prepare import make_localization_map
+        from g1_nav.simulation.maps import make_localization_map
         world=ET.fromstring('<world><model name="wall"><static>true</static><pose>.075 1 1 0 0 0</pose>'
             '<link name="body"><collision name="c"><geometry><box><size>.15 2 2</size></box></geometry>'
             '</collision></link></model></world>')

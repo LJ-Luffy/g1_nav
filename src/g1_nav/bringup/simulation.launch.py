@@ -11,15 +11,16 @@ import yaml
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
                             RegisterEventHandler, SetEnvironmentVariable, UnsetEnvironmentVariable, EmitEvent, TimerAction)
-from launch.event_handlers import OnProcessExit
+from launch.event_handlers import OnProcessExit, OnShutdown
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from g1_nav.simulation.prepare import prepare, SENSOR_MODEL
-from g1_nav.simulation.scenes.lab_scene import get_scene
+from g1_nav.simulation.prepare import prepare
+from g1_nav.simulation.robot import SENSOR_MODEL
+from g1_nav.simulation.scenes.scene import get_scene
 from g1_nav.simulation.bridge import PARTITION, DDS_URI
-from g1_nav.simulation.backends.graphics import rendering_environment
+from g1_nav.simulation.rendering.graphics import rendering_environment, gazebo_gui_environment
 from g1_nav.configuration.common import DDS_PROFILE_VARIABLES
 from g1_nav.bringup.launch_common import cloud_converter_parameters
 
@@ -29,6 +30,21 @@ def boolean(context, name):
     if value not in ('true','false'):
         raise ValueError(name+' 只能为 true/false')
     return value == 'true'
+
+
+def stop_gazebo(_context):
+    # Stop the server before ROS disconnects its sensor subscribers. Sending
+    # only SIGINT sometimes stalls Fortress's rendering teardown under load.
+    import subprocess
+    try:
+        subprocess.run(['ign', 'service', '-s', '/server_control',
+            '--reqtype', 'ignition.msgs.ServerControl', '--reptype', 'ignition.msgs.Boolean',
+            '--timeout', '1500', '--req', 'stop: true'],
+            env={**os.environ, 'IGN_PARTITION': PARTITION},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+    except subprocess.TimeoutExpired:
+        pass  # The ordinary process shutdown also handles an unready server.
+    return []
 
 
 def setup(context):
@@ -64,7 +80,7 @@ def setup(context):
     if not 0<=pedestrian_seed<2**31:raise ValueError('pedestrian_seed应为0～2147483647的整数')
     assets=LaunchConfiguration('assets').perform(context)
     test_case=LaunchConfiguration('test').perform(context)
-    from g1_nav.simulation.scenarios import CASES
+    from g1_nav.simulation.tasks import CASES
     if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
     if test_case!='none' and (task!='navigation' or map_source!='scene'):
         raise ValueError('几何坐标测试模板仅用于显式 map_source:=scene 对照；SLAM地图使用 points --simulation go')
@@ -108,7 +124,7 @@ def setup(context):
         '-p','spawn_pose:='+str(metadata['initial_pose'])], output='screen')
     safety = ExecuteProcess(cmd=['/usr/bin/python3', str(APP / 'robot/g1_cmd_bridge.py'),
         '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true'], output='screen')
-    pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/scenes/pedestrians.py'),
+    pedestrians = ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/scenes/moving_obstacles.py'),
         '--scene',scene['name'],'--cache',str(cache),'--behavior',pedestrian_behavior,'--seed',str(pedestrian_seed),'--ros-args','-p','use_sim_time:=true'],
         output='screen',sigterm_timeout='5')
     converter = Node(package='g1_navigation', executable='livox_cloud_converter',
@@ -169,6 +185,9 @@ def setup(context):
                     f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
         server,*([transport] if transport is not None else []),adapter,
         *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
+    if backend == 'gazebo':
+        actions.insert(0, RegisterEventHandler(OnShutdown(
+            on_shutdown=[OpaqueFunction(function=stop_gazebo)], handle_once=True)))
     if task == 'navigation':
         # Losing a display must not tear down sensors or the navigation stack.
         # The point dispatcher monitors this session and cancels its own goal.
@@ -186,7 +205,7 @@ def setup(context):
             on_exit=[EmitEvent(event=Shutdown(reason='仿真核心进程退出'))])))
     if backend == 'gazebo' and boolean(context,'gui'):
         gui = ExecuteProcess(cmd=['ign','gazebo','-g','--gui-config',str(cache/'gui.config')],
-                             output='screen',additional_env=graphics_env)
+                             output='screen',additional_env=gazebo_gui_environment())
         # Use the installed default plugin set, with the camera centered on our lab.
         default_gui = Path('/usr/share/ignition/ignition-gazebo6/gui/gui.config').read_text()
         default_gui = default_gui.replace('<camera_pose>-6 0 6 0 0.5 0</camera_pose>',
@@ -200,7 +219,7 @@ def setup(context):
         actions.extend([gui,RegisterEventHandler(OnProcessExit(target_action=gui,
             on_exit=[EmitEvent(event=Shutdown(reason='Gazebo 窗口关闭'))]))])
         if scene['name']=='305':
-            actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/backends/display.py'),
+            actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/rendering/display.py'),
                 '--gazebo-cutaway'],output='screen'))
     if boolean(context,'rviz'):
         viewer = Node(package='rviz2',executable='rviz2',name='rviz2',
@@ -217,7 +236,7 @@ def setup(context):
             '--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),'--nav-config',params],
             output='screen',sigterm_timeout='20'))
     if test_case!='none':
-        trial=ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/scenarios.py'),test_case],output='screen',sigterm_timeout='5')
+        trial=ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/tasks.py'),test_case],output='screen',sigterm_timeout='5')
         actions.extend([trial,RegisterEventHandler(OnProcessExit(target_action=trial,
             on_exit=[EmitEvent(event=Shutdown(reason='固定目标仿真测试结束'))]))])
     if duration:

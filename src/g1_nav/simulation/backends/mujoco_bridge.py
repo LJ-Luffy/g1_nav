@@ -28,8 +28,8 @@ from scipy.spatial.transform import Rotation
 import yaml
 
 from g1_nav.simulation.backends.locomotion import JointPolicy, ROOT
-from g1_nav.simulation.prepare import SENSOR_MODEL
-from g1_nav.simulation.scenes.lab_scene import get_scene
+from g1_nav.simulation.robot import SENSOR_MODEL
+from g1_nav.simulation.scenes.scene import get_scene
 from g1_nav.simulation.bridge import TrialFailure
 from g1_nav.configuration.common import sensor_in_base, rotation_from_rpy
 from g1_nav.robot.unitree_joint_state_bridge import load_profile
@@ -58,7 +58,7 @@ def render_scene(cache, state, state_lock, stopped):
     with state_lock: initial=np.array(state[:])
     mujoco.mj_setState(model,data,initial,flags);mujoco.mj_forward(model,data)
     scene=get_scene(json.loads((cache/'simulation.json').read_text())['scene'])
-    from g1_nav.simulation.backends.display import apply_mujoco_cutaway
+    from g1_nav.simulation.rendering.display import apply_mujoco_cutaway
     apply_mujoco_cutaway(model, scene['name'])
     mode={'value':'follow'}
     def keypress(key):

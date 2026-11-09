@@ -1,0 +1,194 @@
+# 普通实验室；长度单位米，yaw及pose朝向单位弧度。
+version: 1
+label: 普通实验室
+scene:
+  width: 12.0
+  height: 10.0
+  start: [2.0, 2.0, 0.0]
+  wall_height: 2.8
+  wall_thickness: 0.15
+stations:
+- name: 中央操作台
+  pose: [6.0, 3.65, 1.5707963267948966]
+- name: 分析天平台
+  pose: [6.0, 7.65, 1.5707963267948966]
+- name: 通风柜
+  pose: [2.35, 8.8, 3.141592653589793]
+people:
+- name: person_1
+  start: [6.8, 1.0]
+  speed: 0.42
+  pause: 0.8
+  color: [0.9, 0.38, 0.1, 1.0]
+  waypoints:
+  - [6.8, 1.0]
+  - [6.8, 3.5]
+partitions: []
+objects:
+- type: bench
+  name: bench_island
+  x: 6.0
+  y: 5.0
+  sx: 3.0
+  sy: 1.2
+  yaw: 0.0
+- type: bench
+  name: bench_west
+  x: 1.0
+  y: 5.8
+  sx: 1.2
+  sy: 4.0
+  yaw: 0.0
+- type: bench
+  name: bench_north
+  x: 6.0
+  y: 8.9
+  sx: 3.5
+  sy: 1.0
+  yaw: 0.0
+- type: cabinet
+  name: hood_base
+  x: 1.1
+  y: 8.8
+  sx: 1.6
+  sy: 0.9
+  height: 0.9
+  yaw: 1.5707963267948966
+- type: instrument
+  name: fume_hood
+  key: esco_efa5uduvw
+  x: 1.1
+  y: 8.8
+  z: 0.9
+  yaw: 1.5707963267948966
+- type: cabinet
+  name: reagent_cabinet
+  x: 11.5
+  y: 8.3
+  sx: 1.2
+  sy: 0.55
+  height: 1.8
+  yaw: -1.5707963267948966
+- type: cabinet
+  name: storage_rack
+  x: 11.5
+  y: 4.7
+  sx: 1.8
+  sy: 0.55
+  height: 2.0
+  yaw: -1.5707963267948966
+- type: instrument
+  name: analytical_balance
+  key: mt_xpr204e
+  x: 5.15
+  y: 8.9
+  z: 0.9
+  yaw: 0.0
+- type: instrument
+  name: hotplate
+  key: ika_plate_rctdigital
+  x: 6.3
+  y: 5.0
+  z: 0.9
+  yaw: 0.0
+- type: bottles
+  name: reagents_north
+  x: 6.5
+  y: 9.14
+  z: 0.9
+- type: bottles
+  name: reagents_island
+  x: 5.5
+  y: 5.22
+  z: 0.9
+- type: assembly
+  name: sink
+  x: 1.0
+  y: 5.0
+  z: 0.9
+  yaw: 0.0
+  static: true
+  parts:
+  - name: bottom
+    xyz: [0, 0, -0.14]
+    size: [0.5, 0.42, 0.025]
+    color: [0.35, 0.38, 0.4, 1.0]
+    shape: box
+    collision: true
+    rpy: [0, 0, 0]
+  - name: left
+    xyz: [-0.25, 0, -0.07]
+    size: [0.025, 0.45, 0.15]
+    color: [0.35, 0.38, 0.4, 1.0]
+    shape: box
+    collision: true
+    rpy: [0, 0, 0]
+  - name: right
+    xyz: [0.25, 0, -0.07]
+    size: [0.025, 0.45, 0.15]
+    color: [0.35, 0.38, 0.4, 1.0]
+    shape: box
+    collision: true
+    rpy: [0, 0, 0]
+  - name: front
+    xyz: [0, -0.21, -0.07]
+    size: [0.5, 0.025, 0.15]
+    color: [0.35, 0.38, 0.4, 1.0]
+    shape: box
+    collision: true
+    rpy: [0, 0, 0]
+  - name: back
+    xyz: [0, 0.21, -0.07]
+    size: [0.5, 0.025, 0.15]
+    color: [0.35, 0.38, 0.4, 1.0]
+    shape: box
+    collision: true
+    rpy: [0, 0, 0]
+- type: box
+  name: chemical_bath
+  x: 9.2
+  y: 8.8
+  z: 0.2
+  sx: 0.8
+  sy: 0.8
+  sz: 0.4
+  color: [0.1, 0.42, 0.55, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+  gravity: false
+- type: cylinder
+  name: eyewash
+  x: 10.8
+  y: 1.2
+  z: 0.45
+  radius: 0.18
+  length: 0.9
+  color: [0.35, 0.38, 0.4, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+- type: marking
+  name: hazard_marking
+  x: 6.0
+  y: 6.0
+  sx: 3.0
+  sy: 0.08
+  color: [0.92, 0.7, 0.08, 1.0]
+- type: cart
+  x: 9.1
+  y: 6.1
+- type: chair
+  x: 4.0
+  y: 3.8
+  z: 0.45
+test_routes:
+  basic:
+  - [9.4, 3.3, 1.5707963267948966]
+  - [2.7, 6.7, -0.37]
+  - [8.7, 7.2, -3.141592653589793]
+  patrol:
+  - [9.4, 3.3, 1.5707963267948966]
+  - [9.5, 7.3, 3.141592653589793]
+  - [2.65, 8.8, 3.141592653589793]
+  - [2.0, 2.0, 0.0]

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
 from g1_nav.simulation.bridge import SimulationDriveWatchdog
-from g1_nav.simulation.backends.display import apply_mujoco_cutaway
+from g1_nav.simulation.rendering.display import apply_mujoco_cutaway
 
 
 class DisplayAndWatchdogTests(unittest.TestCase):

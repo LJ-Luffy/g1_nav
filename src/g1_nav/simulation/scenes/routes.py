@@ -6,12 +6,8 @@ import random
 
 
 def people_305():
-    # These are test envelopes, not measurements of a particular person/AMR.
-    # Rendering, collision and lidar all use the same primitive dimensions.
-    proxies=[dict(name='person_1',primitive='cylinder',size=(.24,1.70),color=(.95,.48,.12,1.)),
-             dict(name='mobile_robot',primitive='box',size=(.60,.45,.55),color=(.12,.42,.85,1.))]
-    return [dict(proxy,start=start,speed=.42,pause=1.,wander=dict(full_map=True))
-            for proxy,start in zip(proxies,[(3.925,10.5),(6.1,2.65)])]
+    from g1_nav.simulation.scenes.scene import load_layout
+    return load_layout('305')['people']
 
 
 def clear_segment(graph, a, b):
@@ -32,7 +28,7 @@ def whole_map_graph(world, folder, scene):
     runtime cache. It is never a navigation map or a localization input.
     """
     import numpy as np
-    from g1_nav.simulation.prepare import collision_projection,pose_matrix
+    from g1_nav.simulation.maps import collision_projection,pose_matrix
     if world is None or world.tag!='world':raise ValueError('动态障碍缺少有效的SDF世界')
     resolution=.05
     radius=max(p['size'][0] if p['primitive']=='cylinder' else math.hypot(*p['size'][:2])/2

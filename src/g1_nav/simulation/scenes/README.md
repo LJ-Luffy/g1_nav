@@ -1,15 +1,16 @@
-# 共用场景
+# 场景搭建代码
 
-Gazebo与MuJoCo读取同一组布局定义，地图按场景共享，不按后端重复保存。
+布局入口是[config/scenes](../../../../config/scenes/README.md)，日常修改家具位置、场景尺寸、机器人起点和移动障碍时编辑对应YAML。
 
 | 文件 | 用途 |
 |---|---|
-| [lab_scene.py](lab_scene.py) | 普通、复杂实验室布局与物体几何 |
-| [scanned_lab.py](scanned_lab.py) | 305实测布局建模、扫描清理与实机地图导出 |
-| [lab.sdf](lab.sdf) | Gazebo基础世界模板 |
-| [pedestrian_routes.py](pedestrian_routes.py) | 305动态障碍形状、尺寸、全图可行走区域及随机路线 |
-| [pedestrians.py](pedestrians.py) | 动态障碍的移动、转向与近距离让行 |
+| [scene.py](scene.py) | 读取normal、complex、305配置，搭建所选场景 |
+| [objects.py](objects.py) | 共用的实验台、柜体、仪器、椅子和移动障碍模型 |
+| [lab_305.py](lab_305.py) | 按测量数据生成305玻璃门窗、柜式实验台与仪器 |
+| [world.sdf](world.sdf) | 地面、光照和物理插件的基础世界 |
+| [moving_obstacles.py](moving_obstacles.py) | 动态障碍的移动、转向和近距离让行 |
+| [routes.py](routes.py) | 全图可行走区域和可重复的随机路线 |
 
-305测量输入在 [maps/305/layout.yaml](../../../../maps/305/layout.yaml)；共用仪器资源位于 [assets/](../assets/README.md)。场景准备时生成各后端所需文件到 `~/.cache/g1_nav/simulation/`，SLAM地图位于 `maps/simulation_<scene>/`。改变固定布局后需重新建图；不要直接编辑缓存世界。
+输入为布局YAML和可选[仪器素材](../assets/README.md)，输出为共用场景几何；显示、雷达、碰撞和地图使用同一份几何。运行文件保存在用户缓存。原始扫描处理和实测地图导出位于[mapping/import_scan.py](../../mapping/import_scan.py)。
 
-启动和建图命令见[仿真说明](../README.md)，均在导航电脑的项目根目录执行，不连接实机。
+[启动与停止](../README.md) · [设计原理](../../../../设计原理.md)

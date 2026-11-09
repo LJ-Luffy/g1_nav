@@ -15,7 +15,7 @@ import signal
 import sys
 import time
 
-from g1_nav.simulation.scenes.lab_scene import get_scene
+from g1_nav.simulation.scenes.scene import get_scene
 
 CASES={'basic':'基础定点到达','workstations':'工作台靠近','patrol':'跨区域巡检'}
 
@@ -23,16 +23,12 @@ CASES={'basic':'基础定点到达','workstations':'工作台靠近','patrol':'�
 def targets(scene, case):
     if case not in CASES:raise ValueError('未知测试：'+case)
     if scene['name']=='305':
-        from g1_nav.simulation.scenes.scanned_lab import load_manifest
+        from g1_nav.simulation.scenes.scene import load_layout
         if case=='workstations':raise ValueError('305工位尚未人工标定，请使用 points --simulation teach')
-        return load_manifest()['test_targets']+[dict(name='返回起点',pose=scene['start'])]
+        return load_layout('305')['test_targets']+[dict(name='返回起点',pose=scene['start'])]
     if case=='workstations':return scene['stations']+[dict(name='返回起点',pose=scene['start'])]
-    if scene['name']=='normal':
-        points=([(9.4,3.3,math.pi/2),(2.7,6.7,-.37),(8.7,7.2,-math.pi)] if case=='basic' else
-                [(9.4,3.3,math.pi/2),(9.5,7.3,math.pi),(2.65,8.8,math.pi),(2.,2.,0.)])
-    else:
-        points=([(6.6,4.,0.),(12.,6.4,math.pi/2),(20.,10.5,math.pi)] if case=='basic' else
-                [(6.6,5.5,0.),(13.5,10.5,0.),(21.,10.5,math.pi),(18.,5.,math.pi),(2.,2.,0.)])
+    from g1_nav.simulation.scenes.scene import load_layout
+    points=load_layout(scene['name'])['test_routes'][case]
     return [dict(name=f'{CASES[case]} {i}',pose=p) for i,p in enumerate(points,1)]
 
 

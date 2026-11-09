@@ -12,9 +12,9 @@ import yaml
 from scipy.ndimage import binary_dilation,label
 
 from g1_nav.configuration.common import expand_config
-from g1_nav.simulation.scenes.lab_scene import get_scene,add_lab
-from g1_nav.simulation.prepare import collision_projection,pose_matrix,scene_signature,make_map
-from g1_nav.simulation.scenarios import targets,active_simulation
+from g1_nav.simulation.scenes.scene import get_scene,add_lab
+from g1_nav.simulation.maps import collision_projection,pose_matrix,scene_signature,make_map
+from g1_nav.simulation.tasks import targets,active_simulation
 
 
 class CollisionProjectionTests(unittest.TestCase):
@@ -38,6 +38,25 @@ class LaboratoryLayoutTests(unittest.TestCase):
     def world(self,name):
         world=ET.Element('world');add_lab(world,get_scene(name),assets=None)
         return world
+
+    def test_editing_scene_yaml_updates_model_position_and_start(self):
+        from unittest.mock import patch
+        from g1_nav.simulation.scenes import scene as scene_config
+        layout = scene_config.load_layout('normal')
+        table = next(item for item in layout['objects'] if item.get('name') == 'bench_island')
+        table['x'] += .75
+        layout['scene']['start'] = [2.5, 2.0, 0.0]
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / 'normal.yaml').write_text(yaml.safe_dump(layout))
+            with patch.object(scene_config, 'CONFIG_DIR', folder):
+                definition = get_scene('normal')
+                world = ET.Element('world')
+                add_lab(world, definition, include_people=False, assets=None)
+        self.assertEqual(definition['start'], [2.5, 2.0, 0.0])
+        model = world.find("model[@name='bench_island']")
+        self.assertAlmostEqual(float(model.findtext('pose').split()[0]), 6.75)
+        self.assertGreater(len(model.findall('.//collision')), 0)
 
     def test_map_signature_ignores_appearance_and_dynamic_obstacles(self):
         world=self.world('normal');before=scene_signature(world)

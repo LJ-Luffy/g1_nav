@@ -17,6 +17,7 @@ bash scripts/start.sh config
 | [robot_models.yaml](robot_models.yaml) | G1官方URDF、关节映射与反馈校验 | 更换G1模型版本或核对关节反馈时 |
 | [bt/](bt/README.md) | Nav2单目标、多点行为树 | 修改任务流程时 |
 | [rviz/](rviz/README.md) | 建图和导航界面布局 | 调整显示时 |
+| [scenes/](scenes/README.md) | 三个仿真场景的尺寸、摆放、起点、工位与移动障碍 | 修改仿真布局时 |
 | [generated/](generated/README.md) | 启动实际读取的生成参数 | 查看，不直接修改 |
 
 ## hardware常用参数

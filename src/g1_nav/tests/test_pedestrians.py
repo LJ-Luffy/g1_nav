@@ -7,9 +7,9 @@ import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
 import numpy as np
-from g1_nav.simulation.scenes.pedestrian_routes import people_305,WanderRoute,walking_command,whole_map_graph,clear_segment
-from g1_nav.simulation.scenes.lab_scene import get_scene,add_lab
-from g1_nav.simulation.prepare import scene_signature,collision_projection,pose_matrix
+from g1_nav.simulation.scenes.routes import people_305,WanderRoute,walking_command,whole_map_graph,clear_segment
+from g1_nav.simulation.scenes.scene import get_scene,add_lab
+from g1_nav.simulation.maps import scene_signature,collision_projection,pose_matrix
 
 
 class PedestrianTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class PedestrianTests(unittest.TestCase):
             self.assertFalse(clear_segment(self.graph,(x-.02,5.1),(x+.02,5.1)))
 
     def test_actor_node_reads_sdf_world_from_runtime_cache(self):
-        from g1_nav.simulation.scenes.pedestrians import Pedestrians,Node
+        from g1_nav.simulation.scenes.moving_obstacles import Pedestrians,Node
         with tempfile.TemporaryDirectory() as directory:
             cache=Path(directory);sdf=ET.Element('sdf');sdf.append(self.world)
             ET.ElementTree(sdf).write(cache/'lab.sdf')

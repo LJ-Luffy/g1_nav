@@ -216,7 +216,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
 bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
 ```
 
-305导航默认有两个随机移动的简单障碍：橙色圆柱模拟行人，蓝色矮长方体模拟移动机器人。两者均可在全图可通行区域移动、穿门往返实验室和走廊；可加 `pedestrian_seed:=17` 改变随机去向。场景代码入口见[仿真说明](src/g1_nav/simulation/README.md#场景源文件)。
+305导航默认有两个随机移动的简单障碍：橙色圆柱模拟行人，蓝色矮长方体模拟移动机器人。两者均可在全图可通行区域移动、穿门往返实验室和走廊；可加 `pedestrian_seed:=17` 改变随机去向。布局配置位于[config/scenes/](config/scenes/README.md)，场景代码入口见[仿真说明](src/g1_nav/simulation/README.md#场景源文件)。
 
 每次运行一条，Ctrl+C退出。两引擎共用 `maps/simulation_305/` 的传感器SLAM地图；普通、复杂场景也分别共用 `maps/simulation_normal/` 和 `maps/simulation_complex/`。场景变动后需[重新建图保存](src/g1_nav/simulation/README.md#建图与保存)。
 

@@ -101,7 +101,7 @@ bash scripts/start.sh simulation obstacle mobile_robot 6 3
 
 ## 305实测布局实验室
 
-布局来自 `maps/305/305.pcd`，由 `maps/305/layout.yaml` 定义。三扇向室内开启的玻璃双开门及门间观察窗位于走廊侧长墙；实验台、自动化工位和仪器按可见包围尺寸放置，左侧两台之间的过道垂直于门墙。天花、框架及缺扫部分按测量补建，具体设备型号仅作参考。预览图隐藏天花以便查看室内；走廊外侧墙仅在三维观察窗口中透明，雷达扫描和物理碰撞仍是实体墙；实验室分隔墙保持不透明，玻璃门窗保留透明材质。高处六边形装饰不建模。原扫描中的两台移动机器人和用户确认空地的低位回波已移除。
+布局来自 `maps/305/305.pcd`，由 `config/scenes/305.yaml` 定义。三扇向室内开启的玻璃双开门及门间观察窗位于走廊侧长墙；实验台、自动化工位和仪器按可见包围尺寸放置，左侧两台之间的过道垂直于门墙。天花、框架及缺扫部分按测量补建，具体设备型号仅作参考。预览图隐藏天花以便查看室内；走廊外侧墙仅在三维观察窗口中透明，雷达扫描和物理碰撞仍是实体墙；实验室分隔墙保持不透明，玻璃门窗保留透明材质。高处六边形装饰不建模。原扫描中的两台移动机器人和用户确认空地的低位回波已移除。
 
 ```bash
 bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
@@ -182,7 +182,9 @@ bash scripts/start.sh simulation route patrol
 
 启动检查算法配置差异，记录到缓存中的 `configuration_check.json`。模型近似及配置核对范围见[设计原理](../../../设计原理.md#仿真模型与资源约束)。仿真成功不能替代实机验证。
 
-RViz目标30 FPS。整套仿真内存最多5 GiB、CPU最多4个逻辑核；导出最多2 GiB，并为桌面预留内存。不足时会拒绝启动。复杂场景卡顿时先去掉 `gui:=true`、关闭其他大内存程序；`rviz:=false` 不会停掉Gazebo雷达所需的渲染。
+Gazebo自动合并同一物体内材质相同的不透明方盒表面，减少雷达和窗口的渲染开销，保留尺寸、碰撞体及原始仪器网格。生成的OBJ位于本次缓存的 `rendering/`；无需重新建图或增加启动参数。
+
+Gazebo窗口与RViz目标30 FPS。整套仿真内存最多5 GiB；Gazebo的CPU预算最多8核，MuJoCo最多4核，实际使用量取决于负载和可用核心。导出最多2 GiB，并为桌面预留内存。不足时会拒绝启动。复杂场景卡顿时先去掉 `gui:=true`、关闭其他大内存程序；`rviz:=false` 不会停掉Gazebo雷达所需的渲染。
 
 混合显卡电脑检测到已加载的NVIDIA驱动时，仿真三维进程和RViz优先使用独显；无独显则使用系统默认。只影响本次程序，不切换桌面。若需手动使用系统显卡，可在命令前加 `__NV_PRIME_RENDER_OFFLOAD=0`。大型详细场景可能慢于真实时间，测试脚本的墙钟超时与导航失败需区分；建议优先用MuJoCo测试关节步态。
 
@@ -196,27 +198,32 @@ RViz目标30 FPS。整套仿真内存最多5 GiB、CPU最多4个逻辑核；导�
 
 ## 场景源文件
 
-`maps/simulation_*/` 是地图数据，共用场景代码在 `src/g1_nav/simulation/scenes/`，两个后端使用同一布局。
+三个场景的布局均在[config/scenes](../../../config/scenes/README.md)，Gazebo与MuJoCo使用同一份配置：
 
-| 场景 | 源文件 |
+| 场景 | 布局配置 |
 |---|---|
-| 普通、复杂实验室 | [lab_scene.py](scenes/lab_scene.py)：`get_scene`、`_add_normal`、`_add_complex` |
-| 305实验室 | [maps/305/layout.yaml](../../../maps/305/layout.yaml) 的测量布局 + [scanned_lab.py](scenes/scanned_lab.py) |
-| 305动态障碍 | [pedestrian_routes.py](scenes/pedestrian_routes.py) 的形状、全图可行走区域与随机路线 + [pedestrians.py](scenes/pedestrians.py) 的移动控制 |
+| 普通实验室 | [normal.yaml](../../../config/scenes/normal.yaml) |
+| 复杂实验室 | [complex.yaml](../../../config/scenes/complex.yaml) |
+| 305实验室 | [305.yaml](../../../config/scenes/305.yaml) |
+
+尺寸、起点、工位和动态障碍设置均在对应YAML；共用模型和运行算法在下列代码中。
 
 ## 文件索引
 
-| 文件 | 职责 |
+| 位置 | 职责 |
 |---|---|
 | [simulation.launch.py](../bringup/simulation.launch.py) | 后端、任务与进程启动 |
-| [lab_scene.py](scenes/lab_scene.py) / [lab.sdf](scenes/lab.sdf) | 实验室布局、物体与基础世界 |
-| [lab_assets.py](assets/lab_assets.py) / [lab_assets.json](assets/lab_assets.json) | 仪器资产下载、校验与转换 |
-| [prepare.py](prepare.py) | 场景、先验地图及运行参数准备 |
-| [scanned_lab.py](scenes/scanned_lab.py) | 305实测布局建模及扫描导航地图导出 |
-| [bridge.py](bridge.py) | 传感器适配、手动控制、保存及障碍操作 |
-| [scenarios.py](scenarios.py) / [pedestrians.py](scenes/pedestrians.py) | 目标对照序列 / 动态障碍移动 |
-| [locomotion.py](backends/locomotion.py) / [mujoco_bridge.py](backends/mujoco_bridge.py) | 步态环境与模型 / 动力学、传感器和ROS接口 |
+| [prepare.py](prepare.py) | 组织场景、模型、地图和运行配置的准备 |
+| [robot.py](robot.py) | G1模型、雷达、IMU与采样频率 |
+| [maps.py](maps.py) | 场景碰撞投影、二维图、三维先验图和几何校验 |
+| [scenes/](scenes/README.md) | 场景读取、公共物体、305建模和动态障碍 |
+| [assets/](assets/README.md) | 仪器素材及策略清单 |
+| [bridge.py](bridge.py) | Gazebo传感器适配、手动控制、地图保存及障碍操作 |
+| [tasks.py](tasks.py) | 自动目标序列与测试任务 |
+| [truth_reference.py](truth_reference.py) | 供评价使用的仿真世界与SLAM地图坐标对应 |
+| [rendering/](rendering/README.md) | 图形环境和305走廊观察视图 |
+| [backends/](backends/README.md) | MuJoCo策略和动力学 |
+| [import_scan.py](../mapping/import_scan.py) | 原始扫描清理与305实测地图导出 |
 | [gazebo_visuals.cpp](../../g1_navigation/src/simulation/gazebo_visuals.cpp) | Gazebo外观更新 |
-| [display.py](backends/display.py) | 305走廊外墙仅显示透明，传感器和碰撞保持实体 |
 
-离线检查使用 `bash scripts/start.sh test`，结果自动保存到 `logs/development/`。场景定义见 [scenes/](scenes/README.md)，MuJoCo与Gazebo适配关系见 [backends/](backends/README.md)，资源清单见 [assets/](assets/README.md)。
+离线检查使用 `bash scripts/start.sh test`，结果保存到logs/development。运行命令和停止方式见上文；修改布局后重新启动仿真，不直接编辑缓存文件。

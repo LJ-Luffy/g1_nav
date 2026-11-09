@@ -116,13 +116,13 @@ PY
         g1_simulation_limited_exec 2048 200 /usr/bin/python3 -m g1_nav.simulation.assets.lab_assets "$@"
       fi
       if [[ "$g1_sim_setup_mode" == scan ]]; then
-        g1_simulation_limited_exec 4096 200 /usr/bin/python3 -m g1_nav.simulation.scenes.scanned_lab "$@"
+        g1_simulation_limited_exec 4096 200 /usr/bin/python3 -m g1_nav.mapping.import_scan "$@"
       fi
       g1_simulation_limited_exec 2048 200 /usr/bin/python3 -m g1_nav.simulation.backends.locomotion "$@"
     fi
     if [[ "${1:-}" == route ]]; then
       shift
-      exec /usr/bin/python3 -m g1_nav.simulation.scenarios "$@"
+      exec /usr/bin/python3 -m g1_nav.simulation.tasks "$@"
     fi
     if [[ "${1:-}" == obstacle || "${1:-}" == drive || "${1:-}" == save ]]; then
       if [[ "$1" == save ]]; then
@@ -134,7 +134,16 @@ PY
     mkdir -p "$HOME/.cache/g1_nav/simulation"
     exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
     flock -n 9 || { echo '仿真已经运行，请先关闭上一套。' >&2; exit 1; }
-    g1_simulation_limited_exec 5120 400 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;
+    # Gazebo's sensor rendering and ROS processes can use separate cores.
+    # MuJoCo keeps its existing budget; quotas are ceilings, not reservations.
+    g1_simulation_cpu_quota=800
+    for g1_simulation_arg in "$@"; do
+      case "$g1_simulation_arg" in
+        backend:=gazebo) g1_simulation_cpu_quota=800 ;;
+        backend:=mujoco) g1_simulation_cpu_quota=400 ;;
+      esac
+    done
+    g1_simulation_limited_exec 5120 "$g1_simulation_cpu_quota" /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;
   camera)
     # 独立相机入口：PC2 服务与导航分开管理，退出导航不等于停止 PC2 相机。
     source /opt/ros/humble/setup.bash

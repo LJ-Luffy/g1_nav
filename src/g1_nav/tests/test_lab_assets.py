@@ -9,8 +9,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from g1_nav.simulation.assets import lab_assets
-from g1_nav.simulation.scenes.scanned_lab import _measured_asset
-from g1_nav.simulation.prepare import collision_projection, pose_matrix
+from g1_nav.simulation.scenes.lab_305 import _measured_asset
+from g1_nav.simulation.maps import collision_projection,pose_matrix
 
 
 @unittest.skipUnless(importlib.util.find_spec('trimesh'), 'run with the asset converter environment')

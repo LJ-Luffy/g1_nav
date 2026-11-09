@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from g1_nav.simulation.prepare import SENSOR_MODEL
+from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.configuration.common import expand_config, sensor_in_base
 
 

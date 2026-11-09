@@ -120,7 +120,7 @@ def resolve(args):
     config_path=args.config or ROOT/'config/hardware.yaml'
     map_yaml=args.map_yaml
     if args.simulation:
-        from g1_nav.simulation.scenarios import active_simulation
+        from g1_nav.simulation.tasks import active_simulation
         from g1_nav.simulation.bridge import DDS_URI
         state,cache=active_simulation(require_scene_map=False)
         config_path=cache/'config/hardware.yaml';map_yaml=cache/'maps'/state['map_name']/'map.yaml'

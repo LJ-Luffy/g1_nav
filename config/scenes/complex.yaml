@@ -1,0 +1,341 @@
+# 复杂实验室；长度单位米，yaw及pose朝向单位弧度。
+version: 1
+label: 复杂实验室
+scene:
+  width: 24.0
+  height: 16.0
+  start: [2.0, 2.0, 0.0]
+  wall_height: 2.8
+  wall_thickness: 0.15
+stations:
+- name: 实验区1中央台
+  pose: [4.0, 6.65, 1.5707963267948966]
+- name: 实验区2中央台
+  pose: [12.0, 6.65, 1.5707963267948966]
+- name: 实验区3中央台
+  pose: [20.0, 6.65, 1.5707963267948966]
+people:
+- name: person_1
+  start: [5.7, 2.0]
+  speed: 0.42
+  pause: 0.8
+  color: [0.9, 0.38, 0.1, 1.0]
+  waypoints:
+  - [5.7, 2.0]
+  - [5.7, 4.2]
+- name: person_2
+  start: [12.0, 9.6]
+  speed: 0.45
+  pause: 0.8
+  color: [0.1, 0.35, 0.85, 1.0]
+  waypoints:
+  - [12.0, 9.6]
+  - [12.0, 10.8]
+- name: person_3
+  start: [20.5, 4.5]
+  speed: 0.38
+  pause: 1.0
+  color: [0.12, 0.55, 0.25, 1.0]
+  waypoints:
+  - [20.5, 4.5]
+  - [20.5, 6.5]
+partitions:
+- x: 8.0
+  thickness: 0.12
+  segments:
+  - [0.15, 4.5]
+  - [6.5, 9.5]
+  - [11.5, 15.85]
+- x: 16.0
+  thickness: 0.12
+  segments:
+  - [0.15, 4.5]
+  - [6.5, 9.5]
+  - [11.5, 15.85]
+objects:
+- type: bench
+  name: bench_1_south
+  x: 4.0
+  y: 1.1
+  sx: 3.0
+  sy: 1.0
+  yaw: 0.0
+- type: bench
+  name: bench_1_island
+  x: 4.0
+  y: 8.0
+  sx: 4.0
+  sy: 1.2
+  yaw: 0.0
+- type: bench
+  name: bench_1_north
+  x: 4.0
+  y: 12.0
+  sx: 3.5
+  sy: 1.2
+  yaw: 0.0
+- type: cabinet
+  name: hood_base_1
+  x: 1.2000000000000002
+  y: 13.8
+  sx: 1.6
+  sy: 0.9
+  height: 0.9
+  yaw: 0.0
+- type: instrument
+  name: fume_hood_1
+  key: esco_efa5uduvw
+  x: 1.2000000000000002
+  y: 13.8
+  z: 0.9
+  yaw: 0.0
+- type: cabinet
+  name: reagent_cabinet_1
+  x: 6.0
+  y: 14.9
+  sx: 1.5
+  sy: 0.7
+  height: 1.8
+  yaw: 0.0
+- type: instrument
+  name: balance_1
+  key: mt_xpr204e
+  x: 4.0
+  y: 12.0
+  z: 0.9
+  yaw: 0.0
+- type: instrument
+  name: hotplate_1
+  key: ika_plate_rctdigital
+  x: 4.6
+  y: 8.0
+  z: 0.9
+  yaw: 0.0
+- type: bottles
+  name: reagents_1
+  x: 3.5
+  y: 8.3
+  z: 0.9
+- type: box
+  name: chemical_bath_1
+  x: 6.5
+  y: 12.0
+  z: 0.2
+  sx: 0.8
+  sy: 0.8
+  sz: 0.4
+  color: [0.1, 0.42, 0.55, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+  gravity: false
+- type: marking
+  name: hazard_marking_1
+  x: 4.0
+  y: 9.0
+  sx: 4.0
+  sy: 0.08
+  color: [0.92, 0.7, 0.08, 1.0]
+- type: bench
+  name: bench_2_south
+  x: 12.0
+  y: 1.1
+  sx: 3.0
+  sy: 1.0
+  yaw: 0.0
+- type: bench
+  name: bench_2_island
+  x: 12.0
+  y: 8.0
+  sx: 4.0
+  sy: 1.2
+  yaw: 0.0
+- type: bench
+  name: bench_2_north
+  x: 12.0
+  y: 12.0
+  sx: 3.5
+  sy: 1.2
+  yaw: 0.0
+- type: cabinet
+  name: hood_base_2
+  x: 9.2
+  y: 13.8
+  sx: 1.6
+  sy: 0.9
+  height: 0.9
+  yaw: 0.0
+- type: instrument
+  name: fume_hood_2
+  key: esco_efa5uduvw
+  x: 9.2
+  y: 13.8
+  z: 0.9
+  yaw: 0.0
+- type: cabinet
+  name: reagent_cabinet_2
+  x: 14.0
+  y: 14.9
+  sx: 1.5
+  sy: 0.7
+  height: 1.8
+  yaw: 0.0
+- type: instrument
+  name: balance_2
+  key: mt_xpr204e
+  x: 12.0
+  y: 12.0
+  z: 0.9
+  yaw: 0.0
+- type: instrument
+  name: hotplate_2
+  key: ika_plate_rctdigital
+  x: 12.6
+  y: 8.0
+  z: 0.9
+  yaw: 0.0
+- type: bottles
+  name: reagents_2
+  x: 11.5
+  y: 8.3
+  z: 0.9
+- type: box
+  name: chemical_bath_2
+  x: 14.5
+  y: 12.0
+  z: 0.2
+  sx: 0.8
+  sy: 0.8
+  sz: 0.4
+  color: [0.1, 0.42, 0.55, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+  gravity: false
+- type: marking
+  name: hazard_marking_2
+  x: 12.0
+  y: 9.0
+  sx: 4.0
+  sy: 0.08
+  color: [0.92, 0.7, 0.08, 1.0]
+- type: bench
+  name: bench_3_south
+  x: 20.0
+  y: 1.1
+  sx: 3.0
+  sy: 1.0
+  yaw: 0.0
+- type: bench
+  name: bench_3_island
+  x: 20.0
+  y: 8.0
+  sx: 4.0
+  sy: 1.2
+  yaw: 0.0
+- type: bench
+  name: bench_3_north
+  x: 20.0
+  y: 12.0
+  sx: 3.5
+  sy: 1.2
+  yaw: 0.0
+- type: cabinet
+  name: hood_base_3
+  x: 17.2
+  y: 13.8
+  sx: 1.6
+  sy: 0.9
+  height: 0.9
+  yaw: 0.0
+- type: instrument
+  name: fume_hood_3
+  key: esco_efa5uduvw
+  x: 17.2
+  y: 13.8
+  z: 0.9
+  yaw: 0.0
+- type: cabinet
+  name: reagent_cabinet_3
+  x: 22.0
+  y: 14.9
+  sx: 1.5
+  sy: 0.7
+  height: 1.8
+  yaw: 0.0
+- type: instrument
+  name: balance_3
+  key: mt_xpr204e
+  x: 20.0
+  y: 12.0
+  z: 0.9
+  yaw: 0.0
+- type: instrument
+  name: hotplate_3
+  key: ika_plate_rctdigital
+  x: 20.6
+  y: 8.0
+  z: 0.9
+  yaw: 0.0
+- type: bottles
+  name: reagents_3
+  x: 19.5
+  y: 8.3
+  z: 0.9
+- type: box
+  name: chemical_bath_3
+  x: 22.5
+  y: 12.0
+  z: 0.2
+  sx: 0.8
+  sy: 0.8
+  sz: 0.4
+  color: [0.1, 0.42, 0.55, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+  gravity: false
+- type: marking
+  name: hazard_marking_3
+  x: 20.0
+  y: 9.0
+  sx: 4.0
+  sy: 0.08
+  color: [0.92, 0.7, 0.08, 1.0]
+- type: cabinet
+  name: storage_rack
+  x: 22.8
+  y: 2.0
+  sx: 0.8
+  sy: 2.0
+  height: 2.0
+  yaw: 0.0
+- type: cylinder
+  name: eyewash
+  x: 1.1
+  y: 10.0
+  z: 0.45
+  radius: 0.18
+  length: 0.9
+  color: [0.35, 0.38, 0.4, 1.0]
+  yaw: 0.0
+  static: true
+  collision: true
+- type: cart
+  x: 14.0
+  y: 8.8
+- type: chair
+  x: 4.0
+  y: 3.8
+  z: 0.45
+test_routes:
+  basic:
+  - [6.6, 4.0, 0.0]
+  - [12.0, 6.4, 1.5707963267948966]
+  - [20.0, 10.5, 3.141592653589793]
+  patrol:
+  - [6.6, 5.5, 0.0]
+  - [13.5, 10.5, 0.0]
+  - [21.0, 10.5, 3.141592653589793]
+  - [18.0, 5.0, 3.141592653589793]
+  - [2.0, 2.0, 0.0]

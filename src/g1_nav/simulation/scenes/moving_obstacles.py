@@ -16,8 +16,8 @@ from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 
-from g1_nav.simulation.scenes.lab_scene import get_scene
-from g1_nav.simulation.scenes.pedestrian_routes import WanderRoute, walking_command, whole_map_graph
+from g1_nav.simulation.scenes.scene import get_scene
+from g1_nav.simulation.scenes.routes import WanderRoute, walking_command, whole_map_graph
 
 
 class Pedestrians(Node):

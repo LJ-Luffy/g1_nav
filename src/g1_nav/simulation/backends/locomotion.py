@@ -57,7 +57,7 @@ def prepare_model(cache, with_viewer=False):
     from ament_index_python.packages import get_package_share_directory
     from g1_nav.configuration.common import rotation_from_rpy
     from g1_nav.robot.unitree_joint_state_bridge import load_profile
-    from g1_nav.simulation.prepare import pose_matrix
+    from g1_nav.simulation.maps import pose_matrix
     assets, _ = policy_assets()
     hardware = yaml.safe_load((cache/'config/hardware.yaml').read_text())
     profile = load_profile(ROOT/'config/robot_models.yaml', 'g1_29dof_rev_1_0')
