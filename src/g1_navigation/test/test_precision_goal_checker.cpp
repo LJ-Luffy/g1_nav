@@ -7,6 +7,7 @@
 #include <pluginlib/class_loader.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include "../src/precision_control.hpp"
+#include "../src/navigation_recovery_geometry.hpp"
 
 class PrecisionPlugin : public testing::Test {
  protected:
@@ -45,12 +46,17 @@ class PrecisionPlugin : public testing::Test {
     node->declare_parameter("FollowPath.vx_std",.12);
     node->declare_parameter("FollowPath.vy_std",.10);
     node->declare_parameter("FollowPath.wz_std",.16);
+    node->declare_parameter("escape_body_footprint",std::string("[[0.1,0.225],[0.1,-0.225],[-0.1,-0.225],[-0.1,0.225]]"));
     // These are the critics active inside the real configuration's final
     // 15 cm. Path and forward-preference critics have already faded out.
     node->declare_parameter("FollowPath.critics",std::vector<std::string>{
         "ConstraintCritic","CostCritic","GoalCritic","GoalAngleCritic","TwirlingCritic","G1MotionCritic"});
     node->declare_parameter("FollowPath.TwirlingCritic.cost_weight",1.);
     node->declare_parameter("FollowPath.CostCritic.consider_footprint",true);
+    node->declare_parameter("FollowPath.GoalCritic.cost_weight",5.);
+    node->declare_parameter("FollowPath.GoalCritic.threshold_to_consider",1.4);
+    node->declare_parameter("FollowPath.GoalAngleCritic.cost_weight",3.);
+    node->declare_parameter("FollowPath.GoalAngleCritic.threshold_to_consider",.15);
     auto map=std::make_shared<nav2_costmap_2d::Costmap2DROS>("trim_regression_map");
     map->set_parameters({rclcpp::Parameter("global_frame","odom"),
         rclcpp::Parameter("plugins",std::vector<std::string>{"inflation_layer"}),
@@ -163,7 +169,7 @@ TEST_F(PrecisionPlugin, StationaryOutsideToleranceMustNeverBecomeSuccessful) {
   }
 }
 
-TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteWalkingDeadbandAndDelay) {
+TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteLowSpeedAttenuationAndDelay) {
   auto map=tracking();target();
   double x=.11;bool reached=false;geometry_msgs::msg::Twist measured;
   std::deque<geometry_msgs::msg::Twist> queued(2);
@@ -171,8 +177,12 @@ TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteWalkingDeadbandAndDelay
     const auto c=command(80.+i*.1,x,0.,0.,measured);
     reached=checker->isGoalReached(pose(x,0.),pose(0.,0.),measured);
     queued.push_back(c);const auto applied=queued.front();queued.pop_front();
-    measured=geometry_msgs::msg::Twist();
-    if(std::hypot(applied.linear.x,applied.linear.y)>=.08)measured=applied;
+    measured=applied;
+    // The active MuJoCo policy uses continuous gait amplitude below 0.1,
+    // rather than a binary 0.11 m/s movement floor. Retain attenuation and
+    // transport delay here; native joint simulation checks the actual plant.
+    const double response=std::min(1.,std::hypot(applied.linear.x,applied.linear.y)/.1);
+    measured.linear.x*=response;measured.linear.y*=response;
     x+=measured.linear.x*.1;
     EXPECT_GT(x,-.05); // A delayed last step must not walk through the goal.
   }
@@ -180,11 +190,76 @@ TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteWalkingDeadbandAndDelay
   finish(map);
 }
 
+TEST_F(PrecisionPlugin, NativeTrackingCrossesANarrowDoorWithDelayAndLowSpeedAttenuation) {
+  auto map=tracking();target(1.2);auto* costs=map->getCostmap();
+  for(unsigned my=0;my<costs->getSizeInCellsY();++my)
+    for(unsigned mx=0;mx<costs->getSizeInCellsX();++mx) {
+      double wx,wy;costs->mapToWorld(mx,my,wx,wy);
+      if(wx>=.4&&wx<=.7&&std::abs(wy)>=.4)costs->setCost(mx,my,254);
+    }
+  g1_navigation::recovery::Grid grid;grid.width=costs->getSizeInCellsX();grid.height=costs->getSizeInCellsY();
+  grid.resolution=costs->getResolution();grid.x=costs->getOriginX();grid.y=costs->getOriginY();
+  grid.occupied=254;grid.unknown=255;grid.cells.assign(costs->getCharMap(),costs->getCharMap()+grid.width*grid.height);
+  const std::vector<g1_navigation::recovery::Point> body{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  geometry_msgs::msg::Twist measured,smoothed;std::deque<geometry_msgs::msg::Twist> queued(2);
+  double x=0.,y=0.,yaw=0.;bool reached=false;
+  for(int i=0;i<180&&!reached;++i) {
+    const auto c=command(120.+i*.1,x,y,yaw,measured);
+    reached=checker->isGoalReached(pose(x,y,yaw),pose(1.2,0.),measured);
+    smoothed.linear.x+=std::clamp(c.linear.x-smoothed.linear.x,-.05,.05);
+    smoothed.linear.y+=std::clamp(c.linear.y-smoothed.linear.y,-.04,.04);
+    smoothed.angular.z+=std::clamp(c.angular.z-smoothed.angular.z,-.05,.05);
+    queued.push_back(smoothed);const auto applied=queued.front();queued.pop_front();
+    measured=applied;
+    const double response=std::min(1.,std::hypot(measured.linear.x,measured.linear.y)/.1);
+    measured.linear.x*=response;measured.linear.y*=response;
+    x+=(std::cos(yaw)*measured.linear.x-std::sin(yaw)*measured.linear.y)*.1;
+    y+=(std::sin(yaw)*measured.linear.x+std::cos(yaw)*measured.linear.y)*.1;
+    yaw+=measured.angular.z*.1;
+    EXPECT_TRUE(g1_navigation::recovery::poseFree(grid,body,x,y,yaw));
+  }
+  EXPECT_TRUE(reached);EXPECT_LT(std::hypot(x-1.2,y),.05);finish(map);
+}
+
+TEST_F(PrecisionPlugin, ConfiguredFiveCentimetreGoalDoesNotHideASmallerArrivalCircle) {
+  auto map=tracking();target();bool reached=false;
+  for(int i=0;i<=10;++i) {
+    const auto c=command(80.+i*.1,.035,0.,0.,stopped);
+    EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);
+    reached|=checker->isGoalReached(pose(.035,0.),pose(0.,0.),stopped);
+  }
+  EXPECT_TRUE(reached);finish(map);
+}
+
 TEST_F(PrecisionPlugin, LastPositionCorrectionRetainsYawFeedback) {
   auto map=tracking();target(0.,0.,.15);
   const auto c=command(80.,-.11,0.,0.,stopped);
   EXPECT_GT(c.linear.x,0.);EXPECT_GT(c.angular.z,0.);
   EXPECT_LE(std::hypot(c.linear.x,c.linear.y),.12);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ExactOrOneCentimetrePositionStillCompletesTheFinalHeading) {
+  auto map=tracking();target(0.,0.,1.2);
+  for(int i=0;i<6;++i) {
+    const auto c=command(80.+i*.1,i%2?.01:0.,0.,0.,stopped);
+    // Position is already good. Keep turning without inventing an XY step
+    // or handing the unfinished heading back to path tracking every cycle.
+    EXPECT_NEAR(c.linear.x,0.,1e-8);EXPECT_NEAR(c.linear.y,0.,1e-8);
+    EXPECT_GT(c.angular.z,0.);
+    EXPECT_FALSE(checker->isGoalReached(pose(0.,0.),pose(0.,0.,1.2),stopped));
+  }
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ClosingCanLeaveAnExistingPaddingOverlapTowardItsFreeStand) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,0.);
+  geometry_msgs::msg::Twist c;
+  ASSERT_NO_THROW(c=command(80.,.755,0.,0.,stopped));
+  EXPECT_LT(c.linear.x,0.);
+  EXPECT_LE(std::abs(c.angular.z),.12);
   finish(map);
 }
 
@@ -211,13 +286,56 @@ TEST_F(PrecisionPlugin, TightGoalTurnsInRoomAndCompensatesTranslationalDrift) {
   finish(map);
 }
 
-TEST_F(PrecisionPlugin, AcceptablePoseBrakesWithoutDemandingMoreYawOrTranslation) {
-  auto map=tracking();target();
+TEST_F(PrecisionPlugin, FreeGoalContinuesTrackingInsteadOfHoldingAnEarlyTurningAnchor) {
+  auto map=tracking();target(.6,0.,M_PI_2);
+  geometry_msgs::msg::Twist moving;moving.linear.x=.2;
+  geometry_msgs::msg::Twist c;
+  for(int i=0;i<4;++i)c=command(80.+i*.1,.02*i,0.,0.,moving);
+  EXPECT_GT(c.linear.x,.01); // Continue the open approach while steering.
+  EXPECT_LT(std::abs(c.angular.z),.15); // Do not pursue the final yaw out here.
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ConstrainedStandUsesFullToleranceAndCompletesItsStop) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI_2);
   geometry_msgs::msg::Twist moving;moving.linear.y=.07;moving.angular.z=.05;
-  const auto c=command(40.,.045,0.,.09,moving);
+  const auto c=command(40.,.605,0.,M_PI_2+.09,moving);
   EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);EXPECT_DOUBLE_EQ(c.angular.z,0.);
   // Stopping is not success while the measured robot is still moving.
-  EXPECT_FALSE(checker->isGoalReached(pose(.045,0.,.09),pose(0.,0.),moving));
+  EXPECT_FALSE(checker->isGoalReached(pose(.605,0.,M_PI_2+.09),pose(.65,0.,M_PI_2),moving));
+  bool reached=false;
+  for(int i=1;i<=10;++i) {
+    command(40.+i*.1,.605,0.,M_PI_2+.09,stopped);
+    reached|=checker->isGoalReached(pose(.605,0.,M_PI_2+.09),pose(.65,0.,M_PI_2),stopped);
+  }
+  EXPECT_TRUE(reached); // A 4.5 cm legal offset must not be forced into 3 cm.
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ExistingYawToleranceCanReclaimTheRequestedCentreBesideAWall) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.72,0.,.10);
+  // Exact requested yaw clips the wall. A 0.05 rad adjustment fits the
+  // centre and stays inside the original 0.1 rad heading tolerance.
+  const auto c=command(80.,.71,-.09,0.,stopped);
+  EXPECT_GT(c.linear.x,0.);
+  EXPECT_GT(c.linear.y,0.);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ConstrainedPrealignmentLeavesYawRoomAfterChoosingAStand) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.72,0.,.10);
+  command(80.,.2,0.,.7,stopped);
+  // The selected heading uses 0.05 rad of the 0.1 rad arrival tolerance.
+  // Another 0.05 rad turn error would consume the entire remaining margin.
+  const auto c=command(80.1,.2,0.,.09,stopped);
+  EXPECT_NEAR(c.linear.x,0.,1e-6);EXPECT_NEAR(c.linear.y,0.,1e-6);
+  EXPECT_LT(c.angular.z,-.05);
   finish(map);
 }
 
@@ -235,6 +353,30 @@ TEST_F(PrecisionPlugin, ExcursionResumesFeedbackWithoutASecondSettleTimer) {
   const auto c=command(40.9,.065,0.,.02,stopped);EXPECT_LT(c.linear.x,0.);
   target(.3);const auto fresh=command(41.,.035,0.,.02,stopped);
   EXPECT_GT(std::hypot(fresh.linear.x,fresh.linear.y)+std::abs(fresh.angular.z),0.);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, BrakingExcursionDoesNotRestartWalkingBeforeMotionEnds) {
+  auto map=tracking();target();
+  auto c=command(60.,.025,0.,0.,stopped);
+  EXPECT_DOUBLE_EQ(c.linear.x,0.);
+  geometry_msgs::msg::Twist coasting;coasting.linear.x=.06;
+  for(int i=1;i<=5;++i) {
+    target(); // Normal periodic replans retain the same braking decision.
+    c=command(60.+i*.1,.056,0.,0.,coasting);
+    EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);
+    EXPECT_FALSE(checker->isGoalReached(pose(.056,0.),pose(0.,0.),coasting));
+  }
+  bool reached=false;
+  for(int i=6;i<=16;++i) {
+    c=command(60.+i*.1,.022,0.,0.,stopped);
+    EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);
+    reached|=checker->isGoalReached(pose(.022,0.),pose(0.,0.),stopped);
+  }
+  EXPECT_TRUE(reached);
+  c=command(61.7,.056,0.,0.,stopped);
+  EXPECT_LT(c.linear.x,0.); // A stopped excursion resumes position feedback.
+  EXPECT_FALSE(checker->isGoalReached(pose(.056,0.),pose(0.,0.),stopped));
   finish(map);
 }
 
@@ -260,6 +402,33 @@ TEST_F(PrecisionPlugin, BlockedCentreClosesTowardItsFreeStandAndKeepsOriginalArr
   // Being near the shifted stand cannot create another 5 cm arrival circle.
   command(80.1,.56,0.,M_PI_2,stopped);
   EXPECT_FALSE(checker->isGoalReached(pose(.56,0.,M_PI_2),pose(.65,0.,M_PI_2),stopped));
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ShiftedStandBrakesBeforeCrossingItsOwnTarget) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI_2);
+  geometry_msgs::msg::Twist c;
+  for(int i=0;i<8;++i)c=command(90.+i*.1,.595,.005,M_PI_2,stopped);
+  // Still outside the original arrival circle, but only millimetres from
+  // its free stand. Repeated replans must not ramp this into a full step.
+  EXPECT_GT(std::hypot(c.linear.x,c.linear.y),0.);
+  EXPECT_LT(std::hypot(c.linear.x,c.linear.y),.08);
+  EXPECT_FALSE(checker->isGoalReached(pose(.595,.005,M_PI_2),pose(.65,0.,M_PI_2),stopped));
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ClearedTemporaryObstacleReclaimsArrivalRoomFromCachedStand) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI_2);
+  for(int i=0;i<8;++i)command(90.+i*.1,.595,.005,M_PI_2,stopped);
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,0);
+  geometry_msgs::msg::Twist c;
+  for(int i=0;i<8;++i)c=command(91.+i*.1,.595,.005,M_PI_2,stopped);
+  EXPECT_GT(std::hypot(c.linear.x,c.linear.y),.10);
+  EXPECT_LT(c.linear.y,0.); // Toward the now-free original centre.
   finish(map);
 }
 

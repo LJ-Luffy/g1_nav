@@ -64,6 +64,23 @@ class PedestrianTests(unittest.TestCase):
         for x in (-.88,.68,5.33,6.89,19.25,20.81):
             self.assertFalse(clear_segment(self.graph,(x-.02,5.1),(x+.02,5.1)))
 
+    def test_all_closed_doors_keep_each_actor_inside_its_reachable_region(self):
+        from g1_nav.simulation.scenes.lab_305 import set_door_states
+        world=ET.Element('world');add_lab(world,self.scene,include_people=False)
+        set_door_states(world,'closed')
+        with tempfile.TemporaryDirectory() as directory:
+            graph=whole_map_graph(world,Path(directory),self.scene)
+        for actor in people_305():
+            start=min(range(len(graph['nodes'])),key=lambda i:math.dist(graph['nodes'][i],actor['start']))
+            route=WanderRoute({**graph,'start':start},42)
+            for _ in range(15):
+                previous=route.current
+                for index in route.remaining:
+                    self.assertEqual(route.nodes[index][1]>4.65,actor['start'][1]>4.65)
+                    self.assertTrue(clear_segment(graph,route.nodes[previous],route.nodes[index]))
+                    previous=index
+                route.current=route.remaining[-1];route.new_trip()
+
     def test_actor_node_reads_sdf_world_from_runtime_cache(self):
         from g1_nav.simulation.scenes.moving_obstacles import Pedestrians,Node
         with tempfile.TemporaryDirectory() as directory:

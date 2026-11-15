@@ -1,6 +1,7 @@
 FROM ros:humble-ros-base-jammy
 SHELL ["/bin/bash", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
+ENV RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 RUN sed -i 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' /etc/apt/sources.list \
     && apt-get -o Acquire::Retries=3 update \
@@ -12,7 +13,7 @@ RUN sed -i 's|http://ports.ubuntu.com|https://ports.ubuntu.com|g' /etc/apt/sourc
     python3-opencv python3-matplotlib fonts-noto-cjk \
     ros-humble-ament-cmake-python ros-humble-navigation2 ros-humble-nav2-bringup \
     ros-humble-rtabmap-ros ros-humble-pcl-ros ros-humble-pcl-conversions \
-    ros-humble-robot-state-publisher ros-humble-rmw-fastrtps-cpp \
+    ros-humble-robot-state-publisher ros-humble-rmw-cyclonedds-cpp \
     ros-humble-rviz2 ros-humble-rviz-default-plugins \
     ros-humble-ament-cmake-gtest ros-humble-demo-nodes-cpp \
     && rm -rf /var/lib/apt/lists/*

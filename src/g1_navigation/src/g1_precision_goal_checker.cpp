@@ -35,8 +35,9 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
     if (!have_reference_ || !sameGoalReference(reference_,reference)) window_.reset();
     reference_=reference;have_reference_=true;reset_pending_=false;
   }
-  void setGoalError(double distance,double angle) override {
+  void setGoalError(double distance,double angle,double position_tolerance) override {
     observation_expected_=true;distance_=distance;angle_=angle;
+    observation_tolerance_=std::min(xy_,position_tolerance);
     observation_ready_=std::isfinite(distance+angle)&&distance>=0;
   }
   bool isGoalReached(const geometry_msgs::msg::Pose& query, const geometry_msgs::msg::Pose& goal,
@@ -51,7 +52,8 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
     const double angle = observation_expected_?angle_:tf2::getYaw(query.orientation)-tf2::getYaw(goal.orientation);
     const double distance=observation_expected_?distance_:
         std::hypot(query.position.x-goal.position.x,query.position.y-goal.position.y);
-    const bool valid = (!observation_expected_||observation_ready_) && distance <= xy_ &&
+    const double position_limit=observation_expected_?observation_tolerance_:xy_;
+    const bool valid = (!observation_expected_||observation_ready_) && distance <= position_limit &&
         std::abs(std::atan2(std::sin(angle), std::cos(angle))) <= yaw_ &&
         std::hypot(velocity.linear.x, velocity.linear.y) <= linear_ &&
         std::abs(velocity.angular.z) <= angular_;
@@ -61,7 +63,7 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
     if(!reached && std::isfinite(distance+angle) && distance<=2*xy_) {
       RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
           "到达确认中：位置 %.1f/%.1f cm，朝向 %.1f/%.1f deg，平移 %.3f/%.3f m/s，转向 %.3f/%.3f rad/s；连续合格 %.2f/%.2f s",
-          100*distance,100*xy_,180/M_PI*std::abs(std::remainder(angle,2*M_PI)),180/M_PI*yaw_,
+          100*distance,100*position_limit,180/M_PI*std::abs(std::remainder(angle,2*M_PI)),180/M_PI*yaw_,
           std::hypot(velocity.linear.x,velocity.linear.y),linear_,std::abs(velocity.angular.z),angular_,
           valid&&std::isfinite(window_.began)?now-window_.began:0.,duration_);
     }
@@ -88,7 +90,7 @@ class G1PrecisionGoalChecker final : public nav2_core::GoalChecker, public GoalR
   GoalReference reference_;
   bool have_reference_=false, reset_pending_=true, reported_=false;
   bool observation_expected_=false,observation_ready_=false;
-  double distance_=0.,angle_=0.;
+  double distance_=0.,angle_=0.,observation_tolerance_=0.;
   double xy_ = .1, yaw_ = .15, linear_ = .02, angular_ = .03, duration_ = .8;
 };
 }

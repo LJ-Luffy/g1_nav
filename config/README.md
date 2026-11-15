@@ -26,14 +26,14 @@ bash scripts/start.sh config
 |---|---|
 | `network_interface` / `host_ip` / `lidar_ip` | 电脑有线网卡 / 电脑IP / 雷达IP；系统IP需另行设置 |
 | `map_name` | 读取或保存 `maps/这个名称/` |
-| `robot_length` / `robot_width` | 机器人基础占用范围的总长、总宽，单位米 |
+| `robot_length` / `robot_width` | 二维规划名义框的总长、总宽，当前0.20×0.45 m；不是任意步态下的完整肢体外包 |
 | `collision_guard.padding` | 原始点保护边距，也用于生成规划与脱困保护轮廓 |
-| `inflation_radius` | 障碍周围增加绕行代价的半径，并非整圈禁止通行 |
-| `cost_scaling_factor` | 越大，代价越集中在障碍附近 |
+| `inflation_radius` | 当前0.60 m；障碍周围增加绕行代价的半径，并非整圈禁止通行 |
+| `cost_scaling_factor` | 当前5.0；越大，代价越集中在障碍附近 |
 | `obstacle_min_height` / `obstacle_max_height` | 用于实时避障的离地高度上下限，单位米 |
 | `gicp.min_height` / `gicp.max_height` | 用于GICP定位的离地高度上下限，单位米，独立于避障配置 |
 | `max_forward_speed` / `max_yaw_speed` | 前进m/s / 转向rad/s的上限，平均速度通常更低 |
-| `navigation.xy_goal_tolerance` / `yaw_goal_tolerance` | 脚下导航中心的位置误差（米）/ 最终朝向误差（弧度） |
+| `navigation.xy_goal_tolerance` / `yaw_goal_tolerance` | 脚下导航中心的位置误差（米）/ 最终朝向误差（弧度）；当前5 cm / 0.1 rad。控制与到达检查共用此范围；先完成刹停，再判断是否需要继续修正 |
 | `navigation.blocked_wait_timeout` | 堵路等待秒数，0为持续等待，可取消或换目标 |
 | `navigation.enable_backtrack_recovery` | 是否允许持续卡住后的多方向短移脱困 |
 | `evaluation.enabled` / `sample_rate` | 是否记录 / 每秒采样次数，不改变控制频率 |
@@ -54,7 +54,7 @@ bash scripts/start.sh config
 
 ## DDS选择
 
-`dds.navigation` 管建图、导航、RViz及本机图像发布；`dds.camera` 管PC2相机与网络接收。当前均为 `cyclonedds`。支持 `fastdds`，使用前需安装相应ROS RMW包。
+`dds.navigation` 管建图、导航、RViz及本机图像发布；`dds.camera` 管PC2相机与网络接收。两项统一设置为 `cyclonedds`，ROS中间件为 `rmw_cyclonedds_cpp`；无线配置入口也会在两端保持这两项一致。
 
 修改后生成配置并重启进程；相机还需执行 `bash scripts/start.sh camera restart`。宇树SDK所用原生Cyclone DDS安装路径由 `cyclonedds_prefix` 指定。
 

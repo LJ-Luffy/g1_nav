@@ -24,7 +24,10 @@ class GoalReferenceConsumer {
   virtual void setGoalReference(const GoalReference& reference)=0;
   // Controller and checker must use the SAME current pose/goal transform.
   // Invalidate at the beginning of every cycle, then supply current errors.
-  virtual void setGoalError(double distance,double yaw_error)=0;
+  // A closer free-space stopping target may tighten this cycle's bound;
+  // it never enlarges the configured arrival circle.
+  virtual void setGoalError(double distance,double yaw_error,
+      double position_tolerance=std::numeric_limits<double>::infinity())=0;
 };
 // A continuous interval, not a counter of successful (possibly stale) samples.
 struct ArrivalWindow {

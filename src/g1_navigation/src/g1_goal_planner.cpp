@@ -121,6 +121,10 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
             "Rectangular transit rejected a narrow shortcut; found detour after %u searches",attempt);
         return plan;
       }
+      RCLCPP_WARN_THROTTLE(logger_,*clock_,2000,
+          "Rectangular transit blocked: attempt=%u, samples=%zu, first=(%.3f,%.3f), start=(%.3f,%.3f), goal=(%.3f,%.3f), resolution=%.3f",
+          attempt,blocked.size(),blocked.front().first,blocked.front().second,
+          start.pose.position.x,start.pose.position.y,goal.pose.position.x,goal.pose.position.y,grid.resolution);
       if(attempt==4||std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()>.5)break;
       bool changed=false;
       for(const auto& p:blocked) {

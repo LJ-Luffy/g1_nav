@@ -140,6 +140,28 @@ def _glass_portal(world,door,height):
         for z in (.03,top-frame-.03):_part(panel,'edge_'+str(z),(0,0,z),(leaf,.05,.05),METAL)
         _part(panel,'pull_handle',(side*(leaf/2-.12),-.06,1.0),(.025,.035,.42),METAL,'cylinder')
 
+def set_door_states(world,mode='random',seed=None):
+    """Set initial physical leaf poses; the open-door mapping reference is unchanged."""
+    import random
+    import secrets
+    from g1_nav.simulation.scenes.scene import load_layout
+    from g1_nav.simulation.scenes.objects import _pose
+    if mode not in ('open','closed','random'):
+        raise ValueError('doors 只能为 auto/open/closed/random')
+    if mode=='random' and seed is None:seed=secrets.randbelow(2**31)
+    rng=random.Random(seed);states={}
+    for door in load_layout('305')['doors']:
+        opened=mode=='open' or (mode=='random' and bool(rng.getrandbits(1)))
+        states[door['name']]='open' if opened else 'closed'
+        leaf=(door['width']-2*door['frame_width'])/2
+        for i,side in enumerate((-1,1)):
+            angle=math.radians(door['leaf_angles_deg'][i] if opened else 0.)
+            hinge=door['x']+side*(door['width']/2-door['frame_width'])
+            x=hinge-side*math.cos(angle)*leaf/2;y=door['y']+math.sin(angle)*leaf/2
+            model=world.find("model[@name='"+door['name']+'_leaf_'+str(i)+"']")
+            model.find('pose').text=_pose(x,y,0.,-side*angle)
+    return dict(mode=mode,seed=seed if mode=='random' else None,states=states)
+
 def _observation_window(world,item,height):
     from g1_nav.simulation.scenes.objects import _assembly,_part,_child,_material,WHITE,METAL
     from g1_nav.simulation.assets.lab_assets import CACHE
@@ -195,6 +217,8 @@ def add_scene(world,data,assets=None):
     for item in data['wall_furniture']:
         a,b,c,d=item['bounds']
         if item['type']=='bench':_bench(world,item)
+        elif item['type']=='wall':
+            _wall(world,item['name'],(a,(b+d)/2),(c,(b+d)/2),item.get('height',height),d-b)
         elif item['type']=='instrument_racks':
             # Distinct stacked cabinets along the east wall follow the elevation's bay divisions.
             for i,(lo,hi) in enumerate(zip([b,7.9,9.1,10.3],[7.9,9.1,10.3,d])):

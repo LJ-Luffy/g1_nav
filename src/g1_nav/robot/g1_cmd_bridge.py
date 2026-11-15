@@ -14,7 +14,7 @@ from nav_msgs.srv import GetPlan
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from g1_nav.configuration.common import read_config_argument, validate_config, rotation_from_quaternion
-from g1_nav.robot.motion_safety import (MotionSafety, pointcloud_xyz, ramp_rearmed_command, ESCAPE_MAX_TIME,
+from g1_nav.robot.motion_safety import (MotionSafety, pointcloud_xyz, ramp_rearmed_command, ESCAPE_MAX_TIME, ESCAPE_MAX_SPEED,
                            read_navigation_fsm, acquire_command_lock, SdkSendMetrics)
 
 PROTECTION_REASONS = {
@@ -22,6 +22,7 @@ PROTECTION_REASONS = {
     'collision_release_wait': '近障停车后的短暂解除确认',
     'obstacle_geometry_stale': '用于避碰的点云几何已过期',
     'obstacle_geometry': '避碰点云与里程计尚未完成对齐',
+    'sdk_rearm': '发送线程已经停车，旧计算结果作废并从零恢复',
 }
 
 def blocking_reasons(command, now, received, config):
@@ -52,7 +53,6 @@ class CommandBridge(Node):
         # dry_run=true 时仍检查整条导航数据链，但不会加载 SDK 或连接 G1。
         self.dry_run = self.declare_parameter('dry_run', True).value
         self.command = (0.0, 0.0, 0.0)
-        self.last_approved=(0.,0.,0.)
         self.last_approved_ros=None
         self.controller_received = -math.inf
         self.controller_zero = True
@@ -66,6 +66,7 @@ class CommandBridge(Node):
         self.output_stop = threading.Event()
         self.safe_output = ((0.0, 0.0, 0.0), -math.inf)
         self.output_reason = 'startup'
+        self.output_epoch = 0
         self.diagnostics_lock = threading.Lock()
         self.send_metrics = SdkSendMetrics()
         self.fsm_id = None
@@ -181,15 +182,18 @@ class CommandBridge(Node):
         self.last_valid_stamps[name] = value
         return True
 
-    def set_output(self, output, checked_at=None, reason=None):
+    def set_output(self, output, checked_at=None, reason=None, expected_epoch=None):
+        with self.output_lock:
+            accepted = expected_epoch is None or expected_epoch == self.output_epoch
+            if not accepted:
+                output, reason = (0.0, 0.0, 0.0), 'sdk_rearm'
+            self.safe_output = tuple(output), time.monotonic() if checked_at is None else checked_at
+            self.output_reason = 'motion' if any(output) else (reason or 'command_zero')
         if not any(output):
             # A callback can send an immediate stop between output ticks.
             # The next acceleration ramp must start at that actual zero too.
-            self.last_approved = (0.0, 0.0, 0.0)
             self.last_approved_ros = self.get_clock().now().nanoseconds * 1e-9
-        with self.output_lock:
-            self.safe_output = tuple(output), time.monotonic() if checked_at is None else checked_at
-            self.output_reason = 'motion' if any(output) else (reason or 'command_zero')
+        return accepted
 
     def observe_mode(self):
         # 1 Hz只读诊断，独立RPC客户端；不阻塞20 Hz速度发送，也不自动切模式。
@@ -223,17 +227,20 @@ class CommandBridge(Node):
             with self.output_lock:
                 output, checked = self.safe_output
                 reason = self.output_reason
-            if not 0 <= started - checked <= 0.15:
-                output = (0.0, 0.0, 0.0)
-                reason = 'approval_timeout'
-            if self.sdk_code not in (None, 0):
-                output = (0.0, 0.0, 0.0)
-                reason = 'sdk_error'
+                if not 0 <= started - checked <= 0.15 or self.sdk_code not in (None, 0):
+                    reason = 'sdk_error' if self.sdk_code not in (None, 0) else 'approval_timeout'
+                    if any(output):
+                        self.output_epoch += 1
+                    output = (0.0, 0.0, 0.0)
+                    self.safe_output = output, -math.inf
+                    self.output_reason = reason
             try:
                 self.sdk_code = self.client.SetVelocity(*output, duration=0.20)
             except Exception as error:
                 self.sdk_code = 'exception'
                 with self.output_lock:
+                    if any(self.safe_output[0]):
+                        self.output_epoch += 1
                     self.safe_output = (0.0, 0.0, 0.0), -math.inf
                     self.output_reason = 'sdk_error'
                 if started - self.last_sdk_log > 1.0:
@@ -253,9 +260,8 @@ class CommandBridge(Node):
         if finite and zero and not self.controller_zero:
             self.nav2_zero_count += 1
         self.controller_zero, self.controller_invalid = zero, not finite
-        if self.controller_zero:
-            # A Nav2 stop/failure must bypass the smoother's deceleration tail.
-            self.set_output((0.0, 0.0, 0.0), reason='invalid_controller' if not finite else 'nav2_zero')
+        if not finite:
+            self.set_output((0.0, 0.0, 0.0), reason='invalid_controller')
 
     def on_command(self, msg):
         self.command = (msg.linear.x, msg.linear.y, msg.angular.z)
@@ -270,9 +276,16 @@ class CommandBridge(Node):
                 and self.fresh_stamp(msg.header.stamp, self.config['sensor_timeout']) and
                 self.advancing_stamp('odom', msg.header.stamp)):
             self.mark('odom')
-            self.safety.add_odometry(self.stamps['odom'], [p.x, p.y, p.z], rotation_from_quaternion(q))
+            rotation = rotation_from_quaternion(q)
+            self.safety.add_odometry(self.stamps['odom'], [p.x, p.y, p.z], rotation)
             v = msg.twist.twist
-            measured = (v.linear.x, v.linear.y, v.angular.z)
+            # Odometry linear twist is in base_link. Navigation commands and
+            # stopping geometry use the horizontal base_footprint axes.
+            velocity = rotation @ [v.linear.x, v.linear.y, v.linear.z]
+            yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+            cosine, sine = math.cos(yaw), math.sin(yaw)
+            measured = (cosine*velocity[0]+sine*velocity[1],
+                        -sine*velocity[0]+cosine*velocity[1], v.angular.z)
             self.measured_velocity = measured if all(math.isfinite(x) for x in measured) else None
             if self.measured_velocity is None:
                 self.reject('odom', '实际速度包含 NaN/Inf')
@@ -282,21 +295,22 @@ class CommandBridge(Node):
 
     def on_marking(self, msg):
         try:
-            if (msg.header.frame_id != 'livox_frame' or
+            if (msg.header.frame_id != 'odom' or
                     not self.fresh_stamp(msg.header.stamp, self.config['sensor_timeout']) or
                     not self.advancing_stamp('marking', msg.header.stamp)):
                 raise ValueError('障碍点云坐标系、时间戳或测量顺序无效')
-            # An empty, well-formed marking cloud is valid free-space evidence.
-            self.safety.add_cloud(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
-                                  pointcloud_xyz(msg))
+            # The converter already used the complete measured trajectory and
+            # exact scan-end pose. Do not wait for the same TF a second time.
+            stamp=msg.header.stamp
+            self.safety.add_world_cloud(stamp.sec+stamp.nanosec*1e-9,pointcloud_xyz(msg))
             # Refresh only after validation of the actual collision evidence.
             # Empty obstacle evidence is valid; stale/malformed scans never
             # refresh the unchanged 0.4 s cloud or geometry watchdogs.
-            self.remember_stamp('cloud', msg.header.stamp)
+            self.remember_stamp('cloud', stamp)
             self.mark('cloud')
             self.marking_received = self.input_now()
             self.observe_input('marking', self.marking_received)
-            self.marking_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self.marking_stamp = stamp.sec + stamp.nanosec * 1e-9
             self.invalid_inputs.pop('marking', None)
         except (ValueError, TypeError, BufferError) as error:
             self.marking_received = -math.inf
@@ -341,7 +355,7 @@ class CommandBridge(Node):
                 not self.fresh_stamp(request.start.header.stamp,.4) or
                 self.measured_velocity is None or
                 not all(math.isfinite(v) for v in self.measured_velocity) or
-                math.hypot(*self.measured_velocity[:2])>.03 or abs(self.measured_velocity[2])>.05):
+                math.hypot(*self.measured_velocity[:2])>ESCAPE_MAX_SPEED or abs(self.measured_velocity[2])>.12):
             return response
         p=request.start.pose;t=request.goal.pose.position
         try:
@@ -355,6 +369,10 @@ class CommandBridge(Node):
 
     def tick(self):
         started = time.monotonic()
+        # A watchdog stop is an actual zero command, even when ROS callbacks
+        # were stalled. Do not resume from the pre-stop approved velocity.
+        with self.output_lock:
+            previous, epoch = self.safe_output[0], self.output_epoch
         now = self.input_now()
         output = limited_command(self.command, now, self.received, self.config)
         blocked = blocking_reasons(self.command, now, self.received, self.config)
@@ -376,9 +394,9 @@ class CommandBridge(Node):
                 not -0.2 <= ros_now - self.marking_stamp <= self.config['sensor_timeout']):
             blocked.append('marking')
         guard_scale = 0.0
-        if not blocked and not self.controller_zero:
+        if not blocked:
             dt=.05 if self.last_approved_ros is None else ros_now-self.last_approved_ros
-            output=ramp_rearmed_command(output,self.last_approved,dt,self.config)
+            output=ramp_rearmed_command(output,previous,dt,self.config)
             escape=getattr(self,'escape_intent',None)
             if escape and (now-self.escape_received>1.5 or not -.2<=ros_now-float(escape['stamp'])<=ESCAPE_MAX_TIME):
                 escape=None
@@ -397,9 +415,11 @@ class CommandBridge(Node):
         if elapsed < 0 or elapsed > 0.10:
             blocked.append('control_processing_timeout')
             output = (0.0, 0.0, 0.0)
-        self.last_approved=output;self.last_approved_ros=ros_now
-        reason = blocked[0] if blocked else ('nav2_zero' if self.controller_zero else 'smoothed_zero')
-        self.set_output(output, checked_at=started, reason=reason)
+        self.last_approved_ros=ros_now
+        reason = blocked[0] if blocked else 'smoothed_zero'
+        if not self.set_output(output, checked_at=started, reason=reason, expected_epoch=epoch):
+            output = (0.0, 0.0, 0.0)
+            blocked.append('sdk_rearm')
         approved = TwistStamped()
         approved.header.stamp = self.get_clock().now().to_msg()
         approved.header.frame_id = 'base_footprint'

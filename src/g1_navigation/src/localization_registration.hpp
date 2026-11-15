@@ -12,6 +12,13 @@ namespace g1_localization {
 using Cloud = pcl::PointCloud<pcl::PointXYZ>;
 using Matrix = Eigen::Matrix4f;
 using Tree = pcl::search::KdTree<pcl::PointXYZ>;
+using Gicp = pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ>;
+
+struct PreparedTarget {
+  Cloud::ConstPtr cloud;
+  Tree::Ptr tree;
+  Gicp::MatricesVectorPtr covariances;
+};
 
 // Only a successfully applied seed advances the ledger. Retrying delivery
 // must not clear a match; delayed startup messages must not undo a manual seed.
@@ -64,9 +71,10 @@ struct Match {
 
 inline bool correction_allowed(const Matrix& result, const Matrix& guess, const Options& o) {
   if (!result.allFinite() || !guess.allFinite()) return false;
-  const Matrix correction = result*guess.inverse();
-  const Eigen::AngleAxisf angle(correction.block<3, 3>(0, 0));
-  return correction.block<3, 1>(0, 3).norm() <= o.max_correction &&
+  // Bound motion of the sensor pose, not translation of the map origin
+  // under a left-multiplied rotation. The latter grows with map coordinates.
+  const Eigen::AngleAxisf angle(result.block<3,3>(0,0)*guess.block<3,3>(0,0).transpose());
+  return (result.block<3,1>(0,3)-guess.block<3,1>(0,3)).norm() <= o.max_correction &&
       std::abs(angle.angle()) <= o.max_rotation;
 }
 
@@ -78,12 +86,23 @@ inline bool supported(const Quality& q, const Options& o) {
 // Static-map consistency, not person recognition. Newly observed objects and
 // people remain in the independent obstacle/safety streams. Never use truth
 // poses, named person boxes or filtered-point counts to claim localization health.
-inline Match align(pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ>& gicp,
-                   const Cloud::Ptr& source, const Cloud::Ptr& target,
-                   const Matrix& guess, bool initializing, const Options& o) {
+inline Match align(Gicp& gicp, const Cloud::Ptr& source, const Cloud::ConstPtr& target,
+                   const Matrix& guess, bool initializing, const Options& o,
+                   const PreparedTarget* prepared = nullptr) {
   Match last;
   if (!source || !target || source->size() < 100 || target->size() < 200 || !guess.allFinite()) return last;
   gicp.setInputTarget(target);
+  if (prepared) {
+    if (prepared->cloud != target || !prepared->tree ||
+        prepared->tree->getInputCloud() != target || !prepared->covariances ||
+        prepared->covariances->size() != target->size()) return last;
+    // setInputTarget clears PCL's covariance cache. Restore the immutable map
+    // features and search tree together, with exactly the same point ordering.
+    gicp.setSearchMethodTarget(prepared->tree, true);
+    gicp.setTargetCovariances(prepared->covariances);
+  } else {
+    gicp.setSearchMethodTarget(Tree::Ptr(new Tree), false);
+  }
   gicp.setMaximumIterations(o.iterations);
   gicp.setTransformationEpsilon(1e-4);
   gicp.setEuclideanFitnessEpsilon(1e-4);

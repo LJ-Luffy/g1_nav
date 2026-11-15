@@ -3,6 +3,8 @@
 #include <cmath>
 #include <future>
 #include <optional>
+#include <nlohmann/json.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <nav2_behaviors/timed_behavior.hpp>
 #include <nav2_msgs/action/back_up.hpp>
 #include <nav2_msgs/srv/get_costmap.hpp>
@@ -13,6 +15,7 @@
 #include <pluginlib/class_list_macros.hpp>
 #include <tf2/utils.h>
 #include "navigation_recovery_geometry.hpp"
+#include "escape_attempts.hpp"
 
 namespace g1_navigation {
 // Reuse Nav2's lifecycle/action/cancellation machinery. This behavior runs
@@ -34,18 +37,22 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
     executor_.add_callback_group(group_,node->get_node_base_interface());
     client_=node->create_client<nav2_msgs::srv::GetCostmap>("/local_costmap/get_costmap",rmw_qos_profile_services_default,group_);
     raw_client_=node->create_client<nav_msgs::srv::GetPlan>("/g1_navigation/check_escape",rmw_qos_profile_services_default,group_);
+    outcome_pub_=rclcpp::create_publisher<std_msgs::msg::String>(
+        node,"/g1_navigation/escape_status",rclcpp::QoS(16).reliable().transient_local());
   }
   nav2_behaviors::Status onRun(const std::shared_ptr<const nav2_msgs::action::BackUp::Goal> goal) override {
-    stopRobot();clearRequest();grid_={};last_speed_=0.;raw_approved_=false;progress_={};
-    const double distance=std::hypot(goal->target.x,goal->target.y);
-    if(!std::isfinite(distance+goal->speed)||distance<.15||distance>recovery::escapeMaxDistance+.01||goal->target.z!=0||
-        goal->speed<=0||goal->speed>.100001||!client_->service_is_ready()||!raw_client_->service_is_ready()||!current(initial_)) {
-      RCLCPP_WARN(logger_,"脱困请求无效或当前地图/位姿未就绪");return nav2_behaviors::Status::FAILED;
-    }
+    stopRobot();clearRequest();grid_={};last_speed_=0.;raw_approved_=false;progress_={};pose_interruption_={};
+    outcome_sent_=false;goal_id_=recovery::escapeGoalId(action_server_->get_current_goal_id());
+    if(!std::isfinite(goal->target.x+goal->target.y+goal->speed)||goal->target.z!=0||
+        goal->speed<=0||goal->speed>recovery::escapeMaxSpeed+1e-6)return fail("脱困请求参数无效",false);
+    if(!client_->service_is_ready()||!raw_client_->service_is_ready()||!current(initial_))
+      return fail("脱困地图、原始点服务或当前位姿未就绪");
     const double yaw=tf2::getYaw(initial_.pose.orientation);
-    target_x_=initial_.pose.position.x+std::cos(yaw)*goal->target.x-std::sin(yaw)*goal->target.y;
-    target_y_=initial_.pose.position.y+std::sin(yaw)*goal->target.x+std::cos(yaw)*goal->target.y;
-    initial_yaw_=yaw;speed_=std::min(.1,double(goal->speed));
+    target_x_=goal->target.x;target_y_=goal->target.y;
+    const double distance=std::hypot(target_x_-initial_.pose.position.x,target_y_-initial_.pose.position.y);
+    if(distance<recovery::escapeMinDistance-1e-6||distance>recovery::escapeMaxDistance+.01)
+      return fail("脱困启动位姿已偏离候选范围，重新检查出口");
+    initial_yaw_=yaw;speed_=std::min(recovery::escapeMaxSpeed,double(goal->speed));
     const double allowance=rclcpp::Duration(goal->time_allowance).seconds();
     end_=clock_->now().seconds()+(allowance>0?std::min(recovery::escapeMaxTime,allowance):recovery::escapeMaxTime);last_cycle_=clock_->now().seconds();
     request();
@@ -75,25 +82,35 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
       if(!grid_.valid())return fail("脱困地图无效");
       }catch(const std::exception& error){return fail(error.what());}
     }
-    if(now>end_||now<last_cycle_)return fail("脱困超时或时钟跳变");
-    if(!raw_approved_){stopRobot();return nav2_behaviors::Status::RUNNING;}
+    if(now<last_cycle_)return fail("脱困期间时钟跳变");
+    if(now>end_)return fail("脱困达到总时限",false);
+    if(!raw_approved_)return waitForData(now);
     if(future_&&steady()-requested_at_>.4)return fail("脱困地图查询超时");
-    if(!grid_.valid()) {stopRobot();return nav2_behaviors::Status::RUNNING;}
-    if(now-map_stamp_<-.2||now-map_stamp_>.4)return fail("脱困地图过时");
+    if(!grid_.valid())return waitForData(now);
+    if(now-map_stamp_<-.2||now-map_stamp_>.4) {
+      if(!future_)request();
+      return waitForData(now);
+    }
     geometry_msgs::msg::PoseStamped pose;
-    if(!current(pose))return fail("脱困里程计位姿无效");
+    if(!current(pose)) {
+      // Stop immediately, but retain the same checked endpoint across a short
+      // TF gap, just as the supervisor retains the Action on sensor gaps.
+      if(pose_interruption_.retain(false,true,steady()))return waitForData(now);
+      return fail("脱困里程计位姿持续无效");
+    }
+    pose_interruption_.retain(true,true,steady());
     const double yaw=tf2::getYaw(pose.pose.orientation);
     const double yaw_error=std::atan2(std::sin(initial_yaw_-yaw),std::cos(initial_yaw_-yaw));
     if(std::abs(yaw_error)>.15)
-      return fail("脱困期间朝向漂移过大");
+      return fail("脱困期间朝向漂移过大",false);
     const double x=pose.pose.position.x,y=pose.pose.position.y,dx=target_x_-x,dy=target_y_-y;
     const double remaining=std::hypot(dx,dy);
     if(remaining<=.025&&recovery::poseFree(grid_,padded_,x,y,yaw)) {
-      stopRobot();return nav2_behaviors::Status::SUCCEEDED;
+      stopRobot();outcome(false,"短移完成");return nav2_behaviors::Status::SUCCEEDED;
     }
-    if(remaining<1e-4)return fail("脱困终点的规划轮廓仍被阻挡");
+    if(remaining<1e-4)return fail("脱困终点的规划轮廓仍被阻挡",false);
     if(!progress_.update(remaining,now))
-      return fail("脱困2秒未向出口接近1厘米，停止本方向并重新检查出口");
+      return fail("脱困4秒未向出口接近1厘米，停止并有界重试本方向");
     std::string rejection;
     if(!recovery::escapePathFree(grid_,body_,padded_,x,y,yaw,dx,dy,0.,&rejection,true)) {
       RCLCPP_WARN(logger_,"Escape grid rejection=%s, pose=(%.4f,%.4f,%.4f), target=(%.4f,%.4f), map_age=%.3f",
@@ -115,15 +132,25 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
     return nav2_behaviors::Status::RUNNING;
   }
   void onActionCompletion() override {clearRequest();}
-  void onCleanup() override {clearRequest();client_.reset();raw_client_.reset();}
+  void onCleanup() override {clearRequest();client_.reset();raw_client_.reset();outcome_pub_.reset();}
  private:
+  nav2_behaviors::Status waitForData(double now) {
+    stopRobot();last_speed_=0.;last_cycle_=now;
+    return nav2_behaviors::Status::RUNNING;
+  }
   static double steady() {return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
   bool current(geometry_msgs::msg::PoseStamped& pose) {
     if(!nav2_util::getCurrentPose(pose,*tf_,global_frame_,robot_base_frame_,.1))return false;
     const double age=(clock_->now()-rclcpp::Time(pose.header.stamp)).seconds();return age>=-.2&&age<=.2;
   }
-  nav2_behaviors::Status fail(const char* reason) {
-    stopRobot();RCLCPP_WARN(logger_,"%s",reason);return nav2_behaviors::Status::FAILED;
+  void outcome(bool retryable,const char* reason) {
+    if(outcome_sent_||!outcome_pub_)return;
+    outcome_sent_=true;std_msgs::msg::String message;
+    message.data=nlohmann::json{{"goal_id",goal_id_},{"retryable",retryable},{"reason",reason}}.dump();
+    outcome_pub_->publish(message);
+  }
+  nav2_behaviors::Status fail(const char* reason,bool retryable=true) {
+    stopRobot();outcome(retryable,reason);RCLCPP_WARN(logger_,"%s",reason);return nav2_behaviors::Status::FAILED;
   }
   void request() {requested_at_=steady();future_.emplace(client_->async_send_request(std::make_shared<nav2_msgs::srv::GetCostmap::Request>()));}
   void clearRequest() {
@@ -137,10 +164,13 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
   rclcpp::CallbackGroup::SharedPtr group_;rclcpp::executors::SingleThreadedExecutor executor_;
   rclcpp::Client<nav2_msgs::srv::GetCostmap>::SharedPtr client_;
   rclcpp::Client<nav_msgs::srv::GetPlan>::SharedPtr raw_client_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr outcome_pub_;
+  std::string goal_id_;bool outcome_sent_=false;
   std::optional<rclcpp::Client<nav2_msgs::srv::GetCostmap>::FutureAndRequestId> future_;
   std::optional<rclcpp::Client<nav_msgs::srv::GetPlan>::FutureAndRequestId> raw_future_;
   bool raw_approved_=false;
   recovery::EscapeProgress progress_;
+  recovery::SensorInterruption pose_interruption_;
   double raw_requested_at_=0.;
   double target_x_=0,target_y_=0,initial_yaw_=0,speed_=0,end_=0,last_cycle_=0,last_speed_=0,map_stamp_=-1e9,requested_at_=0;
 };

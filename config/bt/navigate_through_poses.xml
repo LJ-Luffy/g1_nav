@@ -16,14 +16,27 @@
                 <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
                 <IsPathValid path="{validation_path}"/>
               </Sequence>
+              <Sequence name="FinishExistingApproach">
+                <BlackboardCheckBool value_A="{g1_route_found}" value_B="true" return_on_mismatch="FAILURE">
+                  <AlwaysSuccess/>
+                </BlackboardCheckBool>
+                <GoalReached goal="{g1_final_goal}" global_frame="map" robot_base_frame="base_footprint"/>
+              </Sequence>
             </Fallback>
           </ReactiveSequence>
         </RateController>
         <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
       </PipelineSequence>
       <Sequence name="OneCheckedEscape">
-        <G1CanEscape dx="{escape_dx}" dy="{escape_dy}"/>
-        <G1Escape dx="{escape_dx}" dy="{escape_dy}" server_timeout="500"/>
+        <G1CanEscape dx="{escape_dx}" dy="{escape_dy}" start="{escape_start}"/>
+        <Fallback>
+          <BlackboardCheckBool value_A="{g1_route_found}" value_B="true" return_on_mismatch="FAILURE">
+            <AlwaysSuccess/>
+          </BlackboardCheckBool>
+          <ComputePathToPose start="{escape_start}" goal="{g1_escape_route_goal}"
+                             path="{escape_route}" planner_id="GridBased"/>
+        </Fallback>
+        <G1Escape target="{escape_start}" server_timeout="500"/>
       </Sequence>
     </G1NavigationSupervisor>
   </BehaviorTree>

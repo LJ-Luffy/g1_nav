@@ -102,7 +102,7 @@ def setup(context):
     # Keep RViz on the same local transport as navigation. Remote camera DDS
     # reassembly runs in a separate process, with a bounded latest-frame handoff.
     rviz_env = dds_environment(dds_settings(config)['navigation'], base=context.environment,
-                               domain=config['ros_domain_id'])
+                               domain=config['ros_domain_id'], local_only=False)
     camera_actions = []
     camera_requested = launch_boolean(context, 'camera') and launch_boolean(context, 'rviz')
     try:

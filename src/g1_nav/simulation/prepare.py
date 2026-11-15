@@ -88,7 +88,7 @@ def audit_configuration(cache, template, simulated_hardware):
     return dict(status='passed', checked_values=count, files=files, expected_overrides=overrides)
 
 
-def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='slam', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none', viewer=False):
+def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation', map_source='slam', backend='gazebo', pedestrian_behavior='yielding', assets='auto', test_case='none', viewer=False, doors='auto', door_seed=None):
     from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
@@ -109,6 +109,10 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     if scene_name=='305' and instruments is None and assets!='builtin':
         raise ValueError('305详细场景缺少仪器/机械臂模型；先运行 bash scripts/start.sh simulation assets')
     selected = scenes.get_scene(scene_name)
+    if doors not in ('auto','open','closed','random'):
+        raise ValueError('doors 只能为 auto/open/closed/random')
+    if scene_name=='305' and task=='mapping' and doors not in ('auto','open'):
+        raise ValueError('305建图使用 doors:=open，保持门洞可通行；导航时再随机关闭门')
     cache_root = Path.home()/'.cache/g1_nav/simulation'
     cache_root.mkdir(parents=True, exist_ok=True)
     cache = Path(tempfile.mkdtemp(prefix='run_', dir=cache_root))
@@ -193,11 +197,20 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         if checked_transform(metadata.get('truth_alignment')) is not None:
             truth_alignment=metadata['truth_alignment']
     hardware['simulation']['truth_alignment']=truth_alignment
+    door_states=None
+    if scene_name=='305':
+        from g1_nav.simulation.scenes.lab_305 import set_door_states
+        mode=('random' if task=='navigation' else 'open') if doors=='auto' else doors
+        # Validate/copy the canonical open-door map above. Closed leaves are
+        # changes observed by the same live lidar, not baked into a new prior.
+        door_states=set_door_states(world,mode,door_seed)
+        hardware['simulation']['doors']=door_states
     (cache/'config/hardware.yaml').write_text(yaml.safe_dump(hardware,allow_unicode=True))
     metadata = dict(scene=selected['name'], scene_signature=signature, task=task, cache=str(cache),
                     initial_pose=[0., 0., 0.] if task == 'mapping' else initial_pose,
                     map_source=map_source, truth_alignment=truth_alignment, people_included=include_people, backend=backend, map_name=selected['map_name'],
                     pedestrian_behavior=pedestrian_behavior,assets='chemlab' if instruments else 'builtin',
+                    doors=door_states,runtime_scene_signature=scene_signature(world),
                     asset_revision=instruments['revision'] if instruments else None,test_case=test_case,
                     stations=selected['stations'],sensor_seed=42 if backend=='mujoco' else None,
                     scene_statistics=dict(models=len(world.findall('model')),
@@ -252,8 +265,12 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         'task': task, 'map_source': map_source, 'static_map': hardware['static_map'],
         'scene_assets':metadata['assets'],'asset_revision':metadata['asset_revision'],
         'scene_statistics':metadata['scene_statistics'],'test_case':test_case,
+        'doors':door_states,
         'sensors': dict(SENSOR_MODEL, raw_ray_limit_m=raw_range,
-                        navigation_range_m=hardware['scan_max_range']),
+                        navigation_range_m=hardware['scan_max_range'],
+                        mount_body='torso_link' if backend=='mujoco' else 'base_footprint',
+                        articulation='measured_waist_joints' if backend=='mujoco' else 'fixed_zero_joints',
+                        reflectivity='constant_100',device_return_tags=False),
         'sensor_translation_m': sensor_in_base(hardware)[1].tolist(),
         'sensor_rotation': sensor_in_base(hardware)[0].tolist(),
         'algorithm_configuration_source': 'src/g1_nav/configuration/generate_config.py',

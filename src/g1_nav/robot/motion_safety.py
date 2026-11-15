@@ -14,8 +14,10 @@ from scipy.spatial import ConvexHull, QhullError
 
 from g1_nav.configuration.common import sensor_in_base, COLLISION_QUANTIZATION_MARGIN
 
+ESCAPE_MIN_DISTANCE = .10
 ESCAPE_MAX_DISTANCE = .50
 ESCAPE_MAX_TIME = 8.
+ESCAPE_MAX_SPEED = .15
 
 
 def validate_navigation_fsm(code, fsm):
@@ -185,7 +187,6 @@ class MotionSafety:
         self.points = None
         self.recent_scans = deque(maxlen=3)
         self.cloud_stamp = -math.inf
-        self.blocked_until = -math.inf
         self.observation = {}
 
     def add_odometry(self, stamp, position, rotation):
@@ -196,9 +197,17 @@ class MotionSafety:
         self._process_pending()
 
     def add_cloud(self, stamp, points):
+        """Rigid-mount input for offline fixtures; live input uses TF in odom."""
         body = points @ self.sensor_rotation.T + self.sensor_position
         self.pending = (stamp, body)
         self._process_pending()
+
+    def add_world_cloud(self,stamp,points):
+        """Accept measurement-time TF geometry without a rigid-mount shortcut."""
+        world=np.asarray(points,dtype=float)
+        if world.ndim!=2 or world.shape[1]!=3 or not np.isfinite(world).all():
+            raise ValueError('避碰世界点云必须是有限的N×3数组')
+        self._accept_world_cloud(stamp,world)
 
     def _process_pending(self):
         if self.pending is None or not self.history:
@@ -227,34 +236,66 @@ class MotionSafety:
             quaternion = (1 - fraction) * q1 + fraction * q2
             rotation = Rotation.from_quat(quaternion).as_matrix()
         world = body @ rotation.T + position
+        self._accept_world_cloud(stamp,world)
+        self.pending = None
+
+    def _accept_world_cloud(self,stamp,world):
         # Two missing 10 Hz observations must not instantly release a person
         # from the braking sweep. The world-frame memory expires after 0.2 s;
         # it is not a persistent costmap and does not stop for distant people.
-        if stamp < self.cloud_stamp:
-            self.pending = None
+        if stamp < self.cloud_stamp or (stamp == self.cloud_stamp and self.points is not None):
             return
         self.recent_scans.append((stamp, world))
-        while self.recent_scans and stamp-self.recent_scans[0][0] > .20+1e-6:
+        while self.recent_scans and stamp-self.recent_scans[0][0] > self.release_time+1e-6:
             self.recent_scans.popleft()
         self.points = np.concatenate([scan for _, scan in self.recent_scans], axis=0)
         self.cloud_stamp = stamp
-        self.pending = None
+
+    def _footprint_points(self):
+        """Project odom points into the yaw-only base_footprint, like Nav2.
+
+        Full 6-DoF poses remain necessary when registering a scan in odom.
+        Applying the inverse roll/pitch again before a 2-D test would mix
+        obstacle height into XY, unlike the footprint and escape vectors.
+        """
+        _, position, rotation, _ = self.history[-1]
+        yaw = math.atan2(rotation[1, 0], rotation[0, 0])
+        cosine, sine = math.cos(yaw), math.sin(yaw)
+        yaw_rotation = np.array([[cosine, -sine, 0.],
+                                 [sine, cosine, 0.], [0., 0., 1.]])
+        relative = self.points-position
+        relative = relative.copy()
+        relative[:, 2] = self.points[:, 2]  # base_footprint lies at odom Z=0.
+        return relative @ yaw_rotation
+
+    def _stopping_poses(self, target, reaction, initial_velocity=None):
+        """Shared reaction + braking integration for point and hull checks."""
+        target = np.asarray(target, dtype=float)
+        velocity = np.asarray(target if initial_velocity is None else initial_velocity,
+                              dtype=float).copy()
+        dt = .025
+        horizon = reaction + max(np.maximum(np.abs(velocity), np.abs(target)) / self.acceleration) + dt
+        x = y = yaw = 0.
+        for t in np.arange(0., horizon + dt, dt):
+            yield x, y, yaw
+            c, s = math.cos(yaw), math.sin(yaw)
+            x += (velocity[0]*c - velocity[1]*s)*dt
+            y += (velocity[0]*s + velocity[1]*c)*dt
+            yaw += velocity[2]*dt
+            if t >= reaction:
+                velocity = np.sign(velocity)*np.maximum(0., np.abs(velocity)-self.acceleration*dt)
+            elif initial_velocity is not None:
+                velocity += np.clip(target-velocity, -self.acceleration*dt, self.acceleration*dt)
 
     def _motion_hull(self, target, reaction, initial_velocity=None, with_endpoint=False):
-        """Conservative convex envelope of the existing stopping prediction."""
+        """Conservative convex envelope of the shared stopping prediction."""
         target=np.asarray(target,dtype=float)
-        velocity=np.asarray(target if initial_velocity is None else initial_velocity,dtype=float).copy()
+        velocity=np.asarray(target if initial_velocity is None else initial_velocity,dtype=float)
         if target.shape!=(3,) or velocity.shape!=(3,) or not np.isfinite([*target,*velocity]).all():return None
-        dt=.025;x=y=yaw=0.
-        horizon=reaction+max(np.maximum(np.abs(velocity),np.abs(target))/self.acceleration)+dt
         poses=[]
-        for t in np.arange(0.,horizon+dt,dt):
+        for x,y,yaw in self._stopping_poses(target,reaction,initial_velocity):
             c,s=math.cos(yaw),math.sin(yaw)
             poses.append(self.footprint@np.array([[c,s],[-s,c]])+[x,y])
-            x+=(velocity[0]*c-velocity[1]*s)*dt
-            y+=(velocity[0]*s+velocity[1]*c)*dt;yaw+=velocity[2]*dt
-            if t>=reaction:velocity=np.sign(velocity)*np.maximum(0.,np.abs(velocity)-self.acceleration*dt)
-            elif initial_velocity is not None:velocity+=np.clip(target-velocity,-self.acceleration*dt,self.acceleration*dt)
         vertices=np.concatenate(poses)
         try:
             hull=vertices[ConvexHull(vertices).vertices]
@@ -265,42 +306,43 @@ class MotionSafety:
         """Leave an existing margin overlap, never enter a new one.
 
         This is a velocity admission check, not a controller or motion request.
-        The current braking envelope remains the lower clearance bound. At
-        least one overlapping return must become farther away by the stop.
+        The measured stopping sweep must remain physically clear. At least
+        one overlapping return must become farther away by the stop.
         """
-        if (math.hypot(*command[:2])>.100001 or abs(command[2])>.120001 or
-                abs(command[1])>.25*max(abs(command[0]),.001)):return False
+        if math.hypot(*command[:2])>ESCAPE_MAX_SPEED+1e-6 or abs(command[2])>.120001:return False
         current=polygon_clearance(points,self.footprint)
         overlap=current<self.padding
         if not np.any(overlap):return False
+        if np.any(current<=COLLISION_QUANTIZATION_MARGIN):return False
         if not self._sweep_is_free(points,command,reaction,initial_velocity=measured,
-                padding=self.padding,margin_exit=True,stop_reference=measured):return False
+                padding=self.padding,margin_exit=True):return False
         prediction=self._motion_hull(command,reaction,measured,with_endpoint=True)
         if prediction is None:return False
         endpoint=polygon_clearance(points,prediction[1])
         return bool(np.all(endpoint[overlap]>=current[overlap]-1e-5) and
                     np.any(endpoint[overlap]>current[overlap]+1e-4))
 
-    def _stopping_floor(self, points, measured, reaction):
-        """Per-point lower clearance bound of the measured braking envelope."""
-        if not np.any(np.abs(measured)>1e-8):return polygon_clearance(points,self.footprint)
-        hull=self._motion_hull(measured,reaction)
-        return np.full(len(points),-np.inf) if hull is None else polygon_clearance(points,hull)
+    def _exit_clearance_floor(self, points):
+        """Keep new margins clear; leave existing contact without deepening it.
+
+        Within an existing margin overlap, allow stance sway down to the
+        existing quantization budget. Actual contact may only be relieved.
+        """
+        current=polygon_clearance(points,self.footprint)
+        return np.where(current>=self.padding,self.padding,
+                        np.minimum(current,COLLISION_QUANTIZATION_MARGIN))
 
     def _sweep_is_free(self, points, velocity, reaction, initial_velocity=None, padding=None,
-                       margin_exit=False, record=False, stop_reference=None):
+                       margin_exit=False, record=False):
         if not len(points):
             return True
         padding = self.padding + COLLISION_QUANTIZATION_MARGIN if padding is None else padding
         if margin_exit:
-            reference=stop_reference if stop_reference is not None else (initial_velocity if initial_velocity is not None else velocity)
-            stopping=self._stopping_floor(points,reference,reaction)
-            floor=np.maximum(np.minimum(padding,stopping),np.min(stopping))
-            if np.any(floor<=COLLISION_QUANTIZATION_MARGIN):return False
+            floor=self._exit_clearance_floor(points)
             hull=self._motion_hull(velocity,reaction,initial_velocity)
             if hull is None:return False
             clearance=polygon_clearance(points,hull)
-            hit=(clearance<COLLISION_QUANTIZATION_MARGIN)|(clearance<floor-1e-5)
+            hit=clearance<floor-1e-5
             if hit.any() and record:
                 at=int(np.flatnonzero(hit)[0]);self.observation.update(
                     blocking_point_xy=points[at].round(4).tolist(),blocking_stage='escape_braking_envelope',
@@ -318,10 +360,7 @@ class MotionSafety:
                     minimum_gap_m=float(polygon_clearance(points[at:at+1],self.footprint)[0]),
                     reference_gap_m=float(padding))
             return not hit.any()
-        dt = 0.025
-        horizon = reaction + max(np.maximum(np.abs(velocity), np.abs(target)) / self.acceleration) + dt
-        x = y = yaw = 0.0
-        for t in np.arange(0, horizon + dt, dt):
+        for index, (x, y, yaw) in enumerate(self._stopping_poses(target, reaction, initial_velocity)):
             cosine, sine = math.cos(yaw), math.sin(yaw)
             relative = points - [x, y]
             local = relative @ np.array([[cosine, -sine], [sine, cosine]])
@@ -330,26 +369,19 @@ class MotionSafety:
                 if record:
                     at=int(np.flatnonzero(hit)[0])
                     self.observation.update(blocking_point_xy=points[at].round(4).tolist(),
-                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=bool(t==0.),
-                        blocking_stage='current_footprint' if t==0. else 'braking_sweep',
+                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=index==0,
+                        blocking_stage='current_footprint' if index==0 else 'braking_sweep',
                         minimum_gap_m=float(polygon_clearance(local[at:at+1],self.footprint)[0]),
                         reference_gap_m=float(padding))
                 return False
-            x += (velocity[0] * cosine - velocity[1] * sine) * dt
-            y += (velocity[0] * sine + velocity[1] * cosine) * dt
-            yaw += velocity[2] * dt
-            if t >= reaction:
-                velocity = np.sign(velocity) * np.maximum(0, np.abs(velocity) - self.acceleration * dt)
-            elif initial_velocity is not None:
-                velocity += np.clip(target - velocity, -self.acceleration * dt, self.acceleration * dt)
         return True
 
     def escape_geometry(self, start, target, ros_now, measured=(0.,0.,0.), record=False):
         """Validate a bounded odom-frame escape against current ORIGINAL points.
 
-        Motion may not approach an obstacle beyond the measured emergency-stop
-        envelope. The body/quantization budget stays clear and the endpoint
-        must recover the full configured padding. This sends no commands.
+        Existing overlap may be relieved without deepening it. New obstacles
+        keep their full margin, including the measured stopping envelope;
+        the endpoint recovers full padding. This sends no commands.
         """
         def deny(reason, **details):
             if record:self.observation.update(blocking_stage=reason,**details)
@@ -365,47 +397,32 @@ class MotionSafety:
         if np.linalg.norm(np.asarray(start[:2])-position[:2]) > ESCAPE_MAX_DISTANCE+.06 or abs(error) > .16:
             return deny('escape_start_bounds',start_distance_m=float(np.linalg.norm(np.asarray(start[:2])-position[:2])),yaw_drift_rad=error)
         length = np.linalg.norm(np.asarray(target)-start[:2])
-        if not .15 <= length <= ESCAPE_MAX_DISTANCE+.011:return deny('escape_length',length_m=float(length))
+        if not ESCAPE_MIN_DISTANCE-1e-6 <= length <= ESCAPE_MAX_DISTANCE+.011:return deny('escape_length',length_m=float(length))
         vector = (np.asarray(target)-position[:2]) @ np.array([[math.cos(yaw), -math.sin(yaw)],
                                                               [math.sin(yaw), math.cos(yaw)]])
         remaining = np.linalg.norm(vector)
         if remaining > ESCAPE_MAX_DISTANCE+.06:return deny('escape_remaining',remaining_m=float(remaining))
-        points = ((self.points-position)@rotation)[:, :2]
+        points = self._footprint_points()[:, :2]
         # Retain the whole nearby neighbourhood, including the obstacle being
         # left behind. A candidate corridor alone can hide the closest object
         # and incorrectly select an exit toward a different obstacle.
         reach=np.linalg.norm(self.footprint,axis=1).max()+max(remaining,ESCAPE_MAX_DISTANCE)+self.padding
         points=points[np.linalg.norm(points,axis=1)<=reach]
         if not len(points):return vector
-        reaction=self.reaction_time+max(0.,ros_now-self.cloud_stamp)
-        stopping=self._stopping_floor(points,measured,reaction)
-        floor=np.maximum(np.minimum(self.padding,stopping),np.min(stopping))
+        floor=self._exit_clearance_floor(points)
         def contact(stage, mask, clearance):
             if record and np.any(mask):
                 at=int(np.flatnonzero(mask)[0])
                 self.observation.update(blocking_stage=stage,
                     blocking_point_xy=points[at].round(4).tolist(),
                     minimum_gap_m=float(clearance[at]),reference_gap_m=float(floor[at]))
-        if np.any(floor <= COLLISION_QUANTIZATION_MARGIN):
-            contact('escape_stop_reference',floor<=COLLISION_QUANTIZATION_MARGIN,floor)
-            return None
         # The complete straight translation sweeps the convex hull of its
         # start/end polygons. Avoid repeated point tests at dozens of poses.
         vertices=np.concatenate([self.footprint,self.footprint+vector])
         try:hull=vertices[ConvexHull(vertices).vertices]
         except (QhullError,ValueError):return None
         clearance=polygon_clearance(points,hull)
-        # A biped can first shift/step opposite to a lateral request. The
-        # rigid translation alone does not cover that startup motion. Keep
-        # the EXISTING full guard margin for a lateral/diagonal escape;
-        # never use the reduced-clearance exit exception for it. A checked
-        # longitudinal retreat can still leave an existing margin overlap.
-        displacement=np.asarray(target)-start[:2]
-        lateral = abs(-math.sin(start[2])*displacement[0]+math.cos(start[2])*displacement[1]) > .02
-        if lateral and np.any(clearance < self.padding):
-            contact('escape_lateral_gait_margin',clearance<self.padding,clearance)
-            return None
-        hit=(clearance<COLLISION_QUANTIZATION_MARGIN)|(clearance<floor-1e-5)
+        hit=clearance<floor-1e-5
         if np.any(hit):
             contact('escape_translation_envelope',hit,clearance)
             return None
@@ -417,28 +434,19 @@ class MotionSafety:
 
     def escape_preflight(self, start, target, ros_now, measured):
         if not self.history:return False
-        _,position,rotation,_=self.history[-1]
-        yaw=math.atan2(rotation[1,0],rotation[0,0])
-        if (np.linalg.norm(np.asarray(start[:2])-position[:2])>.03 or
-                abs(math.atan2(math.sin(start[2]-yaw),math.cos(start[2]-yaw)))>.05):return False
         vector=self.escape_geometry(start,target,ros_now,measured)
         if vector is None or np.linalg.norm(vector)<1e-5: return False
-        _,position,rotation,_=self.history[-1]
-        points=((self.points-position)@rotation)[:, :2]
-        reach=np.linalg.norm(self.footprint,axis=1).max()+ESCAPE_MAX_DISTANCE+self.padding
-        nearby=points[np.linalg.norm(points,axis=1)<=reach]
-        if not len(nearby):return False
-        before=polygon_clearance(nearby,self.footprint).min()
-        after=polygon_clearance(nearby-vector,self.footprint).min()
-        if after<max(self.padding,before+COLLISION_QUANTIZATION_MARGIN):return False
+        points=self._footprint_points()[:, :2]
+        # The costmap selects the exit. Raw measurements veto new collision
+        # and worsening contact, without requiring a visible near return or
+        # improvement of the single closest point (which may be a side wall).
         reaction=self.reaction_time+max(0.,ros_now-self.cloud_stamp)
         horizon=reaction+max(np.max(np.abs(measured)/self.acceleration),.025/min(self.acceleration[:2]))+.025
         radius=np.linalg.norm(self.footprint,axis=1).max()+self.padding+max(.025,np.linalg.norm(measured[:2]))*horizon
         points=points[np.linalg.norm(points,axis=1)<=radius]
         command=(*(.025*vector/np.linalg.norm(vector)),0.)
         return self._sweep_is_free(points,command,reaction,
-                                   initial_velocity=measured,padding=self.padding,margin_exit=True,
-                                   stop_reference=measured)
+                                   initial_velocity=measured,padding=self.padding,margin_exit=True)
 
     def limit(self, command, measured, ros_now, monotonic_now, escape=None):
         self.observation = {}
@@ -447,8 +455,6 @@ class MotionSafety:
         age = ros_now - self.cloud_stamp
         if not -0.2 <= age <= self.config['sensor_timeout']:
             return (0.0, 0.0, 0.0), 'obstacle_geometry_stale', 0.0
-        _, position, rotation, _ = self.history[-1]
-        points = ((self.points - position) @ rotation)[:, :2]
         # Include the unseen interval since this scan in the reaction budget.
         reaction = self.reaction_time + max(0.0, age)
         measured = tuple(measured or (0.0, 0.0, 0.0))
@@ -456,25 +462,35 @@ class MotionSafety:
                            self.config['max_yaw_speed']]) * 3 + 0.2
         if not np.isfinite(measured).all() or np.any(np.abs(measured) > bounds):
             return (0.0, 0.0, 0.0), 'measured_velocity_invalid', 0.0
+        # The smoother has already finished stopping. Reclassifying a zero
+        # request as a blocked recovery pulse cannot make its output safer,
+        # but can consume a direction before any movement is requested.
+        if not any(command):
+            return (0.0, 0.0, 0.0), None, 0.0
+        footprint_points = self._footprint_points()
+        points = footprint_points[:, :2]
         margin_exit = False
-        lateral_escape = False
         if escape is not None:
-            if not any(command): return (0.,0.,0.), None, 0.
             vector=None
             try:
                 vector = self.escape_geometry(escape['start'], escape['target'], ros_now,measured,record=True)
                 direction = np.asarray(command[:2]); speed = np.linalg.norm(direction)
+                # Independent X/Y acceleration limits can briefly combine
+                # into a vector above the escape cap while changing bearing.
+                # Limit that vector before the full measured/raw sweep below,
+                # instead of injecting a zero and restarting the ramp.
+                if speed>ESCAPE_MAX_SPEED:
+                    direction=direction*(ESCAPE_MAX_SPEED/speed)
+                    command=(float(direction[0]),float(direction[1]),command[2])
+                    speed=ESCAPE_MAX_SPEED
                 # Acceleration-limited commands can lag a changing bearing,
                 # especially in the final centimetres. Require progress toward
                 # the fixed endpoint; the actual braking hull still has to
                 # pass every clearance check below. A 15-degree cone used to
                 # cancel safe exits just before reaching their endpoint.
-                margin_exit = bool(vector is not None and 0 < speed <= .100001 and
+                margin_exit = bool(vector is not None and 0 < speed <= ESCAPE_MAX_SPEED+1e-6 and
                     abs(command[2]) <= .120001 and
                     direction@vector > 0.)
-                displacement=np.asarray(escape['target'])-escape['start'][:2]
-                angle=escape['start'][2]
-                lateral_escape=abs(-math.sin(angle)*displacement[0]+math.cos(angle)*displacement[1])>.02
             except (KeyError,TypeError,ValueError): pass
             if not margin_exit:
                 if vector is not None:self.observation.update(blocking_stage='escape_command_bounds',
@@ -499,20 +515,19 @@ class MotionSafety:
                                 braking_time_s=float(stopping_time), exact_recheck=False)
         # Keep height in diagnostics: a shoulder return and a chair leg can
         # share the same XY projection but need very different root-cause fixes.
-        nearby=(self.points-position)@rotation
+        nearby=footprint_points
         if len(nearby):
             closest=np.argsort(np.linalg.norm(nearby[:,:2],axis=1))[:8]
             self.observation['nearest_points_xyz']=nearby[closest].round(3).tolist()
+        self.observation['geometry_frame']='base_footprint'
         self.observation['margin_exit'] = margin_exit
 
         def sweep_is_free(velocity, initial_velocity=None):
-            lateral_command=abs(velocity[1])>.25*max(abs(velocity[0]),.001)
-            if margin_exit and not (lateral_escape or lateral_command):
+            if margin_exit:
                 # No voxel shell can authorize this exception: validate the
                 # actual measured points, including measured stopping motion.
                 return self._sweep_is_free(exact_points,velocity,reaction,initial_velocity,
-                                           padding=self.padding,margin_exit=True,record=True,
-                                           stop_reference=measured)
+                                           padding=self.padding,margin_exit=True,record=True)
             if self._sweep_is_free(points, velocity, reaction, initial_velocity):
                 return True
             # Voxel centres + their displacement margin prove a sweep FREE,
@@ -527,18 +542,29 @@ class MotionSafety:
         start_overlap=bool(len(exact_points) and np.any(
             polygon_clearance(exact_points,self.footprint)<self.padding))
         if not margin_exit and not sweep_is_free(measured) and not start_overlap:
-            self.blocked_until = monotonic_now + self.release_time
             return (0.0, 0.0, 0.0), 'collision_stopping_distance', 0.0
-        scales=sorted({1.,.75,.5,.25,min(1.,.1/max(math.hypot(*command[:2]),1e-8))},reverse=True)
-        for scale in scales:
+        def admissible(scale):
             candidate = tuple(v * scale for v in command)
             normal_free=(sweep_is_free(candidate) and sweep_is_free(candidate, initial_velocity=measured))
             receding=(not margin_exit and not normal_free and start_overlap and
                       self._receding_is_free(exact_points,candidate,measured,reaction))
-            if normal_free or receding:
+            return normal_free or receding,receding
+
+        scales=sorted({1.,.75,.5,.25,.125,min(1.,ESCAPE_MAX_SPEED/max(math.hypot(*command[:2]),1e-8))},reverse=True)
+        upper=1.
+        for scale in scales:
+            free,receding=admissible(scale)
+            if free:
+                # Refine a tested safe command toward the rejected one. Every
+                # proposal gets the SAME measured/raw stopping checks; no
+                # monotonicity assumption can authorize an untested speed.
+                if scale<upper:
+                    for _ in range(4):
+                        middle=(scale+upper)/2
+                        valid,retreat=admissible(middle)
+                        if valid:scale,receding=middle,retreat
+                        else:upper=middle
                 self.observation['receding_margin_exit']=receding
-                if monotonic_now < self.blocked_until:
-                    return (0.0, 0.0, 0.0), 'collision_release_wait', 0.0
-                return candidate, None, scale
-        self.blocked_until = monotonic_now + self.release_time
+                return tuple(v*scale for v in command), None, scale
+            upper=scale
         return (0.0, 0.0, 0.0), 'collision_stopping_distance', 0.0

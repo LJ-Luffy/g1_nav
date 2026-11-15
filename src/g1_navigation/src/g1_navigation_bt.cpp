@@ -28,11 +28,20 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/buffer.h>
 #include "navigation_recovery_geometry.hpp"
+#include "escape_attempts.hpp"
 
 namespace g1_navigation {
 
 inline double steadySeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+inline std::shared_ptr<recovery::EscapeAttempts> escapeAttempts(const BT::Blackboard::Ptr& board) {
+  std::shared_ptr<recovery::EscapeAttempts> attempts;
+  if(!board->get("g1_escape_attempts",attempts)||!attempts) {
+    attempts=std::make_shared<recovery::EscapeAttempts>();board->set("g1_escape_attempts",attempts);
+  }
+  return attempts;
 }
 
 inline std::vector<recovery::Point> recoveryFootprint(const rclcpp::Node::SharedPtr& node, const std::string& key="recovery_footprint") {
@@ -85,13 +94,15 @@ class NavigationSupervisor final : public BT::ControlNode {
     status_sub_=node_->create_subscription<std_msgs::msg::String>("/g1_cmd_status",rclcpp::QoS(2).reliable(),
         [this](std_msgs::msg::String::ConstSharedPtr message) {
           try {
-            const auto value=nlohmann::json::parse(message->data);healthy_=true;sdk_error_=false;
+            const auto value=nlohmann::json::parse(message->data);healthy_=true;sdk_error_=false;bool collision=false;
             for(const auto& reason:value.at("blocked")) {
               const std::string r=reason;
               if(r=="odom"||r=="cloud"||r=="marking"||r=="localization"||r=="obstacle_geometry"||
                  r=="obstacle_geometry_stale"||r=="measured_velocity_invalid"||r=="control_processing_timeout")healthy_=false;
-              if(r=="collision_stopping_distance")guard_at_=steadySeconds();
+              if(r=="collision_stopping_distance")collision=true;
             }
+            if(!collision)guard_at_=-1e9;
+            else if(guard_at_<0.)guard_at_=steadySeconds();
             const auto code=value.at("sdk_return_code");sdk_error_=!code.is_null()&&code!=0;
             const auto v=value.at("measured_velocity");
             stopped_=v.is_array()&&v.size()==3&&std::isfinite(v[0].get<double>()+v[1].get<double>()+v[2].get<double>())&&
@@ -117,13 +128,14 @@ class NavigationSupervisor final : public BT::ControlNode {
       haltChildren();requested_=requested;initialized_=true;map_checked_=false;phase_=Phase::Sensors;
       terminal_=false;interruption_={};
       blocked_since_=-1.;attempts_=0;stable_since_=-1.;escape_used_=false;
-      stuck_={};
+      stuck_={};terminal_progress_={};
       config().blackboard->set("g1_escape_used",false);
-      config().blackboard->set("g1_escape_tried",unsigned(0));
+      config().blackboard->set("g1_escape_attempts",std::make_shared<recovery::EscapeAttempts>());
       config().blackboard->set("g1_escape_allowed",false);
       config().blackboard->set("g1_escape_reason",std::string{});
       config().blackboard->set("g1_escape_intent",std::string{});
       config().blackboard->set("path",nav_msgs::msg::Path());
+      config().blackboard->set("g1_route_found",false);
       if(multiple)config().blackboard->set("remaining_goals",requested);
     }
     last_time_=now;
@@ -142,6 +154,7 @@ class NavigationSupervisor final : public BT::ControlNode {
         if(state==recovery::GoalState::FootprintBlocked)return fail("goal_cannot_fit","目标到达容差内没有容纳机器人轮廓的安全站位");
         map_goals_.push_back(goal);
       }
+      config().blackboard->set("g1_final_goal",map_goals_.back());
       map_checked_=true;
     }
     if(sdk_error_)return fail("sdk_error","机器人速度接口报错，任务结束，请检查机器人状态");
@@ -177,11 +190,11 @@ class NavigationSupervisor final : public BT::ControlNode {
           std::hypot(current.pose.position.x-escape_anchor_.pose.position.x,
                      current.pose.position.y-escape_anchor_.pose.position.y)>.6) {
         escape_used_=false;config().blackboard->set("g1_escape_used",false);
-        config().blackboard->set("g1_escape_tried",unsigned(0));
+        config().blackboard->set("g1_escape_attempts",std::make_shared<recovery::EscapeAttempts>());
       }
     }
     if(phase_==Phase::Sensors) {
-      stuck_={};
+      stuck_={};terminal_progress_={};
       // Health/freshness has already passed above; do not add a fixed delay
       // to every new target. The downstream velocity gate remains unchanged.
       phase_=Phase::Following;
@@ -191,8 +204,27 @@ class NavigationSupervisor final : public BT::ControlNode {
     if(phase_==Phase::Following) {
       announce("following","规划与跟踪目标");
       const auto result=children_nodes_[0]->executeTick();
+      nav_msgs::msg::Path route;
+      if(!config().blackboard->get<bool>("g1_route_found")&&
+         config().blackboard->get("path",route)&&!route.poses.empty())
+        config().blackboard->set("g1_route_found",true);
       if(result==BT::NodeStatus::SUCCESS){terminal_=true;announce("arrived","本次跟踪完成");return result;}
-      if(result==BT::NodeStatus::RUNNING)return result;
+      if(result==BT::NodeStatus::RUNNING) {
+        auto pending=requested_;
+        if(multiple)config().blackboard->get("remaining_goals",pending);
+        geometry_msgs::msg::PoseStamped final_pose;
+        if(pending.size()==1&&nav2_util::getCurrentPose(final_pose,*tf_,map_frame_,"base_footprint",.20)) {
+          const auto& goal=map_goals_.back().pose;
+          const double distance=std::hypot(final_pose.pose.position.x-goal.position.x,final_pose.pose.position.y-goal.position.y);
+          if(distance<=std::max(.15,2*tolerance_)) {
+            double radius=0.;for(const auto& p:body_)radius=std::max(radius,std::hypot(p.first,p.second));
+            const double angle=angles::shortest_angular_distance(tf2::getYaw(final_pose.pose.orientation),tf2::getYaw(goal.orientation));
+            if(!terminal_progress_.update(std::hypot(distance,radius*angle),now,2*progress_timeout_))
+              return fail("goal_pose_unsettled","目标附近持续微调却未改善位姿、无法按要求精度停稳；已停止本次任务");
+          }else terminal_progress_={};
+        }
+        return result;
+      }
       haltChild(0);config().blackboard->set("path",nav_msgs::msg::Path());++attempts_;
       ++stuck_.failures;
       geometry_msgs::msg::PoseStamped start;
@@ -214,11 +246,18 @@ class NavigationSupervisor final : public BT::ControlNode {
       geometry_msgs::msg::PoseStamped current_map;
       const bool have_goal_pose=!map_goals_.empty()&&nav2_util::getCurrentPose(
           current_map,*tf_,map_frame_,"base_footprint",.20);
+      // A padded start already crossing a static cell makes every native
+      // rollout invalid. Repeating it cannot create clearance. After the
+      // first failure, use the existing map + raw-point checked exit, without waiting
+      // for gait sway to satisfy another displacement-based stall window.
+      const bool blocked_stand=have_goal_pose&&!recovery::poseFree(map_,body_,
+          current_map.pose.position.x,current_map.pose.position.y,tf2::getYaw(current_map.pose.orientation));
+      const bool can_recover=stuck_.needsRecovery(now,progress_timeout_,blocked_stand);
       const bool near_goal=have_goal_pose&&!recovery::translationRecoveryNeeded(
           std::hypot(current_map.pose.position.x-map_goals_.back().pose.position.x,
                      current_map.pose.position.y-map_goals_.back().pose.position.y),tolerance_,
-          stuck_.failures>=3&&stuck_.persistent(now,2*progress_timeout_));
-      if(!current_pose||!have_goal_pose||near_goal||!stopped_||!stuck_.persistent(now,progress_timeout_)) {
+          can_recover&&(blocked_stand||(stuck_.failures>=3&&stuck_.needsRecovery(now,2*progress_timeout_))));
+      if(!current_pose||!have_goal_pose||near_goal||!can_recover) {
         config().blackboard->set("g1_escape_allowed",false);
         phase_=Phase::Waiting;retry_at_=now+1.;
         announce("waiting_route",near_goal?"目标附近优先调整位姿；尚无持续失败和无进展的证据，不启动脱困":
@@ -226,12 +265,19 @@ class NavigationSupervisor final : public BT::ControlNode {
         return BT::NodeStatus::RUNNING;
       }
       config().blackboard->set("g1_escape_allowed",true);
+      auto pending=requested_;
+      if(multiple)config().blackboard->get("remaining_goals",pending);
+      if(pending.empty())pending=requested_;
+      config().blackboard->set("g1_escape_route_goal",pending.front());
       phase_=Phase::Recovery;recovery_started_=wall;
     }
     if(phase_==Phase::Recovery) {
       // The final gate has already stopped unsafe motion. Do not repeatedly
       // pulse a backup against that stop: cancel this one attempt and wait.
-      if(escape_used_&&guard_at_>recovery_started_&&children_nodes_[1]->status()==BT::NodeStatus::RUNNING) {
+      bool active_escape=false;config().blackboard->get("g1_escape_used",active_escape);
+      if(active_escape&&guard_at_>=0.&&wall-std::max(guard_at_,recovery_started_)>=.25&&
+          children_nodes_[1]->status()==BT::NodeStatus::RUNNING) {
+        config().blackboard->set("g1_escape_protected_stop",true);
         haltChild(1);config().blackboard->set("g1_escape_allowed",false);
         phase_=Phase::Waiting;retry_at_=now+2.;
         announce("waiting_route","脱困受到障碍保护，停止本次尝试并继续等待");
@@ -243,11 +289,12 @@ class NavigationSupervisor final : public BT::ControlNode {
         if(used)announce("escaping","正在执行一次受保护的短距离脱困");
         return result;
       }
-      bool commanded=false;config().blackboard->get("g1_escape_commanded",commanded);
-      if(result==BT::NodeStatus::FAILURE&&used&&!commanded&&guard_at_<=recovery_started_) {
-        escape_used_=false;config().blackboard->set("g1_escape_used",false);
+      haltChild(1);config().blackboard->set("g1_escape_allowed",false);
+      if(result==BT::NodeStatus::SUCCESS) {
+        phase_=Phase::Following;announce("following","脱困已完成，恢复原目标规划与跟踪");
+        return BT::NodeStatus::RUNNING;
       }
-      haltChild(1);config().blackboard->set("g1_escape_allowed",false);phase_=Phase::Waiting;retry_at_=now+2.;
+      phase_=Phase::Waiting;retry_at_=now+2.;
     }
     if(phase_==Phase::Waiting) {
       std::string denied;config().blackboard->get("g1_escape_reason",denied);
@@ -275,7 +322,7 @@ class NavigationSupervisor final : public BT::ControlNode {
     bool commanded=true;config().blackboard->get("g1_escape_commanded",commanded);
     const bool retry_unstarted=phase_==Phase::Recovery&&!commanded&&stopped_&&guard_at_<=recovery_started_;
     if(phase_!=Phase::Sensors)haltChildren();
-    if(retry_unstarted){escape_used_=false;config().blackboard->set("g1_escape_used",false);}
+    if(retry_unstarted)config().blackboard->set("g1_escape_used",false);
     phase_=Phase::Sensors;stable_since_=-1.;
     config().blackboard->set("g1_escape_allowed",false);announce(state,reason);
     return BT::NodeStatus::RUNNING;
@@ -290,6 +337,10 @@ class NavigationSupervisor final : public BT::ControlNode {
     std_msgs::msg::String message;
     nlohmann::json value{{"state",state},{"reason",reason},{"attempts",attempts_},
         {"waiting_s",blocked_since_<0?0.:std::max(0.,node_->now().seconds()-blocked_since_)}};
+    const auto budget=escapeAttempts(config().blackboard);
+    value["escape_spent_mask"]=budget->spent;
+    value["escape_exhausted_mask"]=budget->exhausted();
+    value["escape_transient_failures"]=budget->transient;
     std::string intent;
     if(state=="escaping"&&config().blackboard->get("g1_escape_intent",intent)&&!intent.empty())
       value["escape"]=nlohmann::json::parse(intent);
@@ -305,6 +356,7 @@ class NavigationSupervisor final : public BT::ControlNode {
   std::vector<recovery::Point> body_;std::vector<geometry_msgs::msg::PoseStamped> requested_,map_goals_;
   recovery::SensorInterruption interruption_;
   recovery::StuckEvidence stuck_;
+  recovery::EscapeProgress terminal_progress_;
   geometry_msgs::msg::PoseStamped blocked_pose_,escape_anchor_;
   Phase phase_=Phase::Sensors;bool initialized_=false,map_checked_=false,healthy_=false,stopped_=false,sdk_error_=false,escape_used_=false,terminal_=false;
   double tolerance_=.1,wait_timeout_=0.,last_time_=0.,status_at_=-1e9,stable_since_=-1.,blocked_since_=-1.,
@@ -326,7 +378,8 @@ class CanEscape final : public BT::StatefulActionNode {
     client_=node_->create_client<nav2_msgs::srv::GetCostmap>("/local_costmap/get_costmap",rmw_qos_profile_services_default,group_);
     raw_client_=node_->create_client<nav_msgs::srv::GetPlan>("/g1_navigation/check_escape",rmw_qos_profile_services_default,group_);
   }
-  static BT::PortsList providedPorts(){return {BT::OutputPort<double>("dx"),BT::OutputPort<double>("dy")};}
+  static BT::PortsList providedPorts(){return {BT::OutputPort<double>("dx"),BT::OutputPort<double>("dy"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("start")};}
   BT::NodeStatus onStart() override {
     if(!node_->get_parameter("enable_backup_recovery").as_bool())return deny("用户关闭了自动脱困");
     bool allowed=false;
@@ -367,12 +420,11 @@ class CanEscape final : public BT::StatefulActionNode {
     geometry_msgs::msg::PoseStamped pose;
     if(!nav2_util::getCurrentPose(pose,*tf_,"odom","base_footprint",.1))return deny("脱困位姿不可用");
     const double pose_age=(node_->now()-rclcpp::Time(pose.header.stamp)).seconds();
-    if(pose_age<-.2||pose_age>.2||std::hypot(pose.pose.position.x-start_.pose.position.x,pose.pose.position.y-start_.pose.position.y)>.03||
-        std::abs(angles::shortest_angular_distance(tf2::getYaw(start_.pose.orientation),tf2::getYaw(pose.pose.orientation)))>.05)
-      return deny("脱困查询期间未站稳或位姿过时");
+    if(pose_age<-.2||pose_age>.2)return deny("脱困查询期间位姿过时");
     const double x=pose.pose.position.x,y=pose.pose.position.y,yaw=tf2::getYaw(pose.pose.orientation);
     recovery::Point goal{x,y};geometry_msgs::msg::PoseStamped requested,transformed;
-    if(config().blackboard->get("goal",requested)&&!requested.header.frame_id.empty()) {
+    if((config().blackboard->get("g1_escape_route_goal",requested)||config().blackboard->get("goal",requested))&&
+       !requested.header.frame_id.empty()) {
       // The goal is fixed in map, not a historical odom pose. A task may live
       // longer than TF's cache; transform with the current map-to-odom link.
       requested.header.stamp.sec=0;requested.header.stamp.nanosec=0;
@@ -380,14 +432,32 @@ class CanEscape final : public BT::StatefulActionNode {
         goal={transformed.pose.position.x,transformed.pose.position.y};
     }
     if(!candidates_ready_) {
-      choices_=recovery::escapeCandidates(grid,body_,padded_,x,y,yaw,goal);
-      unsigned tried=0;config().blackboard->get("g1_escape_tried",tried);
+      std::string reason;
+      choices_=recovery::escapeCandidates(grid,body_,padded_,x,y,yaw,goal,&reason);
+      if(choices_.empty()) {
+        if(reason=="clear_start")return deny("当前位置附近无占据障碍，等待路线或目标解除阻挡，不执行无目的短移");
+        if(reason=="unknown_start")return deny("当前位置的机身范围包含未知区域，保留目标等待有效地图");
+        return deny("当前地图周围没有通过完整扫掠检查的短移方向，保留目标等待");
+      }
+      const auto budget=escapeAttempts(config().blackboard);
+      const double wall=steadySeconds();
+      bool cooling=false;
       choices_.erase(std::remove_if(choices_.begin(),choices_.end(),[&](const auto& candidate) {
-        return tried&(1u<<recovery::escapeSector(candidate.dx,candidate.dy));
+        const unsigned sector=recovery::escapeSector(candidate.dx,candidate.dy);
+        if(!(budget->exhausted()&(1u<<sector))&&!budget->available(sector,wall))cooling=true;
+        return !budget->available(sector,wall);
       }),choices_.end());
+      // A cooldown may expire during replanning/settling. Prefer a different
+      // available direction after a failed attempt, retaining geometric order
+      // among equally tried directions and keeping the only exit retryable.
+      std::stable_sort(choices_.begin(),choices_.end(),[&](const auto& a,const auto& b) {
+        return budget->transient[recovery::escapeSector(a.dx,a.dy)] <
+               budget->transient[recovery::escapeSector(b.dx,b.dy)];
+      });
+      if(choices_.empty())return deny(cooling?"地图有短移候选；临时数据故障后的方向正在冷却，稍后重查":
+          "地图有短移候选，但这些方向的尝试预算已耗尽；保留目标等待，可取消或换目标");
       escape_start_=pose;choice_=0;candidates_ready_=true;
     }
-    if(choices_.empty())return deny("当前周围没有通过完整扫掠检查的短移方向，保留目标等待");
     escape_grid_=std::move(grid);map_stamp_=rclcpp::Time(m.update_time).seconds();
     return checkNext();
   }
@@ -411,8 +481,6 @@ class CanEscape final : public BT::StatefulActionNode {
     if(!nav2_util::getCurrentPose(pose,*tf_,"odom","base_footprint",.1))
       return deny("候选检查期间位姿已过时");
     const double x=pose.pose.position.x,y=pose.pose.position.y,yaw=tf2::getYaw(pose.pose.orientation);
-    if(std::hypot(x-escape_start_.pose.position.x,y-escape_start_.pose.position.y)>.03)
-      return deny("候选检查期间未保持站稳");
     const auto& candidate=choices_[choice_];
     target_x_=escape_start_.pose.position.x+candidate.dx;target_y_=escape_start_.pose.position.y+candidate.dy;
     if(!recovery::escapePathFree(escape_grid_,body_,padded_,x,y,yaw,target_x_-x,target_y_-y,0.,nullptr,true)) {
@@ -428,13 +496,16 @@ class CanEscape final : public BT::StatefulActionNode {
     const double dx=std::cos(yaw)*(target_x_-x)+std::sin(yaw)*(target_y_-y);
     const double dy=-std::sin(yaw)*(target_x_-x)+std::cos(yaw)*(target_y_-y);
     setOutput("dx",dx);setOutput("dy",dy);
+    auto exit=checked_start_;exit.pose.position.x=target_x_;exit.pose.position.y=target_y_;
+    setOutput("start",exit);
     config().blackboard->set("g1_escape_used",true);config().blackboard->set("g1_escape_reason",std::string{});
-    unsigned tried=0;config().blackboard->get("g1_escape_tried",tried);
-    config().blackboard->set("g1_escape_tried",tried|(1u<<recovery::escapeSector(target_x_-x,target_y_-y)));
+    config().blackboard->set("g1_escape_sector",recovery::escapeSector(target_x_-x,target_y_-y));
     config().blackboard->set("g1_escape_intent",nlohmann::json{{"frame","odom"},
         {"stamp",rclcpp::Time(checked_start_.header.stamp).seconds()},
         {"start",{x,y,yaw}},{"target",{target_x_,target_y_}}}.dump());
-    RCLCPP_WARN(node_->get_logger(),"持续卡住后脱困：机身方向 dx=%.2f, dy=%.2f m；先选最短安全出口",dx,dy);
+    bool route_found=false;config().blackboard->get("g1_route_found",route_found);
+    if(route_found)RCLCPP_WARN(node_->get_logger(),"持续卡住后脱困：机身方向 dx=%.2f, dy=%.2f m；优先选择能转向目标的安全出口",dx,dy);
+    else RCLCPP_INFO(node_->get_logger(),"脱困候选 dx=%.2f, dy=%.2f m；尚未移动，先试算到原目标的路线",dx,dy);
     return BT::NodeStatus::SUCCESS;
   }
   BT::NodeStatus deny(const std::string& reason) {
@@ -459,19 +530,78 @@ class CanEscape final : public BT::StatefulActionNode {
 class EscapeAction final : public nav2_behavior_tree::BtActionNode<nav2_msgs::action::BackUp> {
  public:
   EscapeAction(const std::string& name,const BT::NodeConfiguration& config)
-      :BtActionNode<nav2_msgs::action::BackUp>(name,"escape",config) {}
+      :BtActionNode<nav2_msgs::action::BackUp>(name,"escape",config) {
+    rclcpp::SubscriptionOptions options;options.callback_group=callback_group_;
+    outcome_sub_=node_->create_subscription<std_msgs::msg::String>("/g1_navigation/escape_status",
+        rclcpp::QoS(16).reliable().transient_local(),[this](std_msgs::msg::String::ConstSharedPtr message) {
+          try {
+            const auto value=nlohmann::json::parse(message->data);
+            const auto id=value.at("goal_id").get<std::string>();
+            if(id.size()!=32)return;
+            if(outcomes_.size()>32)outcomes_.clear();
+            outcomes_[id]={value.at("retryable").get<bool>(),value.at("reason").get<std::string>()};
+          }catch(const std::exception&){}
+        },options);
+  }
   static BT::PortsList providedPorts() {
-    return providedBasicPorts({BT::InputPort<double>("dx"),BT::InputPort<double>("dy")});
+    return providedBasicPorts({BT::InputPort<geometry_msgs::msg::PoseStamped>("target")});
   }
   void on_tick() override {
-    if(!getInput("dx",goal_.target.x)||!getInput("dy",goal_.target.y))throw BT::RuntimeError("Missing escape vector");
+    geometry_msgs::msg::PoseStamped target;
+    if(!getInput("target",target)||target.header.frame_id!="odom"||
+       !std::isfinite(target.pose.position.x+target.pose.position.y))
+      throw BT::RuntimeError("Missing finite odom escape target");
+    // G1Escape uses BackUp's transport, but its target is a fixed odom point.
+    // Re-anchoring a body vector at Action startup disagrees with the raw guard.
+    goal_.target.x=target.pose.position.x;goal_.target.y=target.pose.position.y;
     goal_.target.z=0.;goal_.speed=recovery::escapeMaxSpeed;goal_.time_allowance=rclcpp::Duration::from_seconds(recovery::escapeMaxTime);
     config().blackboard->set("g1_escape_commanded",false);
+    config().blackboard->set("g1_escape_protected_stop",false);
+    budget_=escapeAttempts(config().blackboard);
+    sector_=config().blackboard->get<unsigned>("g1_escape_sector");active_=true;
     increment_recovery_count();
   }
   void on_wait_for_result(std::shared_ptr<const nav2_msgs::action::BackUp::Feedback> feedback) override {
     if(feedback)config().blackboard->set("g1_escape_commanded",true);
   }
+  BT::NodeStatus on_success() override {
+    finish(false,"短移完成",true);config().blackboard->set("g1_escape_reason",std::string{});
+    return BT::NodeStatus::SUCCESS;
+  }
+  BT::NodeStatus on_aborted() override {
+    const auto found=outcomes_.find(recovery::escapeGoalId(result_.goal_id));
+    if(found!=outcomes_.end())finish(found->second.first,found->second.second);
+    else finish(true,"脱困结果缺少匹配的原因记录");
+    return BT::NodeStatus::FAILURE;
+  }
+  BT::NodeStatus on_cancelled() override {
+    bool protected_stop=false;config().blackboard->get("g1_escape_protected_stop",protected_stop);
+    finish(true,protected_stop?"最终障碍保护暂停本次尝试，重新检查方向":"脱困动作被中断");
+    return BT::NodeStatus::FAILURE;
+  }
+  BT::NodeStatus tick() override {
+    const auto result=BtActionNode::tick();
+    // Goal acknowledgement/result timeouts in Humble bypass result hooks.
+    if(result==BT::NodeStatus::FAILURE&&active_)finish(true,"脱困动作服务未返回有效结果");
+    return result;
+  }
+  void halt() override {
+    BtActionNode::halt();
+    if(active_)on_cancelled();
+  }
+ private:
+  void finish(bool retryable,const std::string& reason,bool completed=false) {
+    if(!active_)return;
+    active_=false;
+    if(completed)budget_->complete(sector_);else budget_->finish(sector_,retryable,steadySeconds());
+    config().blackboard->set("g1_escape_reason",reason+(completed?"":retryable?"；冷却后重新检查":"；停止重试本方向"));
+    RCLCPP_INFO(node_->get_logger(),"脱困结果 sector=%u completed=%s retryable=%s spent=%u exhausted=%u: %s",
+        sector_,completed?"true":"false",retryable?"true":"false",budget_->spent,budget_->exhausted(),reason.c_str());
+  }
+  bool active_=false;unsigned sector_=0;
+  std::shared_ptr<recovery::EscapeAttempts> budget_;
+  std::unordered_map<std::string,std::pair<bool,std::string>> outcomes_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr outcome_sub_;
 };
 }  // namespace g1_navigation
 

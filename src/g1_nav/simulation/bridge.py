@@ -448,14 +448,18 @@ def run():
             frames = [('base_link',profile['root_frame'],profile['base_to_root_xyz'],
                        Rotation.from_euler('xyz', profile['base_to_root_rpy_deg'], degrees=True).as_quat())]
             if self.localization == 'ground_truth':
-                frames += [('map','odom',[0.,0.,0.],[0.,0.,0.,1.]),
-                           ('base_footprint','base_link',[0.,0.,0.],[0.,0.,0.,1.])]
+                frames += [('map','odom',[0.,0.,0.],[0.,0.,0.,1.])]
             for parent, frame, xyz, quat in frames:
                 static_transforms.append(self.transform(parent,frame,xyz,quat))
             if self.localization == 'ground_truth':
+                import numpy as np
+                import xml.etree.ElementTree as ET
+                from g1_nav.localization.mount_geometry import neutral_sensor_transform
                 rotation, translation = sensor_in_base(hardware)
-                static_transforms.append(self.transform('base_link','livox_frame',translation,
-                                                         Rotation.from_matrix(rotation).as_quat()))
+                calibrated=np.eye(4);calibrated[:3,:3]=rotation;calibrated[:3,3]=translation
+                correction=np.linalg.inv(neutral_sensor_transform(ET.fromstring(urdf),profile))@calibrated
+                static_transforms.append(self.transform('mid360_link','livox_frame',correction[:3,3],
+                                                         Rotation.from_matrix(correction[:3,:3]).as_quat()))
             self.static.sendTransform(static_transforms)
             self.last_odom_wall = self.last_command_wall = -math.inf
             self.odom_stamp = -math.inf
@@ -568,13 +572,20 @@ def run():
             if self.localization == 'ground_truth':
                 msg.header.frame_id, msg.child_frame_id = 'odom','base_link'
                 self.odom_pub.publish(msg)
-                tf = self.transform('odom','base_footprint',[p.x,p.y,p.z],[q.x,q.y,q.z,q.w])
-                tf.header.stamp = msg.header.stamp
-                self.transforms.sendTransform(tf)
+                rotation=Rotation.from_quat([q.x,q.y,q.z,q.w])
+                yaw=rotation.as_euler('xyz')[2]
+                planar=Rotation.from_euler('z',yaw)
+                offset=planar.inv().apply([0.,0.,p.z])
+                flat=self.transform('odom','base_footprint',[p.x,p.y,0.],planar.as_quat())
+                body=self.transform('base_footprint','base_link',offset,(planar.inv()*rotation).as_quat())
+                flat.header.stamp=body.header.stamp=msg.header.stamp
+                self.transforms.sendTransform([flat,body])
                 loc = PoseWithCovarianceStamped()
                 loc.header = copy.deepcopy(msg.header)
                 loc.header.frame_id = 'map'
-                loc.pose = msg.pose
+                loc.pose = copy.deepcopy(msg.pose)
+                loc.pose.pose.position.z=0.
+                loc.pose.pose.orientation.x,loc.pose.pose.orientation.y,loc.pose.pose.orientation.z,loc.pose.pose.orientation.w=map(float,planar.as_quat())
                 self.loc_pub.publish(loc)
             if self.backend == 'gazebo' and stamp-self.last_joint_stamp >= .039:
                 joints = JointState()

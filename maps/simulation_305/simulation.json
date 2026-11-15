@@ -1,34 +1,34 @@
 {
   "scene": "305",
-  "scene_signature": "f32172418a1eff81f5c4ed047e5f50a91bfb6fd66669b316b6b3c5c09a4be580",
+  "scene_signature": "269af6f1b9e44d86518ca891aa6d868d68e6a9b3ef27c9a58d4e87b8947c6079",
   "task": "mapping",
-  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_upu8o950",
+  "cache": "/home/nb2624/.cache/g1_nav/simulation/run_izajnb9j",
   "initial_pose": [
-    0.0,
-    0.0,
-    0.0
+    0.010727140121161938,
+    0.0021535675041377544,
+    0.0007136924235251427
   ],
   "map_source": "slam",
   "truth_alignment": {
     "method": "synchronized_mapping_keyframe",
     "map_from_world": [
       [
-        1.0,
-        -2.2237041775952093e-05,
-        2.5489716790616512e-05,
-        -7.200214929136746
+        0.999997615814209,
+        -0.0007107689161784947,
+        0.0020682334434241056,
+        -7.184635695785983
       ],
       [
-        2.22137550736079e-05,
-        0.9999995827674866,
-        0.0009131975239142776,
-        -6.499546791003377
+        0.0007136908825486898,
+        0.9999986886978149,
+        -0.00141233264002949,
+        -6.50297648338601
       ],
       [
-        -2.5510022169328295e-05,
-        -0.0009131970000453293,
-        0.9999995827674866,
-        0.00869209716183832
+        -0.00206722691655159,
+        0.0014138054102659225,
+        0.9999968409538269,
+        0.006518579937983304
       ],
       [
         0.0,
@@ -41,26 +41,42 @@
     "stamp": 0.38,
     "checked_pairs": 1,
     "max_pair_gap_s": 0.019999999999999962,
-    "max_anchor_position_residual_m": 4.336808689942018e-19
+    "max_anchor_position_residual_m": 1.734723475976807e-18
   },
   "people_included": false,
   "backend": "gazebo",
   "map_name": "simulation_305",
   "pedestrian_behavior": "yielding",
   "assets": "chemlab",
+  "doors": {
+    "mode": "open",
+    "seed": null,
+    "states": {
+      "west_entry": "open",
+      "middle_entry": "open",
+      "east_entry": "open"
+    }
+  },
+  "runtime_scene_signature": "269af6f1b9e44d86518ca891aa6d868d68e6a9b3ef27c9a58d4e87b8947c6079",
   "asset_revision": "a6c006f921c9bee62f5585dd7f769163a7f51573",
   "test_case": "none",
   "stations": [],
   "sensor_seed": null,
   "scene_statistics": {
-    "models": 87,
-    "collisions": 2011,
+    "models": 88,
+    "collisions": 2014,
     "mesh_instances": 261
+  },
+  "rendering": {
+    "boxes": 823,
+    "batches": 82,
+    "visuals_before": 1359,
+    "visuals_after": 618
   },
   "pedestrian_seed": 42,
   "pedestrian_model": "primitive_person_and_mobile_robot",
-  "pid": 1079940,
-  "boot_id": "452364ce-e1b4-44c7-b126-3901993285cb",
+  "pid": 276639,
+  "boot_id": "7277a1f4-cd5f-4fb9-aaf8-5b2170fef044",
   "static_map": {
     "min_height": 0.08,
     "max_height": 1.4,
@@ -89,16 +105,29 @@
     "gyro_sigma_rps": 0.001,
     "accel_sigma_mps2": 0.01,
     "raw_ray_limit_m": 100.0,
-    "navigation_range_m": 12.0
+    "navigation_range_m": 12.0,
+    "mount_body": "base_footprint",
+    "articulation": "fixed_zero_joints",
+    "reflectivity": "constant_100",
+    "device_return_tags": false
   },
   "files_sha256": {
-    "map.pcd": "0cc9fec23900012e576fc930be5a3a0796ed83793d7428d4d48672554cc082fe",
-    "map.pgm": "c52f1897a79a6d8f52e94f53628b7d3157a52929181093f02f8b07c6b47a7368",
-    "map.yaml": "3be606350cae8bd01d10cfd5c145565db3737fa71d26ba0432571d07ce3dbcec",
-    "map.db": "00d87e6841b7d9f2bcf1c1f7db4ba3ee184f699af0613280bedc95f2a5b9c2d5"
+    "map.pcd": "0af70e9531982055076c5a6a3abc18eb7e4c19b76418146947a8e7ecdf956095",
+    "map.pgm": "878f4bf546865a37ec9649104691627aa282530d263795678231af3d237c9162",
+    "map.yaml": "7f69f94da1cb36cc411e3799761c93102eb8af29c747ddc306dd6c852bb16f48",
+    "map.db": "4c7dfd30b60a35cf3bf34740a627857fd2e7005db3fa82714642ac147570248e"
   },
   "shared_backends": [
     "gazebo",
     "mujoco"
-  ]
+  ],
+  "map_update": {
+    "method": "measured_keyframes_registered_to_previous_sensor_map",
+    "reference_sha256": "0cc9fec23900012e576fc930be5a3a0796ed83793d7428d4d48672554cc082fe",
+    "keyframes": 401,
+    "position_prior_sigma_m": 0.02,
+    "rotation_prior_sigma_rad": 0.005,
+    "record": "logs/development/20261115_032904_precision_map_rebuild",
+    "geometry_source": "new measured scans only; previous map supplies registration constraints"
+  }
 }

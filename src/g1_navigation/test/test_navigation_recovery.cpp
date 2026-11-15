@@ -1,9 +1,70 @@
 #include <gtest/gtest.h>
 #include "../src/navigation_recovery_geometry.hpp"
 #include "../src/precision_control.hpp"
+#include "../src/escape_attempts.hpp"
 
 using namespace g1_navigation::recovery;
 static Grid freeMap();
+
+TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection) {
+  EscapeAttempts budget;
+  EXPECT_TRUE(budget.available(2,10.));
+  budget.finish(2,true,10.);
+  EXPECT_EQ(budget.spent,0u);EXPECT_FALSE(budget.available(2,11.99));
+  EXPECT_TRUE(budget.available(2,12.));EXPECT_TRUE(budget.available(3,10.));
+  budget.finish(2,false,12.);
+  EXPECT_FALSE(budget.available(2,1000.));EXPECT_EQ(budget.spent,4u);
+}
+TEST(EscapeAttempts, RepeatedTemporaryFailuresCoolDownWithoutPermanentLockout) {
+  EscapeAttempts budget;
+  for(unsigned i=0;i<3;++i) {
+    EXPECT_TRUE(budget.available(1,10.+3*i));budget.finish(1,true,10.+3*i);
+  }
+  EXPECT_TRUE(budget.available(1,1000.));EXPECT_EQ(budget.exhausted(),0u);
+  EXPECT_EQ(budget.spent,0u);EXPECT_TRUE(budget.available(0,1000.));
+  budget={};EXPECT_TRUE(budget.available(1,1000.));
+}
+TEST(EscapeAttempts, SuccessfulShortExitDoesNotSpendTheOnlyOpenDirection) {
+  EscapeAttempts budget;budget.finish(6,true,10.);
+  EXPECT_FALSE(budget.available(6,11.));
+  budget.complete(6);
+  EXPECT_TRUE(budget.available(6,11.));EXPECT_EQ(budget.spent,0u);
+  EXPECT_EQ(budget.transient[6],0u);
+}
+TEST(EscapeAttempts, RecordedStallKeepsPoseFailureDirectionsAndSpendsRealStops) {
+  EscapeAttempts budget;
+  // Cabinet log: sectors 2 and 1 failed TF, 3 made no progress, 4 and 0
+  // were stopped by raw-point protection. The old approval mask was 31.
+  budget.finish(2,true,10.);budget.finish(3,false,11.);
+  budget.finish(1,true,12.);budget.finish(4,false,13.);budget.finish(0,false,14.);
+  EXPECT_TRUE(budget.available(1,20.));EXPECT_TRUE(budget.available(2,20.));
+  EXPECT_EQ(budget.exhausted(),25u);
+  EXPECT_FALSE(budget.available(0,20.));EXPECT_FALSE(budget.available(3,20.));
+}
+TEST(EscapeAttempts, InvalidSectorAndTimeCannotAuthorizeRetries) {
+  EscapeAttempts budget;
+  EXPECT_FALSE(budget.available(8,10.));
+  EXPECT_FALSE(budget.available(0,std::numeric_limits<double>::quiet_NaN()));
+  budget.finish(0,true,std::numeric_limits<double>::quiet_NaN());
+  EXPECT_FALSE(budget.available(0,1000.));
+}
+
+TEST(ClosingProgress, FinalPoseOscillationCannotKeepRefreshingTheDeadline) {
+  EscapeProgress progress;
+  EXPECT_TRUE(progress.update(.07,0.,12.));
+  EXPECT_TRUE(progress.update(.04,1.,12.));
+  for(int i=2;i<=12;++i)EXPECT_TRUE(progress.update(i%2?.08:.04,i,12.));
+  EXPECT_FALSE(progress.update(.04,13.01,12.));
+}
+
+TEST(ClosingProgress, GenuineFinalTurnAndTranslationKeepTheirProgressTime) {
+  EscapeProgress progress;
+  for(int i=0;i<=20;++i) {
+    const double yaw=2.-.1*i;
+    EXPECT_TRUE(progress.update(std::hypot(.14,.33*yaw),i,12.));
+  }
+  for(int i=1;i<=10;++i)EXPECT_TRUE(progress.update(.14-.01*i,20.+i,12.));
+}
 
 TEST(PoseCorrectionSweep, MeasuredStoppingMotionCannotBeIgnoredByAZeroRequest) {
   const std::array<double,3> start{0.,0.,0.},zero{0.,0.,0.},acc{.5,.4,.5};
@@ -25,13 +86,20 @@ TEST(PoseCorrectionSweep, FullAngularStoppingSweepAndUnknownSpaceAreChecked) {
 TEST(EscapeProgress, CommandsAndMillimetreNoiseCannotHideANonrespondingRobot) {
   EscapeProgress progress;
   EXPECT_TRUE(progress.update(.2,10.));
-  for(int i=1;i<=20;++i)EXPECT_TRUE(progress.update(.2+.002*std::sin(i),10.+i*.1));
-  EXPECT_FALSE(progress.update(.198,12.1));
+  for(int i=1;i<=40;++i)EXPECT_TRUE(progress.update(.2+.002*std::sin(i),10.+i*.1));
+  EXPECT_FALSE(progress.update(.198,14.1));
 }
 TEST(EscapeProgress, MovementAwayAndBackDoesNotCountAsClosingTowardTheExit) {
   EscapeProgress progress;
   EXPECT_TRUE(progress.update(.2,10.));EXPECT_TRUE(progress.update(.23,11.));
-  EXPECT_FALSE(progress.update(.2,12.1));
+  EXPECT_TRUE(progress.update(.2,12.1));
+  EXPECT_FALSE(progress.update(.2,14.1));
+}
+TEST(EscapeProgress, StartupWeightTransferMayPrecedeActualProgress) {
+  EscapeProgress progress;
+  EXPECT_TRUE(progress.update(.2,10.));EXPECT_TRUE(progress.update(.225,11.));
+  EXPECT_TRUE(progress.update(.205,12.3));EXPECT_TRUE(progress.update(.18,13.));
+  EXPECT_TRUE(progress.update(.17,15.));
 }
 TEST(EscapeProgress, SlowRealProgressIsAllowedAndClockErrorsFailClosed) {
   EscapeProgress progress;
@@ -83,22 +151,42 @@ TEST(EscapeGeometry, RecordedRightFrontPointsExplainARasterStartVetoWithoutBodyC
 
 TEST(StuckEvidence, TransientPlannerFailureMustRetryBeforeEscape) {
   StuckEvidence s;s.observe(1.,2.,0.,0.);++s.failures;
-  EXPECT_FALSE(s.persistent(.6));EXPECT_FALSE(s.persistent(6.));
-  ++s.failures;EXPECT_FALSE(s.persistent(5.9));EXPECT_TRUE(s.persistent(6.));
-  EXPECT_FALSE(s.persistent(6.,10.)); // Follow the configured progress window.
-  s.observe(1.01,2.,0.,6.1);EXPECT_TRUE(s.persistent(6.1)); // Small odom noise.
-  s.observe(1.04,2.,0.,6.2);EXPECT_FALSE(s.persistent(10.)); // Actual progress.
-  s.failures=2;s.observe(1.04,2.,.06,6.3);EXPECT_FALSE(s.persistent(20.));
-  s.failures=2;s.observe(1.04,2.,.06,1.);EXPECT_FALSE(s.persistent(1.));
+  EXPECT_FALSE(s.needsRecovery(.6));EXPECT_FALSE(s.needsRecovery(6.));
+  ++s.failures;EXPECT_FALSE(s.needsRecovery(5.9));EXPECT_TRUE(s.needsRecovery(6.));
+  EXPECT_FALSE(s.needsRecovery(6.,10.)); // Follow the configured progress window.
+  s.observe(1.01,2.,0.,6.1);EXPECT_TRUE(s.needsRecovery(6.1)); // Small odom noise.
+  s.observe(1.06,2.,0.,6.2);EXPECT_FALSE(s.needsRecovery(10.)); // Actual progress.
+  s.failures=2;s.observe(1.06,2.,.16,6.3);EXPECT_FALSE(s.needsRecovery(20.));
+  s.failures=2;s.observe(1.06,2.,.16,1.);EXPECT_FALSE(s.needsRecovery(1.));
 }
 
 TEST(StuckEvidence, RepeatedYawStallMayRecoverInsidePositionTolerance) {
   StuckEvidence s;s.observe(3.41,.92,.38,0.);s.failures=3;
-  EXPECT_FALSE(translationRecoveryNeeded(.03,.05,s.persistent(11.9,12.)));
-  EXPECT_TRUE(translationRecoveryNeeded(.03,.05,s.persistent(12.,12.)));
+  EXPECT_FALSE(translationRecoveryNeeded(.03,.05,s.needsRecovery(11.9,12.)));
+  EXPECT_TRUE(translationRecoveryNeeded(.03,.05,s.needsRecovery(12.,12.)));
   // Ongoing alignment remains progress and must suppress the same recovery.
-  s.observe(3.41,.92,.44,12.1);
-  EXPECT_FALSE(translationRecoveryNeeded(.03,.05,s.persistent(12.1,12.)));
+  s.observe(3.41,.92,.54,12.1);
+  EXPECT_FALSE(translationRecoveryNeeded(.03,.05,s.needsRecovery(12.1,12.)));
+}
+
+TEST(StuckEvidence, ConfirmedBlockedStandUsesCheckedEscapeAfterFirstFailure) {
+  StuckEvidence s;s.observe(2.,2.,0.,0.);
+  EXPECT_FALSE(s.needsRecovery(0.,6.,true));
+  s.failures=1;
+  EXPECT_FALSE(s.needsRecovery(1.,6.,false));
+  EXPECT_TRUE(s.needsRecovery(1.,6.,true));
+  ++s.failures;
+  EXPECT_FALSE(s.needsRecovery(2.,6.,false));
+  EXPECT_TRUE(s.needsRecovery(2.,6.,true));
+  // Even beside a wall, actual progress clears the failed-attempt evidence.
+  s.observe(2.06,2.,0.,2.1);
+  EXPECT_FALSE(s.needsRecovery(2.1,6.,true));
+}
+
+TEST(StuckEvidence, StanceSwayAndYawReversalsDoNotHideAStall) {
+  StuckEvidence s;s.observe(0.,0.,0.,0.);s.failures=2;
+  for(int i=1;i<=70;++i)s.observe(i%2?.02:-.02,0.,i%2?.08:-.08,.1*i);
+  EXPECT_TRUE(s.needsRecovery(7.));
 }
 
 TEST(EscapeGeometry, DoNotApproachAnObstacleBeforeReachingAClearEndpoint) {
@@ -136,6 +224,22 @@ TEST(EscapeGeometry, ALongerCheckedExitCanClearTheEndOfTwoCloseObstacles) {
   EXPECT_GT(std::hypot(choices.front().dx,choices.front().dy),.3);
   EXPECT_LE(std::hypot(choices.front().dx,choices.front().dy),escapeMaxDistance+1e-9);
   EXPECT_TRUE(poseFree(grid,planning,2.+choices.front().dx,2.+choices.front().dy,0.));
+}
+
+TEST(EscapeGeometry, TenCentimetreExitFitsWhenLongerTranslationsHitTheOppositeWall) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(unsigned y=0;y<grid.height;++y) {
+    grid.cells[y*grid.width+33]=254; // Rear wall: x=1.65..1.70.
+    grid.cells[y*grid.width+43]=254; // Front wall: x=2.15..2.20.
+  }
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.175,.3},{.175,-.3},{-.175,-.3},{-.175,.3}};
+  EXPECT_TRUE(escapePathFree(grid,body,padded,2.,2.,0.,-.10,0.,0.,nullptr,true));
+  EXPECT_FALSE(escapePathFree(grid,body,padded,2.,2.,0.,-.20,0.,0.,nullptr,true));
+  const auto choices=escapeCandidates(grid,body,padded,2.,2.,0.,{3.,2.});
+  ASSERT_FALSE(choices.empty());
+  EXPECT_NEAR(std::hypot(choices.front().dx,choices.front().dy),.10,1e-9);
+  EXPECT_LT(choices.front().dx,0.);
 }
 
 TEST(PrecisionArrival, MotionOrPoseExcursionRestartsDwell) {
@@ -190,6 +294,22 @@ static Grid freeMap() {
 static const std::vector<Point> body{{.175,.30},{.175,-.30},{-.175,-.30},{-.175,.30}};
 static const std::vector<Point> actualBody{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
 
+TEST(EscapeGeometry, CapturedParallelWallNeedsAnExitThatCanTurnBackTowardTheGoal) {
+  auto grid=freeMap();grid.x=grid.y=-2.;grid.occupied=254;grid.unknown=255;
+  for(unsigned iy=0;iy<grid.height;++iy)for(unsigned ix=0;ix<grid.width;++ix)
+    if(grid.y+iy*grid.resolution>=.2-1e-8)grid.cells[iy*grid.width+ix]=254;
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const double yaw=1.85;
+  const double dx=.1*std::cos(yaw+M_PI),dy=.1*std::sin(yaw+M_PI);
+  ASSERT_TRUE(escapePathFree(grid,actualBody,padded,0.,0.,yaw,dx,dy,0.,nullptr,true));
+  EXPECT_FALSE(turnFree(grid,padded,dx,dy,yaw,std::atan2(-dy,.3-dx)));
+  const auto selected=selectEscape(grid,actualBody,padded,0.,0.,yaw,{.3,0.});
+  ASSERT_TRUE(selected);
+  EXPECT_NEAR(std::hypot(selected->dx,selected->dy),.15,1e-8);
+  EXPECT_TRUE(turnFree(grid,padded,selected->dx,selected->dy,yaw,
+      std::atan2(-selected->dy,.3-selected->dx)));
+}
+
 TEST(EscapeGeometry, CapturedChairPaddingOverlapCanLeaveWithoutHistory) {
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
   grid.cells[grid.index(1.775,2.025)]=254;
@@ -203,12 +323,15 @@ TEST(EscapeGeometry, CurrentFreeSideIsAvailableEvenWhenForwardAndReverseAreBlock
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
   grid.cells[grid.index(2.175,2.275)]=254;grid.cells[grid.index(1.775,1.975)]=254;
   const auto escape=selectEscape(grid,actualBody,body,2.,2.,0.,{2.,1.});
-  ASSERT_TRUE(escape);EXPECT_LT(escape->dy,-.1);
+  ASSERT_TRUE(escape);EXPECT_LT(escape->dy,-.05);
+  EXPECT_GE(std::hypot(escape->dx,escape->dy),escapeMinDistance-1e-9);
+  EXPECT_TRUE(poseFree(grid,body,2.+escape->dx,2.+escape->dy,0.));
 }
-TEST(EscapeGeometry, ActualBodyCollisionAndUnknownPaddingNeverPermitEscape) {
+TEST(EscapeGeometry, OccupiedRasterRequiresRawPreflightAndUnknownNeverPermitsEscape) {
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
   grid.cells[grid.index(2.,2.)]=254;
-  EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
+  EXPECT_TRUE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
+  EXPECT_FALSE(escapePathFree(grid,actualBody,body,2.,2.,0.,-.2,0.));
   grid.cells[grid.index(2.,2.)]=0;grid.cells[grid.index(2.175,2.275)]=255;
   EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{1.,2.}));
 }
@@ -230,6 +353,15 @@ TEST(EscapeGeometry, MotionCannotHitActualBodyOrEnterANewObstacle) {
 TEST(EscapeGeometry, DistantBlockageDoesNotTriggerUnnecessaryShuffling) {
   auto grid=freeMap();grid.cells[grid.index(4.,2.)]=100;
   EXPECT_FALSE(selectEscape(grid,actualBody,body,2.,2.,0.,{4.5,2.}));
+  std::string reason;
+  EXPECT_TRUE(escapeCandidates(grid,actualBody,body,2.,2.,0.,{4.5,2.},&reason).empty());
+  EXPECT_EQ(reason,"clear_start");
+  std::fill(grid.cells.begin(),grid.cells.end(),100);
+  EXPECT_TRUE(escapeCandidates(grid,actualBody,body,2.,2.,0.,{4.5,2.},&reason).empty());
+  EXPECT_EQ(reason,"no_safe_sweep");
+  grid.cells[grid.index(2.,2.)]=grid.unknown;
+  EXPECT_TRUE(escapeCandidates(grid,actualBody,body,2.,2.,0.,{4.5,2.},&reason).empty());
+  EXPECT_EQ(reason,"unknown_start");
 }
 TEST(EscapeGeometry, HeadingCorrectionMustFitItsFullSweptEnvelope) {
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
@@ -329,7 +461,7 @@ TEST(RecoveryGeometry, InvalidOrOversizedMapIsNotUsable) {
 
 TEST(RecoveryGeometry, AnUnusableDepartureCannotHideInsideTheFirstHalfMetre) {
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
-  grid.cells[grid.index(2.15,2.275)]=254;
+  grid.cells[grid.index(2.25,2.1)]=254;
   const std::vector<Point> route{{2.,2.},{4.,2.}};
   EXPECT_FALSE(blockedTransit(grid,body,route).empty());
 }
@@ -348,6 +480,17 @@ TEST(RecoveryGeometry, TransitRejectsDiagonalChairBenchShortcut) {
   EXPECT_FALSE(blockedTransit(grid,body,shortcut).empty());
   const std::vector<Point> detour{{5.5,3.0},{3.1,3.0},{3.1,5.15},{2.9,5.15}};
   EXPECT_TRUE(blockedTransit(grid,body,detour).empty());
+}
+
+TEST(RecoveryGeometry, TransitRejectsASidewaysOnlyShortcut) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(unsigned y=0;y<grid.height;++y)for(unsigned x=0;x<grid.width;++x)
+    if((y+.5)*grid.resolution<1.75||(y+.5)*grid.resolution>2.25)grid.cells[y*grid.width+x]=254;
+  ASSERT_FALSE(poseFree(grid,body,2.,2.,0.));ASSERT_TRUE(poseFree(grid,body,2.,2.,M_PI_2));
+  EXPECT_FALSE(blockedTransit(grid,body,{{1.,2.},{4.,2.}}).empty());
+  for(unsigned y=0;y<grid.height;++y)for(unsigned x=0;x<grid.width;++x)
+    if((y+.5)*grid.resolution<1.85||(y+.5)*grid.resolution>2.15)grid.cells[y*grid.width+x]=254;
+  EXPECT_FALSE(blockedTransit(grid,body,{{1.,2.},{4.,2.}}).empty());
 }
 
 TEST(RecoveryGeometry, TransitSamplesSparseSegmentsAndUnknownCells) {

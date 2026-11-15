@@ -399,6 +399,12 @@ def build_report(directory, context=None):
         page += '<p>场景尺寸：'+esc('；'.join(dimension_items))+'。</p><p class="muted">'+esc(context['hardware']['simulation'].get('dimension_basis',''))+'。</p>'
     if is_simulation:
         page += '<p class="muted">用时上行为现实等待时间，下行为仿真时间；速度按仿真时钟计算。电脑运行慢时，现实等待会更长。</p>'
+        doors=context.get('hardware',{}).get('simulation',{}).get('doors')
+        if doors:
+            names={'west_entry':'西门','middle_entry':'中门','east_entry':'东门'}
+            states='；'.join(names.get(k,k)+('开启' if v=='open' else '关闭') for k,v in doors['states'].items())
+            seed='；随机种子 '+str(doors['seed']) if doors.get('seed') is not None else ''
+            page += '<p>门初始状态：'+esc(states+seed)+'。</p>'
     basis='仿真真值（缺少时单独标注）' if truth_goals else '定位估计'
     page += '<section id="goal-results"><h2>每个目标的结果</h2><p class="guide">本轮误差依据：'+basis+'；同时检查位置和朝向。</p>'
     page += '<div class="filterbar" hidden><button type="button" data-filter="all" aria-pressed="true">全部目标</button><button type="button" data-filter="attention" aria-pressed="false">'+('失败 / 真值超差' if truth_goals else '未到达')+'</button><button type="button" data-filter="other" aria-pressed="false">取消 / 换目标 / 中断</button><small>平均速度包含停车等待</small></div>'

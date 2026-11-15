@@ -11,7 +11,6 @@
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <pcl/common/transforms.h>
-#include <pcl/filters/crop_box.h>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/registration/gicp.h>
@@ -23,6 +22,7 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
 #include "localization_registration.hpp"
+#include "localization_map.hpp"
 
 using Cloud = pcl::PointCloud<pcl::PointXYZ>;
 using Matrix = Eigen::Matrix4f;
@@ -89,6 +89,10 @@ class GicpLocalizer final : public rclcpp::Node {
     voxel.filter(*map_);
     if (map_->size() < 200) throw std::runtime_error("optimized PCD has too few points");
     RCLCPP_INFO(get_logger(), "GICP map: %zu points, %zu voxels", raw->size(), map_->size());
+    const auto prepare_started = std::chrono::steady_clock::now();
+    local_map_ = std::make_unique<g1_localization::LocalMap>(map_, map_radius_, max_height_ + 2.0);
+    RCLCPP_INFO(get_logger(), "Static map search/features prepared in %.3f s",
+        std::chrono::duration<double>(std::chrono::steady_clock::now()-prepare_started).count());
     match_options_.iterations=iterations;
     match_options_.local_gate=tracking_correspondence_;
     match_options_.wide_gate=initial_correspondence_;
@@ -101,9 +105,25 @@ class GicpLocalizer final : public rclcpp::Node {
     // Reliable status also acknowledges initialization delivery. Existing
     // best-effort diagnostics remain compatible; depth 1 bounds backlog.
     quality_pub_ = create_publisher<std_msgs::msg::String>("/localization_status", rclcpp::QoS(1).reliable());
+    scan_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    rclcpp::SubscriptionOptions scan_options; scan_options.callback_group = scan_group_;
     scan_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-        "/cloud_registered_body", rclcpp::SensorDataQoS(),
-        [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) { on_scan(*msg); });
+        "/cloud_registered_body", rclcpp::SensorDataQoS().keep_last(1),
+        [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+          std::lock_guard<std::mutex> lock(pending_mutex_);
+          if (pending_scan_) ++replaced_scans_;
+          pending_scan_ = std::move(msg);
+        }, scan_options);
+    // Registration stays serialized with reseeding. Reception and TF publishing
+    // have independent callback groups, so slow work cannot build a scan queue.
+    match_timer_ = create_wall_timer(std::chrono::milliseconds(20), [this]() {
+      sensor_msgs::msg::PointCloud2::ConstSharedPtr scan;
+      {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        scan.swap(pending_scan_);
+      }
+      if (scan) on_scan(*scan);
+    });
     initial_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         "/initialpose", 10,
         [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) { on_initial_pose(*msg); });
@@ -150,6 +170,10 @@ class GicpLocalizer final : public rclcpp::Node {
       }
       seed_ledger_.accepted_stamp_ns = stamp;
       last_processed_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        pending_scan_.reset();
+      }
       publish_seed_status("seeded", stamp);
       RCLCPP_INFO(get_logger(), "Received timestamped /initialpose; waiting for GICP confirmation");
     } catch (const std::exception& e) {
@@ -169,6 +193,7 @@ class GicpLocalizer final : public rclcpp::Node {
   }
 
   void on_scan(const sensor_msgs::msg::PointCloud2& msg) {
+    const auto started = std::chrono::steady_clock::now();
     if (msg.header.frame_id.empty() || (msg.header.stamp.sec == 0 && msg.header.stamp.nanosec == 0)) return;
     // Simulation knows the spawn prior but its first odometry/seed arrives
     // asynchronously. Do not first accept identity and then reset it. Real
@@ -213,48 +238,58 @@ class GicpLocalizer final : public rclcpp::Node {
       voxel.filter(*source);
       if (source->size() < 100) return;
       const Matrix guess = map_odom_ * odom_body;
-      pcl::CropBox<pcl::PointXYZ> crop;
-      crop.setInputCloud(map_);
-      crop.setMin(Eigen::Vector4f(guess(0, 3) - map_radius_, guess(1, 3) - map_radius_,
-                                  guess(2, 3) - max_height_ - 2.0, 1.0));
-      crop.setMax(Eigen::Vector4f(guess(0, 3) + map_radius_, guess(1, 3) + map_radius_,
-                                  guess(2, 3) + max_height_ + 2.0, 1.0));
-      auto target = Cloud::Ptr(new Cloud);
-      crop.filter(*target);
-      if (target->size() < 200) return;
-      const auto match=g1_localization::align(gicp_,source,target,guess,!has_match_,match_options_);
+      const auto& target = local_map_->around(guess.block<3, 1>(0, 3));
+      if (target.cloud->size() < 200) return;
+      const auto match=g1_localization::align(gicp_,source,target.cloud,guess,!has_match_,match_options_, &target);
       const auto& quality=match.quality;
       const double fitness = quality.fitness;
       const Matrix result = match.transform;
       const Matrix correction = result * guess.inverse();
       const Eigen::AngleAxisf angle(correction.block<3, 3>(0, 0));
-      const bool rejected = !match.accepted;
+      const double result_age = (get_clock()->now() - stamp).seconds();
+      const bool expired = result_age < -0.2 || result_age > max_age_;
+      const bool rejected = !match.accepted || expired;
       const bool initializing = !has_match_;
       if (!rejected) {
         std::lock_guard<std::mutex> lock(state_mutex_);
         map_odom_ = result * odom_body.inverse();
         has_match_ = true;
-        last_match_time_ = get_clock()->now();
+        last_match_time_ = stamp;
       }
       if (quality_pub_->get_subscription_count() != 0) {
+        std::size_t replaced;
+        {
+          std::lock_guard<std::mutex> lock(pending_mutex_);
+          replaced = replaced_scans_;
+        }
         std::ostringstream text;
-        text << "{\"state\":\"" << (rejected ? "rejected" : "matched") << "\",\"fitness_m2\":";
+        text << "{\"state\":\"" << (expired ? "expired" : rejected ? "rejected" : "matched") << "\",\"fitness_m2\":";
         if (std::isfinite(fitness)) text << fitness; else text << "null";
         text << ",\"inlier_ratio\":" << quality.inlier_ratio
              << ",\"seed_stamp_ns\":" << seed_ledger_.accepted_stamp_ns
              << ",\"registration\":\"" << (match.wide ? "wide_refined" : "local_refined") << "\""
              << ",\"static_points\":" << match.supported_points
-             << ",\"source_stamp_s\":" << std::fixed << stamp.seconds() << "}";
+             << ",\"source_stamp_s\":" << std::fixed << stamp.seconds()
+             << ",\"input_age_s\":" << age << ",\"result_age_s\":" << result_age
+             << ",\"processing_ms\":" << 1000.*std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()
+             << ",\"target_points\":" << target.cloud->size()
+             << ",\"replaced_scans\":" << replaced
+             << ",\"submap_rebuilds\":" << local_map_->rebuilds() << "}";
         std_msgs::msg::String status;
         status.data = text.str();
         quality_pub_->publish(status);
       }
       if (rejected) {
+        if (expired) {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+                              "GICP result expired after processing: %.3f s", result_age);
+          return;
+        }
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
                              "GICP rejected: fitness %.3f, inliers %.1f%% (%zu/%zu), "
                              "all-points fitness %.3f, correction %.2f m / %.2f rad",
                              fitness, quality.inlier_ratio * 100.0, quality.inliers, source->size(),
-                             quality.all_points_fitness, correction.block<3, 1>(0, 3).norm(), angle.angle());
+                             quality.all_points_fitness, (result.block<3,1>(0,3)-guess.block<3,1>(0,3)).norm(), angle.angle());
         if (!has_match_) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
               "地图定位尚未初始化，map->odom 暂未发布，机器人模型可能无法显示。请在 RViz 用 2D Pose Estimate 设置实际位置和朝向。");
@@ -324,6 +359,7 @@ class GicpLocalizer final : public rclcpp::Node {
   g1_localization::Options match_options_;
   g1_localization::SeedLedger seed_ledger_;
   Cloud::Ptr map_;
+  std::unique_ptr<g1_localization::LocalMap> local_map_;
   pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> gicp_;
   tf2_ros::Buffer buffer_;
   tf2_ros::TransformListener listener_;
@@ -333,6 +369,11 @@ class GicpLocalizer final : public rclcpp::Node {
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr scan_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::TimerBase::SharedPtr match_timer_;
+  rclcpp::CallbackGroup::SharedPtr scan_group_;
+  std::mutex pending_mutex_;
+  sensor_msgs::msg::PointCloud2::ConstSharedPtr pending_scan_;
+  std::size_t replaced_scans_ = 0;
   std::mutex state_mutex_;
   rclcpp::CallbackGroup::SharedPtr tf_group_;
   Matrix map_odom_ = Matrix::Identity();
@@ -345,10 +386,10 @@ class GicpLocalizer final : public rclcpp::Node {
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   try {
-    // Scan/initial-pose callbacks remain serialized in the default group;
-    // only the bounded TF publisher runs in parallel, using a locked snapshot.
+    // Match/reseed stay serialized; fast latest-scan reception and the bounded
+    // TF publisher each get an independent executor thread.
     auto node=std::make_shared<GicpLocalizer>();
-    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),2);
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),3);
     executor.add_node(node);
     executor.spin();
   } catch (const std::exception& e) {

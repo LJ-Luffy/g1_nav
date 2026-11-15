@@ -1,5 +1,5 @@
 # 305实测布局；长度单位米，*_deg角度单位度；尺寸依据见measurements。
-version: 3
+version: 4
 source: maps/305/305.pcd
 source_sha256: 496e47a9a583ff6751c5f4821b369782a5cc861bdc65e5d66dd09b1b4ba6ae4d
 frame:
@@ -101,10 +101,16 @@ wall_furniture:
   type: bench
   tabletop_z: 0.778
   base_type: cabinet
-- name: northwest_storage
-  bounds: [5.5, 11.1, 6.4, 12.2]
-  height: 1.8
-  type: cabinet
+- name: rear_west_extension
+  bounds: [5.17, 12.03, 6.35, 13.03]
+  height: 0.9
+  type: bench
+  tabletop_z: 0.818
+  base_type: cabinet
+- name: rear_wall_pier
+  bounds: [12.5, 12.19, 13.65, 13.1]
+  height: 3.977
+  type: wall
 - name: front_west_instruments
   bounds: [7.45, 4.35, 12.65, 5.12]
   type: bench
@@ -129,6 +135,7 @@ cleanup:
   mobile_robots:
   - [12.9, 5.18, 14.2, 6.25]
   - [19.2, 5.25, 21.12, 6.65]
+  - [5.4, 11.0, 6.45, 11.97]
   confirmed_empty:
   - [14.1, 10.15, 19.65, 11.95]
   - [0.15, 7.75, 1.48, 11.3]
@@ -176,6 +183,17 @@ windows:
 measurements:
   units: metres_assumed_from_scanner
   independent_scale_check: false
+  northwest_bay:
+    foreground: user-confirmed mobile robot, removed from the static scene and localization surfaces
+    rear_bench: observed cabinet front near Y=12.03m; tabletop support near Z=0.81-0.83m
+    hidden_edges: west boundary follows the room step; east edge joins rear_left
+  rear_wall_pier:
+    identity: user-confirmed wall between the rear benches
+    front_y_m: 12.19
+    plane_support_subsampled: 32112
+    plane_residual_p95_m: 0.01703
+    boundary_uncertainty_m: 0.06
+    height_source: measured room ceiling; hidden back follows the north wall
   west_wall:
     equation: x=-0.02867725*y-0.90788414
     support: 469
@@ -221,6 +239,7 @@ measurements:
       right: 0.818
       rear_left: 0.768
       rear_right: 0.778
+      rear_west_extension: 0.818
       front_west_instruments: 0.808
       front_east_instruments: 0.818
     left_west: missing plane, copied from left_east with same table type per user

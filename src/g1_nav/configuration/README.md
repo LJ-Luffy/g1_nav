@@ -9,3 +9,5 @@ bash scripts/start.sh config
 ```
 
 只生成文件，不连接或驱动机器人。修改配置后需重启相应程序；不要直接修改生成文件。用户可调项及含义见[配置说明](../../../config/README.md)，参数依据见[设计原理](../../../设计原理.md#9-参数基线与调参位置)。
+
+建图、导航、RViz和相机统一使用CycloneDDS。`scripts/env.sh` 和建图/导航启动器通过 `CYCLONEDDS_URI` 加载 `config/generated/cyclonedds_wireless.xml` 的绝对文件URI，从其他工作目录启动也能使用同一无线配置。XML由 `wireless configure` 生成；相机保留自己的传输配置，仿真保留本机隔离配置，见[无线操作说明](../../../docs/G1_PC2用户使用.md)。

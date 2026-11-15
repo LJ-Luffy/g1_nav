@@ -171,7 +171,7 @@ map_name: room_01                # 在305实际场地测试时改为305
 hardware_verified: true         # 完成设备、安装方式和网卡核对后设置
 
 dds:
-  navigation: fastdds
+  navigation: cyclonedds
   camera: cyclonedds
 ```
 
@@ -181,7 +181,14 @@ dds:
 docker exec -it -w /home/unitree/g1_nav g1-nav bash scripts/start.sh config
 ```
 
-操作电脑按[用户指南第1、2节](G1_PC2用户使用.md#1-准备自己的电脑首次使用)准备所需依赖、填写 `config/wireless.yaml`，执行 `wireless configure`。该命令生成两端无线XML。运行时使用的机内硬件配置在PC2，本机配置不会自动覆盖它。
+操作电脑按[用户指南第1、2节](G1_PC2用户使用.md#1-准备自己的电脑首次使用)准备所需依赖、填写 `config/wireless.yaml`，执行 `wireless configure`。该命令统一两端为CycloneDDS、生成两端无线XML，并在PC2容器重新生成运行配置；原通信配置保存到开发备份目录。运行时使用的机内硬件配置在PC2，本机配置不会自动覆盖它。
+
+已存在的容器若提示缺少 `rmw_cyclonedds_cpp`，在**PC2宿主机**补装ROS插件，再重新启动建图；原生SDK的CycloneDDS库不代替ROS插件：
+
+```bash
+docker exec -u 0 g1-nav bash -c \
+  'apt-get update && apt-get install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp'
+```
 
 ## 6. 检查和交接
 

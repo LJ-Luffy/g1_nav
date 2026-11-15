@@ -4,13 +4,17 @@
 #define XTENSOR_DEFAULT_ALLOCATOR(T) xsimd::aligned_allocator<T, G1_MPPI_ALIGNMENT>
 #endif
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <vector>
 
 #include <nav2_mppi_controller/critic_function.hpp>
 #include <nav2_mppi_controller/tools/utils.hpp>
 #include <pluginlib/class_list_macros.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include "precision_control.hpp"
 
 namespace mppi::critics {
@@ -43,6 +47,16 @@ class G1MotionCritic final : public CriticFunction {
     }
     RCLCPP_INFO(logger_, "G1MotionCritic: native goal scoring within %.2f m, clear-path cruise %.3f m/s (weight %.2f)",
                 near_goal_distance_,.7f*max_forward_speed_,cruise_weight_);
+    approved_sub_=parent_.lock()->create_subscription<geometry_msgs::msg::TwistStamped>(
+        "/cmd_vel_safe",rclcpp::QoS(1),[this](geometry_msgs::msg::TwistStamped::ConstSharedPtr msg) {
+          const auto& v=msg->twist;
+          std::lock_guard<std::mutex> lock(approved_mutex_);
+          approved_stamp_=0;
+          if(msg->header.frame_id!="base_footprint" ||
+             !std::isfinite(v.linear.x+v.linear.y+v.angular.z))return;
+          approved_={float(v.linear.x),float(v.linear.y),float(v.angular.z)};
+          approved_stamp_=rclcpp::Time(msg->header.stamp).nanoseconds();
+        });
   }
 
   void score(CriticData& data) override {
@@ -53,20 +67,40 @@ class G1MotionCritic final : public CriticFunction {
     if (!std::isfinite(dt) || dt <= 0) return;
     const size_t steps = data.state.vx.shape()[1];
     if (steps < 2) return;
+    // All candidates share the horizon. Compute its weights once per score,
+    // rather than evaluating exponentials in every trajectory/axis pass.
+    std::vector<float> temporal_weights(steps);
+    float total_weight=0.f;
+    for(size_t step=1;step<steps;++step) {
+      temporal_weights[step]=std::exp(-static_cast<float>(step)*dt/.5f);
+      total_weight+=temporal_weights[step];
+    }
+    if(total_weight<=0.f || !std::isfinite(total_weight))return;
+    std::array<float,3> previous{};bool have_previous=false;
+    {
+      std::lock_guard<std::mutex> lock(approved_mutex_);
+      const double age=(parent_.lock()->now().nanoseconds()-approved_stamp_)*1e-9;
+      have_previous=approved_stamp_>0 && age>=0 && age<=2*dt;
+      previous=approved_;
+    }
     const auto& pose = data.state.pose.pose;
     // Humble's prediction model has no acceleration constraints. Prefer
     // candidate changes that the existing downstream smoother can follow;
     // never clamp the selected command after its collision prediction.
     for (size_t row=0; row<data.costs.size(); ++row) {
-      float cost=0, weights=0;
+      float cost=0;
       for (size_t step=1; step<steps; ++step) {
-        const float w=std::exp(-static_cast<float>(step)*dt/.5f);
-        const float dx=(data.state.vx(row,step)-data.state.vx(row,step-1))/(acc_x_*dt);
-        const float dy=(data.state.vy(row,step)-data.state.vy(row,step-1))/(acc_y_*dt);
-        const float dw=(data.state.wz(row,step)-data.state.wz(row,step-1))/(acc_w_*dt);
-        cost+=w*(dx*dx+dy*dy+dw*dw); weights+=w;
+        const float w=temporal_weights[step];
+        // Across optimizer cycles, continue from what the shared output gate
+        // actually approved, rather than gait sway in measured odometry.
+        // This is a soft preference; collision and goal costs still choose.
+        const bool first=step==1 && have_previous;
+        const float dx=(data.state.vx(row,step)-(first?previous[0]:data.state.vx(row,step-1)))/(acc_x_*dt);
+        const float dy=(data.state.vy(row,step)-(first?previous[1]:data.state.vy(row,step-1)))/(acc_y_*dt);
+        const float dw=(data.state.wz(row,step)-(first?previous[2]:data.state.wz(row,step-1)))/(acc_w_*dt);
+        cost+=w*(dx*dx+dy*dy+dw*dw);
       }
-      data.costs(row)+=smooth_weight_*cost/weights;
+      data.costs(row)+=smooth_weight_*cost/total_weight;
     }
     // Native GoalCritic and GoalAngleCritic handle the complete final pose.
     // Extra position-normalized costs can pull the robot back to a bench before
@@ -94,7 +128,10 @@ class G1MotionCritic final : public CriticFunction {
         }
       }
     }
-    const float natural_scale = std::clamp(clearance / obstacle_relax_distance_, 0.15f, 1.0f);
+    // Keep normal transit forward, but let actual near-obstacle clearance
+    // relax the extra lateral preference fully. A fixed minimum penalty can
+    // otherwise discourage the short side-step needed at a bench corner.
+    const float natural_scale = std::clamp(clearance / obstacle_relax_distance_, 0.0f, 1.0f);
     const float goal_distance = std::hypot(data.path.x(data.path.x.size() - 1) - pose.position.x,
                                            data.path.y(data.path.y.size() - 1) - pose.position.y);
     const float lateral_scale = std::clamp((goal_distance - near_goal_distance_) /
@@ -153,34 +190,38 @@ class G1MotionCritic final : public CriticFunction {
     // predicted velocities immediately after it, with more weight on the next
     // 0.5s: skipping a fixed startup window on every replan can defer moving
     // indefinitely. Acceleration is still bounded by the downstream smoother.
-    float total_weight = 0;
-    for (size_t step = 1; step < steps; ++step) {
-      total_weight += std::exp(-static_cast<float>(step) * dt / 0.5f);
-    }
-    if (total_weight <= 0 || !std::isfinite(total_weight)) return;
     for (size_t row = 0; row < data.costs.size(); ++row) {
       float lateral = 0, cruise = 0;
       for (size_t step = 1; step < steps; ++step) {
         // Route progress belongs to native PathFollow/Goal critics. Rewarding
         // an absolute speed here also rewarded movement toward an obstacle,
         // and outweighed small differences in its clearance gradient.
-        lateral += std::abs(data.state.vy(row, step)) * dt;
+        // Receding-horizon alignment must improve the NEXT motion, not only
+        // promise to stop crabbing at the end of each new prediction. Reuse
+        // the existing 0.5 s command/cruise weighting; keep the same total
+        // cost for a constant lateral speed over the prediction horizon.
+        lateral += temporal_weights[step] *
+                   std::abs(data.state.vy(row, step)) * dt;
         if (cruise_scale>0 && cruise_weight_>0) {
           const float trajectory_error=angle_error(data.trajectories.yaws(row,step),bearing);
           const float progress=data.state.vx(row,step)*std::cos(trajectory_error)+
                                data.state.vy(row,step)*std::sin(trajectory_error);
           const float target_speed=std::min(cruise_speed,
               std::max(0.f,measured_progress)+acc_x_*step*dt);
-          cruise+=std::exp(-static_cast<float>(step)*dt/.5f)*
+          cruise+=temporal_weights[step]*
               g1_navigation::cruiseShortfall(progress,target_speed);
         }
       }
-      data.costs(row) += natural_scale * lateral_weight_ * lateral_scale * lateral;
+      data.costs(row) += natural_scale * lateral_weight_ * lateral_scale *
+                        lateral * (steps-1)/total_weight;
       data.costs(row)+=cruise_weight_*cruise_scale*cruise/total_weight;
     }
   }
 
  private:
+  std::mutex approved_mutex_;
+  std::array<float,3> approved_{};int64_t approved_stamp_=0;
+  rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr approved_sub_;
   float smooth_weight_ = .05f, acc_x_=.5f, acc_y_=.4f, acc_w_=.5f;
   float near_goal_distance_ = 0.5f;
   float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f;

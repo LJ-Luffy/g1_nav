@@ -11,3 +11,5 @@
 首次克隆使用 `git clone --recurse-submodules`；已有源码在项目根目录执行 `git submodule update --init --recursive`。SDK安装与编译见[构建说明](../docs/build.md)。子模块的README和许可由上游维护，不在此修改；更新依赖版本应另做兼容性验证。
 
 只有 `ros/` 参与colcon源码发现，Python SDK单独安装，避免将所有上游示例加入构建。
+
+[patches/fast_lio_ros2_signal_handler.patch](patches/fast_lio_ros2_signal_handler.patch) 移除FAST-LIO中覆盖ROS 2默认信号处理的代码，由构建入口自动应用。ROS 2在专用线程处理退出，避免直接在POSIX信号回调中调用shutdown。补丁随本项目保存，上游README和许可保持原样。

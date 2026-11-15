@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "../src/localization_registration.hpp"
+#include "../src/localization_map.hpp"
 
 using namespace g1_localization;
 
@@ -71,4 +72,71 @@ TEST(LocalizationRegistration, CorrectionLimitAndMissingDataCannotBeBypassed) {
   EXPECT_FALSE(align(gicp, source, target, guess, true, options).accepted);
   EXPECT_FALSE(align(gicp, Cloud::Ptr(new Cloud), target, guess, true, Options{}).accepted);
   EXPECT_FALSE(align(gicp, source, Cloud::Ptr(new Cloud), guess, true, Options{}).accepted);
+}
+
+TEST(LocalizationMap, CachedFeaturesPreserveRegistrationAndFullScanQuality) {
+  auto target = room(), source = Cloud::Ptr(new Cloud(*target));
+  for (int i = 0; i < 200; ++i) source->push_back(pcl::PointXYZ(1.f+i*.001f, 1.f, 1.f));
+  const auto prepared = prepare_target(target);
+  Matrix guess = Matrix::Identity(); guess(0, 3) = .04f; guess(1, 3) = -.03f;
+  Gicp baseline, cached;
+  const auto expected = align(baseline, source, target, guess, false, Options{});
+  for (int i = 0; i < 2; ++i) {
+    const auto actual = align(cached, source, target, guess, false, Options{}, &prepared);
+    ASSERT_TRUE(expected.accepted); ASSERT_TRUE(actual.accepted);
+    EXPECT_LT((expected.transform-actual.transform).norm(), 1e-4);
+    EXPECT_NEAR(expected.quality.inlier_ratio, actual.quality.inlier_ratio, 1e-6);
+    EXPECT_EQ(expected.supported_points, actual.supported_points);
+  }
+  for (int i = 0; i < 1700; ++i) source->push_back(pcl::PointXYZ(6.f+i*.001f, 6.f, 6.f));
+  EXPECT_FALSE(align(cached, source, target, guess, false, Options{}, &prepared).accepted);
+}
+
+TEST(LocalizationMap, DistantMapGrowthDoesNotIncreaseLocalTargetAndMovementRefreshesCache) {
+  auto original = room(), extended = Cloud::Ptr(new Cloud(*original));
+  for (int i = 0; i < 25; ++i) {
+    Matrix shift = Matrix::Identity(); shift(0, 3) = 50.f + 10.f*i;
+    Cloud extra; pcl::transformPointCloud(*original, extra, shift); *extended += extra;
+  }
+  LocalMap small(original, 3., 3.), large(extended, 3., 3.);
+  const auto& first = large.around(Eigen::Vector3f::Zero());
+  EXPECT_EQ(first.cloud->size(), small.around(Eigen::Vector3f::Zero()).cloud->size());
+  EXPECT_EQ(first.cloud->size(), original->size());
+  const auto tree = first.tree;
+  large.around(Eigen::Vector3f(.9f, 0, 0));
+  EXPECT_EQ(large.rebuilds(), 1u);
+  EXPECT_EQ(large.around(Eigen::Vector3f(.9f, 0, 0)).tree, tree);
+  const auto& moved = large.around(Eigen::Vector3f(50, 0, 0));
+  EXPECT_EQ(large.rebuilds(), 2u);
+  EXPECT_EQ(moved.cloud->size(), original->size());
+  Matrix guess = Matrix::Identity(); guess(0, 3) = 50.04f;
+  Gicp gicp;
+  const auto result = align(gicp, original, moved.cloud, guess, false, Options{}, &moved);
+  ASSERT_TRUE(result.accepted);
+  EXPECT_NEAR(result.transform(0, 3), 50., .01);
+}
+
+TEST(LocalizationMap, InconsistentFeatureOrderingAndInvalidMapCannotBeUsed) {
+  auto points = room();
+  const auto target = prepare_target(points);
+  Gicp gicp;
+  auto different = Cloud::Ptr(new Cloud(*points));
+  EXPECT_FALSE(align(gicp, points, different, Matrix::Identity(), false, Options{}, &target).accepted);
+  EXPECT_THROW(prepare_target(Cloud::Ptr(new Cloud)), std::invalid_argument);
+  (*different)[0].x = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_THROW(prepare_target(different), std::invalid_argument);
+}
+
+TEST(LocalizationRegistration, CorrectionBoundIsIndependentOfMapOrigin) {
+  g1_localization::Options options;options.max_correction=.2;options.max_rotation=.3;
+  auto guess=g1_localization::Matrix::Identity().eval();
+  auto result=guess;
+  result.block<3,3>(0,0)=Eigen::AngleAxisf(.1f,Eigen::Vector3f::UnitZ()).toRotationMatrix();
+  result(0,3)=.05f;
+  EXPECT_TRUE(g1_localization::correction_allowed(result,guess,options));
+  guess(0,3)+=100.f;guess(1,3)-=50.f;
+  result(0,3)+=100.f;result(1,3)-=50.f;
+  EXPECT_TRUE(g1_localization::correction_allowed(result,guess,options));
+  result(0,3)+=.3f;
+  EXPECT_FALSE(g1_localization::correction_allowed(result,guess,options));
 }

@@ -1,0 +1,27 @@
+diff --git a/src/laserMapping.cpp b/src/laserMapping.cpp
+index d441261..90fa3ce 100644
+--- a/src/laserMapping.cpp
++++ b/src/laserMapping.cpp
+@@ -143,14 +143,6 @@ geometry_msgs::msg::PoseStamped msg_body_pose;
+ shared_ptr<Preprocess> p_pre(new Preprocess());
+ shared_ptr<ImuProcess> p_imu(new ImuProcess());
+ 
+-void SigHandle(int sig)
+-{
+-    flg_exit = true;
+-    std::cout << "catch sig %d" << sig << std::endl;
+-    sig_buffer.notify_all();
+-    rclcpp::shutdown();
+-}
+-
+ inline void dump_lio_state_to_log(FILE *fp)  
+ {
+     V3D rot_ang(Log(state_point.rot.toRotationMatrix()));
+@@ -1158,7 +1150,6 @@ int main(int argc, char** argv)
+ {
+     rclcpp::init(argc, argv);
+ 
+-    signal(SIGINT, SigHandle);
+ 
+     rclcpp::spin(std::make_shared<LaserMappingNode>());
+ 

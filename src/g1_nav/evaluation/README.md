@@ -14,3 +14,5 @@
 导航结束时自动出报告。手动重生成用 `bash scripts/start.sh report <测试目录>`，在导航电脑的项目根目录执行；读取CSV后更新该目录的 `report.html`，不改写CSV。报告解读与人工实测字段见[评价说明](../../../logs/evaluation/README.md)，统计口径见[设计原理](../../../设计原理.md#10-评价指标与证据边界)。
 
 日常测试写入 `logs/evaluation/`；开发复测必须指定 `evaluation_dir:=logs/development`，直接调用记录入口时使用 `--output-dir logs/development`。对历史报告做开发比较时先复制到开发目录，保留原始CSV与HTML。
+
+速度保护的触发点和近点使用脚下水平坐标，JSON状态中的 `geometry_frame` 和CSV的 `guard_geometry_frame` 明确该约定；点距是相对导航中心的距离，不等于外壳净间隙。普通过程CSV只保存有界摘要，不能单独确认每个回波的物理来源；逐点来源核验由开发维护时采集原始数据完成。旧记录缺少坐标系标记时结合当时实现解释，不改写原数据。

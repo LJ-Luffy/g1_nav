@@ -68,12 +68,18 @@ def load_xyz(path):
     return points
 
 
-def voxel_centroids(points, size):
+def voxel_statistics(points, size, weights=None):
+    """Keep population counts so incremental merges equal one-pass averaging."""
     key = np.floor(points / size).astype(np.int32)
-    _, index, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    sums = np.column_stack([np.bincount(inverse, weights=points[:, axis]) for axis in range(3)])
-    counts = np.bincount(inverse)
-    return (sums / counts[:, None]).astype(np.float32)
+    _, inverse = np.unique(key, axis=0, return_inverse=True)
+    weights = np.ones(len(points), dtype=np.int64) if weights is None else weights
+    sums = np.column_stack([np.bincount(inverse, weights=points[:, axis]*weights) for axis in range(3)])
+    counts = np.bincount(inverse, weights=weights).astype(np.int64)
+    return (sums / counts[:, None]).astype(np.float32), counts
+
+
+def voxel_centroids(points, size):
+    return voxel_statistics(points, size)[0]
 
 
 def ground_plane(points):
@@ -215,6 +221,7 @@ def export_cloud(output, timeout, config):
     rclpy.init()
     node = Node('save_optimized_cloud')
     assembled = np.empty((0, 3))
+    populations = np.empty(0, dtype=np.int64)
     voxel = config['static_map']['voxel_size']
     footprint = np.asarray(config.get('body_footprint', config['footprint']))
     try:
@@ -236,6 +243,7 @@ def export_cloud(output, timeout, config):
             if len(nodes) != len(request.ids) or {item.id for item in nodes} != set(request.ids):
                 raise RuntimeError('RTAB-Map 未返回全部关键帧扫描，未覆盖 PCD')
             chunks = [assembled]
+            counts = [populations]
             for item in nodes:
                 points, local_rotation, translation = decode_scan(item.data)
                 distance = np.linalg.norm(points, axis=1)
@@ -253,8 +261,10 @@ def export_cloud(output, timeout, config):
                 if not np.isfinite(mapped).all():
                     raise ValueError('优化关键帧位姿无效')
                 chunks.append(mapped)
+                counts.append(np.ones(len(mapped), dtype=np.int64))
             # Bound intermediate memory by the accumulated voxel map plus five scans.
-            assembled = voxel_centroids(np.concatenate(chunks), voxel)
+            assembled, populations = voxel_statistics(
+                np.concatenate(chunks), voxel, np.concatenate(counts))
             if offset % 100 == 0:
                 print(f'三维点云：已处理 {min(offset + 5, len(ids))}/{len(ids)} 个关键帧', flush=True)
     finally:

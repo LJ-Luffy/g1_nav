@@ -71,22 +71,7 @@ def whole_map_graph(world, folder, scene):
         for dy,dx in [(0,3),(3,0),(3,3),(3,-3)]:
             j=indices.get((row+dy,col+dx))
             if j is not None and clear_segment(graph,graph['nodes'][i],graph['nodes'][j]):graph['edges'].append((i,j))
-    # Ignore disconnected pockets/outside the room, rather than sampling an
-    # unreachable goal. Keep the component containing the original actor spawn.
-    nodes=graph['nodes']
-    if not nodes:raise ValueError('305场景没有可供动态障碍行走的空地')
-    nearest=lambda p:min(range(len(nodes)),key=lambda i:math.dist(nodes[i],p))
-    start=nearest(scene['people'][0]['start']);adjacency={i:[] for i in range(len(nodes))}
-    for a,b in graph['edges']:adjacency[a].append(b);adjacency[b].append(a)
-    queue=deque([start]);component={start}
-    while queue:
-        for nxt in adjacency[queue.popleft()]:
-            if nxt not in component:component.add(nxt);queue.append(nxt)
-    if any(nearest(p['start']) not in component for p in scene['people']):
-        raise ValueError('305动态障碍的室内与走廊路线不连通，请检查门口碰撞体')
-    kept=sorted(component);remap={old:new for new,old in enumerate(kept)}
-    graph['nodes']=[nodes[i] for i in kept]
-    graph['edges']=[(remap[a],remap[b]) for a,b in graph['edges'] if a in component and b in component]
+    if not graph['nodes']:raise ValueError('305场景没有可供动态障碍行走的空地')
     return graph
 
 
@@ -96,11 +81,19 @@ class WanderRoute:
         self.nodes=graph['nodes'];self.current=graph['start'];self.rng=random.Random(seed)
         self.edges={i:[] for i in range(len(self.nodes))}
         for a,b in graph['edges']:self.edges[a].append(b);self.edges[b].append(a)
+        # Closed doors may split actors across two valid regions. Each actor
+        # samples its own connected component, rather than requiring all
+        # spawns to share the first person's region or crossing a closed door.
+        pending=deque([self.current]);reachable={self.current}
+        while pending:
+            for nxt in self.edges[pending.popleft()]:
+                if nxt not in reachable:reachable.add(nxt);pending.append(nxt)
+        self.reachable=sorted(reachable)
         self.remaining=[];self.new_trip()
 
     def new_trip(self):
-        choices=[i for i,p in enumerate(self.nodes) if i!=self.current and
-                 math.dist(p,self.nodes[self.current])>=2.]
+        choices=[i for i in self.reachable if i!=self.current and
+                 math.dist(self.nodes[i],self.nodes[self.current])>=2.]
         goal=self.rng.choice(choices);queue=[(0.,self.current)];previous={self.current:None};cost={self.current:0.}
         while queue:
             _,node=heapq.heappop(queue)

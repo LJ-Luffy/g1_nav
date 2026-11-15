@@ -1,5 +1,5 @@
 from g1_nav.simulation.scenes.scene import load_layout
-from g1_nav.simulation.scenes.lab_305 import geometry_numbers
+from g1_nav.simulation.scenes.lab_305 import geometry_numbers,set_door_states
 """Survey frame and explicit scene corrections, without a running simulator."""
 from pathlib import Path
 import sys
@@ -13,6 +13,37 @@ from g1_nav.simulation.maps import scene_signature
 
 
 class SurveyTests(unittest.TestCase):
+    def test_open_door_reference_is_unchanged_after_runtime_selection(self):
+        world=ET.Element('world');add_lab(world,get_scene('305'),include_people=False)
+        signature=scene_signature(world)
+        self.assertEqual(set_door_states(world,'open')['states'],
+                         dict.fromkeys(('west_entry','middle_entry','east_entry'),'open'))
+        self.assertEqual(signature,scene_signature(world))
+        set_door_states(world,'closed')
+        self.assertNotEqual(signature,scene_signature(world))
+        for door in load_layout('305')['doors']:
+            for i in range(2):
+                leaf=world.find(f"model[@name='{door['name']}_leaf_{i}']")
+                pose=np.fromstring(leaf.findtext('pose'),sep=' ')
+                self.assertAlmostEqual(pose[1],door['y'])
+                self.assertAlmostEqual(pose[5],0.)
+                self.assertGreater(len(leaf.findall('.//collision')),0)
+        set_door_states(world,'open')
+        self.assertEqual(signature,scene_signature(world))
+
+    def test_random_doors_reproduce_seed_and_cover_independent_states(self):
+        world=ET.Element('world');add_lab(world,get_scene('305'),include_people=False)
+        states=set_door_states(world,'random',17);signature=scene_signature(world)
+        set_door_states(world,'closed')
+        self.assertEqual(set_door_states(world,'random',17),states)
+        self.assertEqual(scene_signature(world),signature)
+        combinations={tuple(set_door_states(world,'random',i)['states'].values()) for i in range(64)}
+        self.assertEqual(len(combinations),8)  # Includes all closed; no forced open exit.
+        from unittest.mock import patch
+        with patch('secrets.randbelow',side_effect=[10,11]):
+            self.assertEqual(set_door_states(world)['seed'],10)
+            self.assertEqual(set_door_states(world)['seed'],11)
+
     def test_machine_roundoff_does_not_change_collision_geometry_text(self):
         self.assertEqual(geometry_numbers([.11953237264254112,-1e-17]),
                          geometry_numbers([.11953237264254110,1e-17]))
@@ -86,6 +117,22 @@ class SurveyTests(unittest.TestCase):
         self.assertAlmostEqual(furniture['front_west_instruments']['bounds'][3],5.12)
         self.assertAlmostEqual(furniture['front_east_instruments']['bounds'][3],5.10)
         self.assertIn('east_open_automation',{x['name'] for x in data['equipment']})
+
+    def test_corrected_rear_bay_keeps_bench_and_wall_but_removes_the_mobile_robot(self):
+        data=load_layout('305');world=ET.Element('world');add_lab(world,get_scene('305'),include_people=False)
+        self.assertIsNone(world.find("model[@name='northwest_storage']"))
+        bench=world.find("model[@name='bench_rear_west_extension']")
+        self.assertIsNotNone(bench.find("link/collision[@name='cabinet_body_collision']"))
+        wall=world.find("model[@name='rear_wall_pier']")
+        self.assertEqual(len(wall.findall('.//collision')),1)
+        pose=np.fromstring(wall.findtext('pose'),sep=' ')
+        size=np.fromstring(wall.findtext('.//collision/geometry/box/size'),sep=' ')
+        self.assertAlmostEqual(pose[1]-size[1]/2,12.19,places=5)
+        self.assertGreater(size[2],3.)
+        # Remove only the foreground robot, preserving measured bench/wall returns.
+        keep=scan.permitted_points(np.array([[5.9,11.5,.6],[5.9,11.5,0.],
+            [5.9,12.1,.818],[13.,12.19,1.5]]),data)
+        np.testing.assert_array_equal(keep,[False,True,True,True])
 
     def test_east_recess_does_not_cut_through_the_instrument_rack(self):
         room=np.asarray(load_layout('305')['scene']['room']);crossings=[]

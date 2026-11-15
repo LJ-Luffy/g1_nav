@@ -76,6 +76,7 @@ class JointStateBridge(Node):
         self.status_publisher = self.create_publisher(String, '/robot_state_source', status_qos)
         self.lock = threading.Lock()
         self.latest = None
+        self.latest_stamp = None
         self.generation = 0
         self.published_generation = -1
         self.last_valid = None
@@ -116,6 +117,7 @@ class JointStateBridge(Node):
 
     def _on_lowstate(self, message):
         now = time.monotonic()
+        received_stamp = self.get_clock().now().to_msg()
         try:
             if int(message.crc) != int(self.crc.Crc(message)):
                 raise ValueError('CRC 校验失败')
@@ -143,15 +145,19 @@ class JointStateBridge(Node):
 
         with self.lock:
             self.latest = sample
+            self.latest_stamp = received_stamp
             self.generation += 1
             self.last_valid = now
             self.last_any = now
             self.problem = None
             self.latest_modes = (mode_machine, mode_pr)
 
-    def _publish_sample(self, sample):
+    def _publish_sample(self, sample, stamp=None):
         message = JointState()
-        message.header.stamp = self.get_clock().now().to_msg()
+        # LowState has no synchronized acquisition time here. Preserve its
+        # ROS receive time rather than making timer/processing delay look
+        # like a later measured posture. Held real samples keep that stamp.
+        message.header.stamp = stamp if stamp is not None else self.get_clock().now().to_msg()
         message.name = list(self.names)
         message.position = list(sample[0])
         message.velocity = list(sample[1])
@@ -178,25 +184,27 @@ class JointStateBridge(Node):
         now = time.monotonic()
         with self.lock:
             latest = self.latest
+            latest_stamp = self.latest_stamp
             generation = self.generation
             last_valid = self.last_valid
             problem = self.problem
             modes = getattr(self, 'latest_modes', None)
 
         if latest is not None and generation != self.published_generation:
-            self._publish_sample(latest)
+            self._publish_sample(latest, latest_stamp)
             self.published_generation = generation
         if problem is None and last_valid is not None and now - last_valid <= self.timeout:
             self._set_status('REAL',
                 f'Unitree rt/lowstate，mode_machine={modes[0]}，mode_pr={modes[1]}')
             return
 
-        # Keep RViz transforms alive without inventing motion: zero pose before the first
-        # valid sample, then the last genuine posture after feedback becomes stale.
+        # Before the first valid sample, show an explicitly STATIC zero pose.
+        # A held real posture keeps its original time; it must not make stale
+        # measurements look fresh to TF consumers.
         if now - self.last_hold_publish >= 1.0:
             held = latest if latest is not None else (
                 [0.0] * len(self.names), [0.0] * len(self.names), [0.0] * len(self.names))
-            self._publish_sample(held)
+            self._publish_sample(held, latest_stamp)
             self.last_hold_publish = now
         if problem:
             self._set_status('STATIC' if latest is None else 'STALE', problem)

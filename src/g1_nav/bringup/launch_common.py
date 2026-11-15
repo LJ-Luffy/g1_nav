@@ -13,9 +13,10 @@ from ament_index_python.packages import get_package_share_directory
 from launch.actions import ExecuteProcess, LogInfo, SetEnvironmentVariable, UnsetEnvironmentVariable
 from launch_ros.actions import Node
 from g1_nav.configuration.common import (config_digest, validate_config, sensor_in_base, dds_settings,
-                    dds_rmw, require_dds, DDS_PROFILE_VARIABLES, saved_map_resolution)
+                    dds_environment, require_dds, DDS_PROFILE_VARIABLES, saved_map_resolution)
 from g1_nav.robot.unitree_joint_state_bridge import load_profile
 from g1_nav.configuration.common import rotation_from_rpy
+from g1_nav.localization.mount_geometry import neutral_sensor_transform
 
 
 def ready_config(root):
@@ -54,9 +55,10 @@ def ready_config(root):
 
 def dds_launch_actions(config):
     choices = dds_settings(config)
+    environment = dds_environment(choices['navigation'], base={},
+                                 domain=config['ros_domain_id'], local_only=False)
     return [*[UnsetEnvironmentVariable(key) for key in DDS_PROFILE_VARIABLES],
-            SetEnvironmentVariable('RMW_IMPLEMENTATION', dds_rmw(choices['navigation'])),
-            SetEnvironmentVariable('ROS_DOMAIN_ID', str(config['ros_domain_id'])),
+            *[SetEnvironmentVariable(key, value) for key, value in environment.items()],
             LogInfo(msg=f'DDS：建图/导航={choices["navigation"]}，相机传输={choices["camera"]}')]
 
 
@@ -163,7 +165,8 @@ def self_filter_geometry(root, profile_name):
     # mesh bounds; cover that measured model/range uncertainty per part only.
     return dict(self_filter_links=links, self_filter_min=lows, self_filter_max=highs,
                 self_filter_sensor_frame='mid360_link', self_filter_padding=0.02,
-                self_filter_joint_count=profile['expected_joint_count'])
+                self_filter_joint_count=profile['expected_joint_count'],
+                self_filter_neutral_transform=neutral_sensor_transform(ET.fromstring(raw),profile).reshape(-1).tolist())
 
 
 def cloud_converter_parameters(config, navigation=False, geometry=None, use_sim_time=False):
@@ -184,10 +187,21 @@ def cloud_converter_parameters(config, navigation=False, geometry=None, use_sim_
         **(geometry or {})}
 
 
-def frontend(root, config, navigation=False, self_filter_profile=None):
+def frontend(root, config, navigation=False, self_filter_profile=None, odometry_profile=None):
     folder = root / 'config'
     generated = folder / 'generated'
     self_geometry = self_filter_geometry(root, self_filter_profile) if self_filter_profile else {}
+    profile_name=odometry_profile or self_filter_profile
+    odometry_args=['--ros-args','-p','mapping_mode:='+('false' if navigation else 'true')]
+    if profile_name:
+        profile=load_profile(root/'config/robot_models.yaml',profile_name)
+        path=Path(get_package_share_directory(profile['description_package']))/profile['urdf_relative_path']
+        raw=path.read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=profile['upstream_urdf_sha256']:
+            raise RuntimeError('雷达运动外参模型校验失败：'+str(path))
+        neutral=neutral_sensor_transform(ET.fromstring(raw),profile)
+        odometry_args+=['-p','articulated_lidar:=true','-p',
+                        'neutral_sensor_in_base:='+json.dumps(neutral.reshape(-1).tolist())]
     return [
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node',
              name='livox_lidar_publisher', output='screen', parameters=[{
@@ -197,7 +211,8 @@ def frontend(root, config, navigation=False, self_filter_profile=None):
                  'user_config_path': str(generated / 'MID360_config.json')}]),
         Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
              output='screen', parameters=[str(generated / 'fastlio.yaml')]),
-        python_process(root, 'localization.odom_adapter', folder / 'hardware.yaml'),
+        python_process(root, 'localization.odom_adapter', folder / 'hardware.yaml',
+                       odometry_args),
         Node(package='g1_navigation', executable='livox_cloud_converter',
              name='livox_cloud_converter', output='screen',
              parameters=[cloud_converter_parameters(config, navigation, self_geometry)])]

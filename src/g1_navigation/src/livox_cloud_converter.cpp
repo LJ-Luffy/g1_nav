@@ -4,6 +4,7 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <map>
 #include <limits>
 #include <stdexcept>
@@ -61,15 +62,47 @@ struct SelfShape {
   tf2::Transform begin, end;
   bool fixed = false;
 
+  tf2::Vector3 local(const tf2::Vector3& point,double fraction) const {
+    return fixed ? begin*point :
+        tf2::quatRotate(begin.getRotation().slerp(end.getRotation(),fraction),point)+
+        begin.getOrigin()*(1.-fraction)+end.getOrigin()*fraction;
+  }
+  void prepareBounds(double padding) {
+    sensor_low=tf2::Vector3(1e30,1e30,1e30);sensor_high=-sensor_low;
+    double radius=0.;
+    for(int corner=0;corner<8;++corner) {
+      tf2::Vector3 p;
+      for(int axis=0;axis<3;++axis)p[axis]=corner&(1<<axis)?high[axis]+padding:low[axis]-padding;
+      radius=std::max({radius,(p-begin.getOrigin()).length(),(p-end.getOrigin()).length()});
+      for(double f:{0.,.5,1.}) {
+        const tf2::Transform at(begin.getRotation().slerp(end.getRotation(),f),
+            begin.getOrigin()*(1.-f)+end.getOrigin()*f);
+        const auto sensor=at.inverse()*p;sensor_low.setMin(sensor);sensor_high.setMax(sensor);
+      }
+    }
+    // Rotation extrema can lie BETWEEN the three samples. Every instant is
+    // at most 1/4 scan from a sample; angle*radius + translation bounds its
+    // displacement. Enlarge only this cheap prefilter, never the exact model.
+    const double angle=begin.getRotation().angleShortestPath(end.getRotation());
+    const double extra=fixed?0.:.25*(angle*radius+(end.getOrigin()-begin.getOrigin()).length());
+    const tf2::Vector3 envelope(extra,extra,extra);sensor_low-=envelope;sensor_high+=envelope;
+  }
+  double gap(const tf2::Vector3& point,double fraction,double padding) const {
+    const auto p=local(point,fraction);double squared=0.;
+    for(int axis=0;axis<3;++axis) {
+      const double d=std::max({low[axis]-padding-p[axis],0.,p[axis]-high[axis]-padding});
+      squared+=d*d;
+    }
+    return std::sqrt(squared);
+  }
+
   bool contains(const tf2::Vector3& point, double fraction, double padding) const {
     for (int axis = 0; axis < 3; ++axis) {
       if (point[axis] < sensor_low[axis] || point[axis] > sensor_high[axis]) return false;
     }
-    const auto local = fixed ? begin * point :
-        tf2::quatRotate(begin.getRotation().slerp(end.getRotation(), fraction), point) +
-        begin.getOrigin() * (1.0 - fraction) + end.getOrigin() * fraction;
+    const auto p=local(point,fraction);
     for (int axis = 0; axis < 3; ++axis) {
-      if (local[axis] < low[axis] - padding || local[axis] > high[axis] + padding) return false;
+      if (p[axis] < low[axis] - padding || p[axis] > high[axis] + padding) return false;
     }
     return true;
   }
@@ -93,9 +126,18 @@ struct ScanMotion {
   }
 };
 
+// FAST-LIO timestamps its last retained return, not the raw packet tail.
+// A short unsupported tail is omitted, never extrapolated or relabelled.
+int64_t scan_reference(int64_t begin,int64_t end,int64_t latest) {
+  return latest>=begin && latest<end && end-latest<=5000000 ? latest : end;
+}
+
 struct NavigationFilter {
   tf2::Transform sensor_to_footprint;
   tf2::Transform sensor_to_base = tf2::Transform::getIdentity();
+  // The upper-body core follows the sensor/torso, while height diagnostics
+  // and floor fitting use the measured root pose at scan end.
+  std::optional<tf2::Transform> sensor_to_core;
   std::vector<double> footprint;
   double min_height = 0.0, max_height = 1.40;
   double core_min_height = 0.80;
@@ -117,7 +159,7 @@ bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
   // A rigid body return moves with the sensor; treating it as a static world
   // point first can shift it outside its own model during a walking scan.
   // Articulated parts below likewise use acquisition-time joint transforms.
-  const auto body=filter.sensor_to_base*sensor;
+  const auto body=filter.sensor_to_core.value_or(filter.sensor_to_base)*sensor;
   const double core_min=filter.self_shapes.empty()?filter.min_height:filter.core_min_height;
   if(body.z()>=core_min && body.z()<=filter.max_height &&
       inside_core(body.x(),body.y(),filter.footprint,filter.self_padding))return true;
@@ -136,7 +178,8 @@ bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
 // returns within 5 cm. No waiting across scans and no enlarged blind radius.
 // Reject the whole unsupported measurement: it cannot clear space either.
 std::vector<uint8_t> navigation_return_mask(
-    const livox_ros_driver2::msg::CustomMsg& input, double min_range, double max_range) {
+    const livox_ros_driver2::msg::CustomMsg& input, double min_range, double max_range,
+    int64_t last_offset=std::numeric_limits<int64_t>::max(),const NavigationFilter* filter=nullptr) {
   std::vector<uint8_t> valid(input.points.size(), 1);
   auto cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
   std::vector<size_t> originals;
@@ -145,25 +188,42 @@ std::vector<uint8_t> navigation_return_mask(
     const auto& p = input.points[i];
     const double squared = double(p.x)*p.x + double(p.y)*p.y + double(p.z)*p.z;
     const auto confidence = std::max({(p.tag>>4)&3,(p.tag>>2)&3,p.tag&3});
-    if (!std::isfinite(squared) || squared < min_range*min_range || squared > max_range*max_range ||
+    if (int64_t(p.offset_time)>last_offset || !std::isfinite(squared) ||
+        squared < min_range*min_range || squared > max_range*max_range ||
         confidence >= 2) { valid[i] = 0; continue; }
-    if (confidence == 1) medium.push_back(cloud->size());
-    cloud->emplace_back(p.x, p.y, p.z); originals.push_back(i);
+    if (confidence == 1) medium.push_back(originals.size());
+    originals.push_back(i);
   }
   if (medium.empty()) return valid;
+  // Normal returns need no neighbourhood index. For ambiguous returns, use
+  // one motion-compensated frame rather than mixing acquisition-time frames.
+  std::vector<uint8_t> external;external.reserve(originals.size());
+  for(size_t i:originals) {
+    const auto& p=input.points[i];
+    tf2::Vector3 point(p.x,p.y,p.z);
+    const double fraction=filter&&filter->scan_duration_ns?
+        double(p.offset_time)/filter->scan_duration_ns:0.;
+    // Keep body echoes for bounded clearing, but they are not independent
+    // evidence that a nearby ambiguous external return is an obstacle.
+    external.push_back(!filter || !self_return(*filter,point,fraction,0.));
+    if(filter&&filter->motion.ready)point=filter->motion.at(filter->scan_duration_ns?
+        double(p.offset_time)/filter->scan_duration_ns:0.)*point;
+    cloud->emplace_back(point.x(),point.y(),point.z());
+  }
   pcl::KdTreeFLANN<pcl::PointXYZ> tree; tree.setInputCloud(cloud);
   std::vector<int> neighbours; std::vector<float> distances;
   for (size_t at : medium) {
     tree.radiusSearch((*cloud)[at], .05, neighbours, distances);
     bool normal = false; std::vector<tf2::Vector3> distinct;
     for (int j : neighbours) {
-      if (size_t(j) == at) continue;
+      if (size_t(j) == at || !external[j]) continue;
       const auto& p = input.points[originals[j]];
       if ((p.tag & 0x3f) == 0) { normal = true; break; }
       // A low-confidence rain/dust/glue classification cannot vouch for
       // another weak return. Keep the raw branch's legacy policy separate.
       if ((p.tag & 0x03) >= 2 || ((p.tag >> 2) & 0x03) >= 2) continue;
-      const tf2::Vector3 point(p.x, p.y, p.z);
+      const auto& aligned=(*cloud)[j];
+      const tf2::Vector3 point(aligned.x,aligned.y,aligned.z);
       // Repeated copies of a single return do not establish a surface.
       if (std::none_of(distinct.begin(), distinct.end(), [&](const auto& q) {
           return (point-q).length2() < 1e-6;
@@ -176,7 +236,8 @@ std::vector<uint8_t> navigation_return_mask(
 }
 
 // Tag=0 alone does not establish a reliable surface. In the recorded chair
-// case, isolated reflectivity=1 points at ~35 cm created near-body obstacles.
+// cases, isolated reflectivity=1/2 points created near-body obstacles. The
+// doorway case at 1794564504 had a Tag=0, signal=2 return with no 5 cm neighbour.
 // Apply the PCL radius-neighbour principle only to these very weak returns
 // inside the existing tracking crop. Real supported dark surfaces pass in
 // this scan; a new isolated dark point needs three consecutive observations.
@@ -218,7 +279,7 @@ class NearFieldSupport {
       // measurement to corroborate other weak points.
       if(inside_core(base.x(),base.y(),filter.footprint,filter.self_padding))continue;
       const auto world=filter.motion.end_in_odom*aligned;
-      if(p.reflectivity<=1 && range<tracking_min_range)candidates.push_back(cloud->size());
+      if(p.reflectivity<=2 && range<tracking_min_range)candidates.push_back(cloud->size());
       cloud->emplace_back(world.x(),world.y(),world.z());originals.push_back(i);
     }
     stats.candidates=candidates.size();
@@ -245,7 +306,7 @@ class NearFieldSupport {
         for(size_t n=0;n<neighbours.size();++n) {
           if(size_t(neighbours[n])==at || distances[n]<1e-6f)continue;
           const auto& p=input.points[originals[neighbours[n]]];
-          if(p.reflectivity>1){supported=true;break;}
+          if(p.reflectivity>2){supported=true;break;}
           const auto& q=(*cloud)[neighbours[n]];const tf2::Vector3 point(q.x,q.y,q.z);
           if(std::none_of(weak_neighbours.begin(),weak_neighbours.end(),[&](const auto& other){
               return (point-other).length2()<1e-6;
@@ -492,9 +553,11 @@ sensor_msgs::msg::PointCloud2::UniquePtr make_cloud(
   return output;
 }
 
-sensor_msgs::msg::PointCloud2::UniquePtr marking_cloud(const sensor_msgs::msg::PointCloud2& cloud) {
+sensor_msgs::msg::PointCloud2::UniquePtr marking_cloud(
+    const sensor_msgs::msg::PointCloud2& cloud,const tf2::Transform& to_odom) {
   auto output = std::make_unique<sensor_msgs::msg::PointCloud2>();
   output->header = cloud.header;
+  output->header.frame_id = "odom";
   sensor_msgs::PointCloud2Modifier modifier(*output);
   modifier.setPointCloud2FieldsByString(1, "xyz");
   modifier.resize(cloud.width * cloud.height);
@@ -503,7 +566,8 @@ sensor_msgs::msg::PointCloud2::UniquePtr marking_cloud(const sensor_msgs::msg::P
   size_t count = 0;
   for (; x != x.end(); ++x, ++y, ++z, ++flag) {
     if (*flag != 1.0f) continue;
-    *ox = *x; *oy = *y; *oz = *z;
+    const auto world=to_odom*tf2::Vector3(*x,*y,*z);
+    *ox = world.x(); *oy = world.y(); *oz = world.z();
     ++ox; ++oy; ++oz; ++count;
   }
   modifier.resize(count);
@@ -528,16 +592,37 @@ std::string near_return_evidence(const livox_ros_driver2::msg::CustomMsg& input,
     nearby.emplace_back(body.x()*body.x()+body.y()*body.y(),i);
   }
   const size_t n=std::min(size_t(8),nearby.size());
-  std::partial_sort(nearby.begin(),nearby.begin()+n,nearby.end());
+  std::sort(nearby.begin(),nearby.end());
+  // Very close rejected speckles must not hide every accepted obstacle from
+  // the diagnostic. Reserve up to four slots for actual marking candidates.
+  std::vector<std::pair<double,size_t>> selected;
+  for(const auto& item:nearby) {
+    if(item.second<filter.valid_returns.size()&&filter.valid_returns[item.second])selected.push_back(item);
+    if(selected.size()==std::min(size_t(4),n))break;
+  }
+  for(const auto& item:nearby) {
+    if(selected.size()>=n)break;
+    if(std::find(selected.begin(),selected.end(),item)==selected.end())selected.push_back(item);
+  }
+  std::sort(selected.begin(),selected.end());
   std::ostringstream out;out.precision(5);out<<"[";
   for(size_t j=0;j<n;++j) {
-    const auto i=nearby[j].second;const auto& p=input.points[i];
+    const auto i=selected[j].second;const auto& p=input.points[i];
     const double f=filter.scan_duration_ns?double(p.offset_time)/filter.scan_duration_ns:0.;
     const auto body=filter.sensor_to_base*(filter.motion.at(f)*tf2::Vector3(p.x,p.y,p.z));
+    const double height=body.z()+(filter.ground.x()*body.x()+filter.ground.y()*body.y()+filter.ground.w())/filter.ground.z();
+    const SelfShape* nearest=nullptr;double gap=std::numeric_limits<double>::infinity();
+    for(const auto& shape:filter.self_shapes) {
+      const double d=shape.gap({p.x,p.y,p.z},f,filter.self_padding);
+      if(d<gap){nearest=&shape;gap=d;}
+    }
     if(j)out<<",";
     out<<"{\"sensor\":["<<p.x<<","<<p.y<<","<<p.z<<"],\"base\":["<<body.x()<<","<<body.y()<<","<<body.z()
        <<"],\"tag\":"<<int(p.tag)<<",\"reflectivity\":"<<int(p.reflectivity)
-       <<",\"accepted\":"<<(i<filter.valid_returns.size()&&filter.valid_returns[i]?"true":"false")<<"}";
+       <<",\"accepted\":"<<(i<filter.valid_returns.size()&&filter.valid_returns[i]?"true":"false")
+       <<",\"ground_height_m\":"<<height<<",\"offset_ns\":"<<p.offset_time;
+    if(nearest)out<<",\"self_link\":\""<<nearest->link<<"\",\"self_gap_m\":"<<gap;
+    out<<"}";
   }
   out<<"]";return out.str();
 }
@@ -574,9 +659,8 @@ class LivoxCloudConverter final : public rclcpp::Node {
       for (double value : filter_.footprint) {
         if (!std::isfinite(value)) throw std::runtime_error("nonfinite self-filter vertex");
       }
-      // The lidar is rigidly attached to base_link. Computing this transform
-      // through two dynamic odometry branches unnecessarily waits for FAST-LIO
-      // and can accumulate a FIFO of obsolete scans when TF is delayed.
+      // Calibrated neutral pose. The upper core follows the torso/sensor;
+      // articulated root coordinates below come from measured joint TF.
       const auto xyz = declare_parameter("sensor_in_base_translation", std::vector<double>{});
       const auto matrix = declare_parameter("sensor_in_base_rotation", std::vector<double>{});
       if (xyz.size() != 3 || matrix.size() != 9) {
@@ -592,6 +676,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
       const tf2::Matrix3x3 rotation(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4],
                                   matrix[5], matrix[6], matrix[7], matrix[8]);
       filter_.sensor_to_base = tf2::Transform(rotation, tf2::Vector3(xyz[0], xyz[1], xyz[2]));
+      filter_.sensor_to_core=filter_.sensor_to_base;
       filter_.sensor_to_footprint = filter_.sensor_to_base;
       const auto links = declare_parameter("self_filter_links", std::vector<std::string>{});
       const auto lows = declare_parameter("self_filter_min", std::vector<double>{});
@@ -615,6 +700,18 @@ class LivoxCloudConverter final : public rclcpp::Node {
           shape.low[axis] = lows[k]; shape.high[axis] = highs[k];
         }
         self_bounds_.push_back(shape);
+      }
+      const auto neutral=declare_parameter("self_filter_neutral_transform",std::vector<double>{});
+      if(!self_bounds_.empty()) {
+        if(neutral.size()!=16)throw std::runtime_error("articulated filtering requires the verified neutral model transform");
+        Eigen::Matrix4d n;for(size_t i=0;i<16;++i)n(i/4,i%4)=neutral[i];
+        const Eigen::Matrix3d nr=n.block<3,3>(0,0);
+        if(!n.allFinite()||!n.row(3).isApprox(Eigen::RowVector4d(0.,0.,0.,1.),1e-6)||
+           !(nr.transpose()*nr).isApprox(Eigen::Matrix3d::Identity(),1e-6)||std::abs(nr.determinant()-1.)>1e-6)
+          throw std::runtime_error("invalid neutral self-filter transform");
+        const tf2::Matrix3x3 model_rotation(n(0,0),n(0,1),n(0,2),n(1,0),n(1,1),n(1,2),n(2,0),n(2,1),n(2,2));
+        const tf2::Transform model(model_rotation,{n(0,3),n(1,3),n(2,3)});
+        self_calibration_=model.inverse()*filter_.sensor_to_base;
       }
       self_buffer_ = std::make_unique<tf2_ros::Buffer>(get_clock());
       self_listener_ = std::make_unique<tf2_ros::TransformListener>(*self_buffer_);
@@ -756,13 +853,11 @@ class LivoxCloudConverter final : public rclcpp::Node {
       return tf2::Transform(q.normalized(),{m.translation.x,m.translation.y,m.translation.z});
     };
     try {
-      // FAST-LIO's last retained point may precede the raw packet tail by a
-      // few microseconds. Use that measured reference (never extrapolate TF)
-      // within 1 ms; larger gaps must wait for the actual trajectory.
+      // Retained-return gaps of 1--2.3 ms occurred in the cabinet recordings.
+      // Waiting for the next 10 Hz pose added an entire scan of latency.
       const auto latest=self_buffer_->lookupTransform("odom","livox_frame",tf2::TimePointZero);
       const int64_t latest_ns=rclcpp::Time(latest.header.stamp).nanoseconds();
-      if(latest_ns>=begin.nanoseconds()&&latest_ns<reference_ns&&reference_ns-latest_ns<=1000000)
-        reference_ns=latest_ns;
+      reference_ns=scan_reference(begin.nanoseconds(),reference_ns,latest_ns);
       ScanMotion motion;motion.end_in_odom=pose(filter_.scan_duration_ns);
       const auto reference=motion.end_in_odom.inverse();
       const uint32_t steps=std::max(1u,(filter_.scan_duration_ns+9999999)/10000000);
@@ -797,27 +892,15 @@ class LivoxCloudConverter final : public rclcpp::Node {
     };
     try {
       auto shapes = self_bounds_;
+      const auto measured_root=transform(self_buffer_->lookupTransform("base_link",self_sensor_frame_,end).transform);
       for (auto& shape : shapes) {
         // Both frames belong to the articulated model. Using its physical
         // LiDAR frame also handles waist motion without involving odom/TF lag.
-        shape.begin = transform(self_buffer_->lookupTransform(shape.link, self_sensor_frame_, begin).transform);
-        shape.end = transform(self_buffer_->lookupTransform(shape.link, self_sensor_frame_, end).transform);
+        shape.begin = transform(self_buffer_->lookupTransform(shape.link, self_sensor_frame_, begin).transform)*self_calibration_;
+        shape.end = transform(self_buffer_->lookupTransform(shape.link, self_sensor_frame_, end).transform)*self_calibration_;
         shape.fixed = (shape.begin.getOrigin()-shape.end.getOrigin()).length2() < 1e-12 &&
             std::abs(shape.begin.getRotation().dot(shape.end.getRotation())) > 1.0-1e-10;
-        shape.sensor_low = tf2::Vector3(1e30, 1e30, 1e30);
-        shape.sensor_high = -shape.sensor_low;
-        for (double fraction : {0.0, 0.5, 1.0}) {
-          const tf2::Transform sensor_to_link(
-              shape.begin.getRotation().slerp(shape.end.getRotation(), fraction),
-              shape.begin.getOrigin()*(1-fraction)+shape.end.getOrigin()*fraction);
-          for (int corner = 0; corner < 8; ++corner) {
-            tf2::Vector3 p;
-            for (int axis = 0; axis < 3; ++axis) p[axis] = corner & (1 << axis) ?
-                shape.high[axis]+filter_.self_padding : shape.low[axis]-filter_.self_padding;
-            const auto sensor = sensor_to_link.inverse()*p;
-            shape.sensor_low.setMin(sensor); shape.sensor_high.setMax(sensor);
-          }
-        }
+        shape.prepareBounds(filter_.self_padding);
       }
       filter_.self_low = tf2::Vector3(1e30, 1e30, 1e30);
       filter_.self_high = -filter_.self_low;
@@ -825,6 +908,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
         filter_.self_low.setMin(shape.sensor_low); filter_.self_high.setMax(shape.sensor_high);
       }
       filter_.self_shapes = std::move(shapes);
+      filter_.sensor_to_base=measured_root*self_calibration_;
     } catch (const std::exception& e) {
       // An unavailable/stale pose never authorizes erasing an obstacle.
       RCLCPP_DEBUG(get_logger(), "Waiting for measured self-model TF: %s", e.what());
@@ -891,7 +975,9 @@ class LivoxCloudConverter final : public rclcpp::Node {
       }
       size_t support = 0;
       std::string failure;
-      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_);
+      const int64_t covered=rclcpp::Time(filter_.motion.stamp).nanoseconds()-
+          rclcpp::Time(input.header.stamp).nanoseconds();
+      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_, covered,&filter_);
       const size_t weak_rejected = std::count(filter_.valid_returns.begin(), filter_.valid_returns.end(), uint8_t(0));
       auto aligned=make_cloud(input,navigation_min_range_,max_range_,&filter_,NavigationCloud::All);
       if (!fit_ground(*aligned, filter_, support, &failure)) {
@@ -907,9 +993,11 @@ class LivoxCloudConverter final : public rclcpp::Node {
       size_t self_removed = 0;
       auto clearing = make_cloud(input, navigation_min_range_, max_range_, &filter_, NavigationCloud::Clearing,
                                   &self_removed);
-      auto marking = marking_cloud(*clearing);
-      sensor_msgs::PointCloud2ConstIterator<float> mx(*marking, "x"), my(*marking, "y"), mz(*marking, "z");
-      for (; mx != mx.end(); ++mx, ++my, ++mz) {
+      auto marking = marking_cloud(*clearing,filter_.motion.end_in_odom);
+      sensor_msgs::PointCloud2ConstIterator<float> mx(*clearing, "x"), my(*clearing, "y"), mz(*clearing, "z"),
+          obstacle(*clearing,"obstacle");
+      for (; mx != mx.end(); ++mx, ++my, ++mz,++obstacle) {
+        if(*obstacle!=1.f)continue;
         const auto body = filter_.sensor_to_base*tf2::Vector3(*mx,*my,*mz);
         if (!inside_footprint(body.x(),body.y(),filter_.footprint)) continue;
         // Keep the return and stop if unsafe; log its actual height so a
@@ -923,14 +1011,16 @@ class LivoxCloudConverter final : public rclcpp::Node {
       const double processing_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now()-started).count();
       RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 10000,
-          "Navigation ground in base_link: z0=%.3f m, normal=(%.3f,%.3f,%.3f), support=%zu; marking=%u, clearing=%u; self_removed=%zu, joint_model=%s; received=%zu, published=%zu, processing=%.1fms; scan_motion=%.1fcm/%.2fdeg; invalid_or_unsupported=%zu; weak_near=%zu/rejected=%zu/spatial=%zu/temporal=%zu",
+          "Navigation ground in base_link: z0=%.3f m, normal=(%.3f,%.3f,%.3f), support=%zu; marking=%u, clearing=%u; self_removed=%zu, joint_model=%s; received=%zu, published=%zu, processing=%.1fms; scan_motion=%.1fcm/%.2fdeg; invalid_or_unsupported=%zu; weak_near=%zu/rejected=%zu/spatial=%zu/temporal=%zu; scan_begin_age=%.1fms, scan_end_age=%.1fms, queued=%zu",
           -filter_.ground.w() / filter_.ground.z(), filter_.ground.x(), filter_.ground.y(),
           filter_.ground.z(), support, marking->width, clearing->width, self_removed,
           filter_.self_shapes.empty() ? "unavailable" : "measured",
           received_scans_, published_scans_, processing_ms,
           100*filter_.motion.knots.front().getOrigin().length(),
           180/M_PI*filter_.motion.knots.front().getRotation().getAngleShortestPath(), weak_rejected,
-          near.candidates,near.rejected,near.spatial,near.temporal);
+          near.candidates,near.rejected,near.spatial,near.temporal,
+          1000*(now()-rclcpp::Time(input.header.stamp)).seconds(),
+          1000*(now()-rclcpp::Time(filter_.motion.stamp)).seconds(),pending_navigation_.size());
       marking_pub_->publish(std::move(marking));
       nav_pub_->publish(std::move(clearing));
     } catch (const std::exception& e) {
@@ -953,6 +1043,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
   std::deque<PendingNavigation> pending_navigation_;
   rclcpp::TimerBase::SharedPtr navigation_timer_;
   std::vector<SelfShape> self_bounds_;
+  tf2::Transform self_calibration_=tf2::Transform::getIdentity();
   std::string self_sensor_frame_;
   int self_joint_count_ = 29;
   double last_near_evidence_ = -std::numeric_limits<double>::infinity();

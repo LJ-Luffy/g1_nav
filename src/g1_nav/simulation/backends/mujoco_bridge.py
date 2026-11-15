@@ -6,6 +6,7 @@ base velocity setter, balance tether, pose correction or Unitree SDK is used.
 """
 from g1_nav.paths import ROOT
 import argparse
+from array import array
 import json
 import math
 import multiprocessing
@@ -31,7 +32,6 @@ from g1_nav.simulation.backends.locomotion import JointPolicy, ROOT
 from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.simulation.scenes.scene import get_scene
 from g1_nav.simulation.bridge import TrialFailure
-from g1_nav.configuration.common import sensor_in_base, rotation_from_rpy
 from g1_nav.robot.unitree_joint_state_bridge import load_profile
 
 
@@ -138,8 +138,9 @@ class Simulation(Node):
             QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.rng=np.random.default_rng(42)
         self.feet=[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,side+'_ankle_roll_link') for side in ('left','right')]
-        self.lidar_rotation,self.lidar_position=sensor_in_base(self.hardware)
-        self.lidar_position-=self.profile['base_to_root_xyz']
+        self.lidar_site=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_SITE,'simulation_lidar')
+        if self.lidar_site<0:
+            raise ValueError('仿真模型缺少躯干雷达安装点，请重新启动以生成模型')
         h=np.linspace(-math.pi,math.pi,SENSOR_MODEL['horizontal_samples'])
         v=np.linspace(math.radians(SENSOR_MODEL['vertical_min_deg']),math.radians(SENSOR_MODEL['vertical_max_deg']),SENSOR_MODEL['vertical_samples'])
         hh,vv=np.meshgrid(h,v)
@@ -169,20 +170,19 @@ class Simulation(Node):
             self.people[person['name']]=item
         self.declare_parameter('obstacle_pose','')
         self.add_on_set_parameters_callback(self.on_parameters)
-        self.wall_start=time.monotonic();self.last_warn=self.wall_start
+        self.wall_start=time.monotonic();self.last_rate_wall=self.wall_start;self.last_rate_sim=0.
         self.last_status_sim=-math.inf
         self.get_logger().info('MuJoCo：真实29关节策略；物理1000 Hz、策略50 Hz；无机身速度驱动、无动画关节；不连接实机')
 
     def on_command(self,msg):
         command=np.array([msg.linear.x,msg.linear.y,msg.angular.z])
         if np.all(np.isfinite(command)):
-            self.command=command;self.command_at=time.monotonic()
+            self.command=command;self.command_at=self.data.time
 
-    @staticmethod
-    def on_person(person,msg):
+    def on_person(self,person,msg):
         values=np.array([msg.linear.x,msg.linear.y,msg.angular.z])
         if np.all(np.isfinite(values)) and np.linalg.norm(values[:2])<1.5 and abs(values[2])<=1.5:
-            person['command']=values;person['received']=time.monotonic()
+            person['command']=values;person['received']=self.data.time
 
     def on_parameters(self,params):
         for parameter in params:
@@ -214,9 +214,8 @@ class Simulation(Node):
         self.imu_pub.publish(msg)
 
     def publish_cloud(self):
-        q=self.data.qpos[3:7];rotation=Rotation.from_quat([q[1],q[2],q[3],q[0]]).as_matrix()
-        lidar_rotation=rotation@self.lidar_rotation
-        origin=np.ascontiguousarray(self.data.qpos[:3]+rotation@self.lidar_position)
+        lidar_rotation=self.data.site_xmat[self.lidar_site].reshape(3,3)
+        origin=np.ascontiguousarray(self.data.site_xpos[self.lidar_site])
         vectors=np.ascontiguousarray(self.rays@lidar_rotation.T).ravel()
         mujoco.mj_multiRay(self.model,self.data,origin,vectors,self.ray_groups,1,-1,
                           self.geom_ids,self.distances,len(self.rays),self.raw_range)
@@ -226,7 +225,9 @@ class Simulation(Node):
         cloud=PointCloud2();cloud.header.frame_id='livox_frame';cloud.header.stamp=stamp(self.data.time)
         cloud.height=SENSOR_MODEL['vertical_samples'];cloud.width=SENSOR_MODEL['horizontal_samples']
         cloud.fields=[PointField(name=name,offset=i*4,datatype=PointField.FLOAT32,count=1) for i,name in enumerate(('x','y','z'))]
-        cloud.point_step=12;cloud.row_step=12*cloud.width;cloud.is_dense=False;cloud.data=points.tobytes()
+        # ROS's typed-array path copies the same bytes in C. Passing bytes
+        # instead checks every byte twice in Python for every 50 Hz packet.
+        cloud.point_step=12;cloud.row_step=12*cloud.width;cloud.is_dense=False;cloud.data=array('B',points.tobytes())
         self.cloud_pub.publish(cloud)
 
     def publish_state(self):
@@ -261,19 +262,20 @@ class Simulation(Node):
                     contact_links.append(dict(obstacle=name,robot_link=link))
         # Diagnostics need 10 Hz, while actual joint/pose feedback remains
         # 50 Hz and contact failure is checked on EVERY state update.
+        collision=d.time>=2. and bool(obstacle_contacts)
         if obstacle_contacts or d.time-self.last_status_sim>=.099:
-            self.status_pub.publish(String(data=json.dumps(dict(ready=d.time>=2.,source='Unitree G1-29DOF velocity policy',
+            self.status_pub.publish(String(data=json.dumps(dict(ready=d.time>=2.,failed=collision,
+                reason=('pedestrian_contact' if any(name.startswith('person_') for name in obstacle_contacts)
+                        else 'obstacle_contact') if collision else '',source='Unitree G1-29DOF velocity policy',
                 policy_steps=self.policy.steps,pelvis_z=float(d.qpos[2]),motor_torque_max_nm=float(np.max(np.abs(d.ctrl))),
                 contacts=int(d.ncon),foot_body_height_m=[float(d.xpos[foot,2]) for foot in self.feet],
                 obstacle_contacts=obstacle_contacts,
                 contact_links=contact_links,
                 real_time_factor=d.time/max(.001,time.monotonic()-self.wall_start)))))
             self.last_status_sim=d.time
-        if d.time>=2. and obstacle_contacts:
-            # A mocap person has prescribed motion/infinite effective mass.
-            # Record contact as a failed trial before it pushes the G1 away;
-            # never pause/teleport the person and count that as avoidance.
-            self.fail_trial('pedestrian_contact' if any(name.startswith('person_') for name in obstacle_contacts) else 'obstacle_contact',contact_links)
+        # Contact remains a failed trial in the recorder, but physics and Nav2
+        # continue so the same recovery can leave it. A fall still terminates
+        # the simulation. No person/robot is frozen or teleported to recover.
         for person in self.people.values():
             msg=Odometry();msg.header=odom.header;msg.child_frame_id='person'
             msg.pose.pose.position.x,msg.pose.pose.position.y,msg.pose.pose.position.z=map(float,d.mocap_pos[person['mocap']])
@@ -296,12 +298,14 @@ class Simulation(Node):
         try:
             while not self.shutdown_requested[0] and rclpy.ok() and (renderer is None or (renderer.is_alive() and not stopped.is_set())):
                 if step%5==0:
-                    for _ in range(5): rclpy.spin_once(self,timeout_sec=0.)
-                command=self.command if time.monotonic()-self.command_at<=.25 and self.data.time>=2. else np.zeros(3)
+                    # /clock (100 Hz), the drive relay (50 wall Hz) and the
+                    # people fit within 400 callbacks/s at normal run speed.
+                    for _ in range(2): rclpy.spin_once(self,timeout_sec=0.)
+                command=self.command if self.data.time-self.command_at<=.25 and self.data.time>=2. else np.zeros(3)
                 if step%20==0: self.policy.step(self.data,command)
                 self.policy.torque(self.data)
                 for person in self.people.values():
-                    if time.monotonic()-person['received']<=.3:
+                    if self.data.time-person['received']<=.3:
                         mid=person['mocap'];q=self.data.mocap_quat[mid]
                         yaw=2*math.atan2(q[3],q[0]);vx,vy,wz=person['command']
                         self.data.mocap_pos[mid,:2]+=np.array([vx*math.cos(yaw)-vy*math.sin(yaw),vx*math.sin(yaw)+vy*math.cos(yaw)])*.001
@@ -317,13 +321,17 @@ class Simulation(Node):
                     self.publish_state()
                     if self.data.time>=2. and self.metadata['task']!='walking': self.publish_cloud()
                 wall=time.monotonic()
+                if wall-self.last_rate_wall>=10.:
+                    factor=(self.data.time-self.last_rate_sim)/(wall-self.last_rate_wall)
+                    self.get_logger().info(f'MuJoCo 实时倍率 {factor:.2f}×；累计仿真 {self.data.time:.1f} s / 现实 {wall-self.wall_start:.1f} s')
+                    self.last_rate_wall=wall;self.last_rate_sim=self.data.time
                 if renderer and wall-last_snapshot>=1/30 and state_lock.acquire(False):
                     try:
                         mujoco.mj_getState(self.model,self.data,snapshot,flags);state[:]=snapshot
                         last_snapshot=wall
                     finally: state_lock.release()
                 q=self.data.qpos[3:7]
-                gravity_z=Rotation.from_quat([q[1],q[2],q[3],q[0]]).inv().apply([0.,0.,-1.])[2]
+                gravity_z=2*(q[1]*q[1]+q[2]*q[2])-1.
                 if self.data.time>.1 and (self.data.qpos[2]<.45 or gravity_z>-math.cos(.8) or not np.all(np.isfinite(self.data.qvel))):
                     self.fail_trial('fallen_or_invalid_state',[])
                 step+=1;next_wall+=.001

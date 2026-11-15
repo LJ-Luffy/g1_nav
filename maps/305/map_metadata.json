@@ -2,7 +2,7 @@
   "source": "maps/305/305.pcd",
   "source_sha256": "496e47a9a583ff6751c5f4821b369782a5cc861bdc65e5d66dd09b1b4ba6ae4d",
   "source_points": 9661389,
-  "layout_sha256": "1c8d407355ad6073431034dc0a3cafcf324d8bf03d3e8da62b34fe2eb96ca40a",
+  "layout_sha256": "2cc828ccc432128d3f98ff2189b0856e89aca03db117240def2d12a8d7eea0c7",
   "source_to_map": [
     [
       0.9977679950416574,
@@ -29,7 +29,7 @@
       1.0
     ]
   ],
-  "localization_points": 317396,
+  "localization_points": 316205,
   "map_type": "scanner_survey_with_explicit_2d_edits",
   "db_required": false,
   "cleanup": {
@@ -45,6 +45,12 @@
         5.25,
         21.12,
         6.65
+      ],
+      [
+        5.4,
+        11.0,
+        6.45,
+        11.97
       ]
     ],
     "confirmed_empty": [
@@ -116,15 +122,70 @@
   "measurements": {
     "units": "metres_assumed_from_scanner",
     "independent_scale_check": false,
+    "northwest_bay": {
+      "foreground": "user-confirmed mobile robot, removed from the static scene and localization surfaces",
+      "rear_bench": "observed cabinet front near Y=12.03m; tabletop support near Z=0.81-0.83m",
+      "hidden_edges": "west boundary follows the room step; east edge joins rear_left"
+    },
+    "rear_wall_pier": {
+      "identity": "user-confirmed wall between the rear benches",
+      "front_y_m": 12.19,
+      "plane_support_subsampled": 32112,
+      "plane_residual_p95_m": 0.01703,
+      "boundary_uncertainty_m": 0.06,
+      "height_source": "measured room ceiling; hidden back follows the north wall"
+    },
     "west_wall": {
       "equation": "x=-0.02867725*y-0.90788414",
       "support": 469,
       "residual_p95_m": 0.02958
     },
     "east_wall": {
-      "equation": "x=-0.02112048*y+21.29923342",
-      "support": 12241,
-      "residual_p95_m": 0.05016
+      "method": "piecewise visible boundary from raw XY height slices; hidden continuation behind cabinets reconstructed",
+      "segments": [
+        {
+          "y_range_m": [
+            4.95,
+            6.25
+          ],
+          "x_m": 21.17,
+          "support": 980,
+          "residual_p95_m": 0.01698
+        },
+        {
+          "y_range_m": [
+            6.9,
+            10.3
+          ],
+          "x_m": 21.32,
+          "support": 3125,
+          "residual_p95_m": 0.04553
+        },
+        {
+          "y_range_m": [
+            10.75,
+            11.9
+          ],
+          "x_m": 21.18,
+          "support": 2155,
+          "residual_p95_m": 0.02263
+        },
+        {
+          "y_range_m": [
+            12.2,
+            12.8
+          ],
+          "x_m": 21.08,
+          "support": 804,
+          "residual_p95_m": 0.04327
+        }
+      ],
+      "return_y_m": [
+        6.35,
+        10.7,
+        12.0
+      ],
+      "return_edge_estimation_m": 0.08
     },
     "door_width": {
       "method": "shared measured vertical jamb spacing; common size confirmed by user",
@@ -155,6 +216,7 @@
         "right": 0.818,
         "rear_left": 0.768,
         "rear_right": 0.778,
+        "rear_west_extension": 0.818,
         "front_west_instruments": 0.808,
         "front_east_instruments": 0.818
       },
@@ -170,7 +232,8 @@
       "length_front_m": 22.25,
       "depth_main_m": 8.15,
       "depth_left_m": 7.28,
-      "corridor_width_m": 2.95
+      "corridor_width_m": 2.95,
+      "length_mid_m": 22.49
     },
     "doors_location": {
       "confirmed_door_centres_x_m": [
@@ -204,8 +267,8 @@
   "door_policy": "user-confirmed inward-open leaves; live costmap checks actual door state",
   "localization_uses_measured_points_only": true,
   "files_sha256": {
-    "map.pcd": "f86c3d7e1cfe850bf2736cc3fd226cfd8995c68e8bf9e83c167a8eff7b7f5942",
-    "map.pgm": "2a0bdef19c1eb412910e1400222fe39d3e0ea197db5d833042d5af81539eb27e",
+    "map.pcd": "6ceb73211c120e5da484f833d15361f329a8d28b167d8fd53ae068d5e09a114b",
+    "map.pgm": "0209bd959e56638b5a50e0228efb1314d0a0f4f724607b20cdc49df99bfd57bf",
     "map.yaml": "40bb9a7f61b14416bb4cbbbeb94f17d6a1a40fc8fc1cfa414728e44a57e9da41"
   }
 }

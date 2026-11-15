@@ -10,19 +10,20 @@
 #include <vector>
 
 namespace g1_navigation::recovery {
-inline constexpr double escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.10;
+inline constexpr double escapeMinDistance=.10,escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.15;
 // Watch actual closing toward the fixed escape endpoint, not requested speed
-// or arbitrary stance motion. A 1 cm improvement within 2 s is deliberately
-// much smaller than the 20 cm implied by a 0.1 m/s command.
+// or arbitrary stance motion. The default four seconds covers walking startup
+// and stance transfer; final-pose control can reuse its existing longer timeout.
+// A reversal alone never resets the progress deadline.
 struct EscapeProgress {
   double best=std::numeric_limits<double>::infinity();
   double at=std::numeric_limits<double>::quiet_NaN();
-  bool update(double remaining,double now) {
+  bool update(double remaining,double now,double duration=4.) {
     if(!std::isfinite(remaining+now)||remaining<0)return false;
     if(!std::isfinite(at)) {best=remaining;at=now;}
     if(now<at)return false;
     if(remaining<=best-.01) {best=remaining;at=now;}
-    return now-at<=2.;
+    return now-at<=duration;
   }
 };
 // Prefer final-pose control nearby. Once the caller confirms repeated failures
@@ -109,7 +110,9 @@ struct SensorInterruption {
 
 // Use actual odom displacement, not an MPPI exception or the requested
 // velocity, as evidence of being stuck. Match the native progress checker:
-// 3 cm or 0.05 rad is progress; require its full 6 s window and a retry.
+// 5 cm or 0.15 rad is progress. Wait the full 6 s window unless the static
+// map already proves the padded stand is blocked. That start cannot produce
+// a valid native rollout, so its first failure can use the checked exit.
 struct StuckEvidence {
   double x=0,y=0,yaw=0,at=0;
   unsigned failures=0;
@@ -117,11 +120,13 @@ struct StuckEvidence {
   void observe(double px,double py,double angle,double now) {
     if(!std::isfinite(px+py+angle+now)){valid=false;failures=0;return;}
     const double turn=std::remainder(angle-yaw,2*M_PI);
-    if(!valid||now<at||std::hypot(px-x,py-y)>=.03||std::abs(turn)>=.05) {
+    if(!valid||now<at||std::hypot(px-x,py-y)>=.05||std::abs(turn)>=.15) {
       x=px;y=py;yaw=angle;at=now;failures=0;valid=true;
     }
   }
-  bool persistent(double now,double duration=6.) const {return valid&&failures>=2&&now-at>=duration;}
+  bool needsRecovery(double now,double duration=6.,bool blocked_stand=false) const {
+    return valid&&(blocked_stand?failures>=1:(failures>=2&&now-at>=duration));
+  }
 };
 
 struct Contacts { std::vector<int> cells; double area=0; bool unknown=false; };
@@ -179,33 +184,21 @@ inline Contacts contacts(const Grid& grid,const std::vector<Point>& body,double 
   return out;
 }
 
-// Only a clipped boundary square may become a candidate for the independent
-// raw-point preflight. This is NOT permission to move. An occupied centre
-// inside the body or unknown space cannot enter this precise-exit branch.
-inline bool boundaryContacts(const Grid& grid,const std::vector<Point>& body,
-    double x,double y,double yaw,const Contacts& hit) {
-  if(hit.unknown)return false;
-  const auto [cx,cy]=grid.local(x,y);const double angle=yaw-grid.yaw,c=std::cos(angle),s=std::sin(angle);
-  for(int at:hit.cells) {
-    const double dx=(at%grid.width+.5-cx)*grid.resolution,dy=(at/grid.width+.5-cy)*grid.resolution;
-    if(pointClearance(body,c*dx+s*dy,-s*dx+c*dy)<=0)return false;
-  }
-  return true;
-}
-
 // Strict grid fit is the default. A raw_candidate permits only decreasing
-// contact with the ORIGINAL boundary squares, without new body contacts.
+// overlap with ORIGINAL occupied squares, without entering a new body cell.
 // It MUST pass independent raw-point preflight before motion, and continuous
 // clearance/braking checks during motion. The full padded endpoint must fit.
 // Unknown space is never an escape route. No map cells are modified.
+// Only intermediate braking samples of an already checked complete exit may
+// omit the clear-endpoint requirement; ordinary escape requests keep it.
 inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
     const std::vector<Point>& padded,double x,double y,double yaw,double dx,double dy,double dyaw=0.,
-    std::string* failure=nullptr,bool raw_candidate=false) {
+    std::string* failure=nullptr,bool raw_candidate=false,bool require_clear_endpoint=true) {
   const auto deny=[&](const char* why){if(failure)*failure=why;return false;};
   const double length=std::hypot(dx,dy);
   if(!std::isfinite(length+dyaw)||length>escapeMaxDistance+.06||std::abs(dyaw)>.16)return deny("request_bounds");
   const auto initial_body=contacts(grid,body,x,y,yaw);
-  const bool start_fits=raw_candidate?boundaryContacts(grid,body,x,y,yaw,initial_body):poseFree(grid,body,x,y,yaw);
+  const bool start_fits=raw_candidate?!initial_body.unknown:poseFree(grid,body,x,y,yaw);
   if(!start_fits)return deny("body_start");
   const auto initial_padding=contacts(grid,padded,x,y,yaw);
   if(initial_padding.unknown)return deny("start_unknown");
@@ -222,7 +215,7 @@ inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
       const double angle=yaw+dyaw*j/turns;
       if(raw_candidate) {
         const auto hit=contacts(grid,body,px,py,angle);
-        if(!boundaryContacts(grid,body,px,py,angle,hit)||hit.area>previous_body_area[j]+1e-9||
+        if(hit.unknown||hit.area>previous_body_area[j]+1e-9||
             std::any_of(hit.cells.begin(),hit.cells.end(),[&](int at) {
               return !std::binary_search(initial_body.cells.begin(),initial_body.cells.end(),at);
             }))return deny("body_sweep");
@@ -240,7 +233,7 @@ inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
     }
     cleared=all_clear;
   }
-  return cleared ? true : deny("padded_endpoint");
+  return cleared||!require_clear_endpoint ? true : deny("padded_endpoint");
 }
 
 struct Escape { double dx=0,dy=0,score=-1e30; };
@@ -249,14 +242,22 @@ inline unsigned escapeSector(double dx,double dy) {
   return unsigned((sector+8)%8);
 }
 inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<Point>& body,
-    const std::vector<Point>& padded,double x,double y,double yaw,Point goal) {
-  if(!grid.valid()||!boundaryContacts(grid,body,x,y,yaw,contacts(grid,body,x,y,yaw)))return {};
+    const std::vector<Point>& padded,double x,double y,double yaw,Point goal,
+    std::string* reason=nullptr) {
+  if(reason)reason->clear();
+  if(!grid.valid()||contacts(grid,body,x,y,yaw).unknown) {
+    if(reason)*reason="unknown_start";
+    return {};
+  }
   double hx=0,hy=0;
   for(const auto& p:padded){hx=std::max(hx,std::abs(p.first));hy=std::max(hy,std::abs(p.second));}
   const std::vector<Point> nearby{{hx+.25,hy+.25},{hx+.25,-hy-.25},{-hx-.25,-hy-.25},{-hx-.25,hy+.25}};
-  if(contacts(grid,nearby,x,y,yaw).cells.empty())return {}; // Distant blockage: wait, not shuffle.
+  if(contacts(grid,nearby,x,y,yaw).cells.empty()) {
+    if(reason)*reason="clear_start"; // Distant blockage: wait, not shuffle.
+    return {};
+  }
   std::vector<Escape> choices;
-  for(double distance:{.20,.30,.40,escapeMaxDistance})for(double angle:{0.,M_PI,M_PI_2,-M_PI_2,M_PI/4,-M_PI/4,3*M_PI/4,-3*M_PI/4}) {
+  for(double distance:{escapeMinDistance,.15,.20,.30,.40,escapeMaxDistance})for(double angle:{0.,M_PI,M_PI_2,-M_PI_2,M_PI/4,-M_PI/4,3*M_PI/4,-3*M_PI/4}) {
     const double dx=distance*std::cos(yaw+angle),dy=distance*std::sin(yaw+angle);
     if(!escapePathFree(grid,body,padded,x,y,yaw,dx,dy,0.,nullptr,true))continue;
     const double ex=x+dx,ey=y+dy;double clearance=.75;
@@ -273,6 +274,13 @@ inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<P
     const double da=std::hypot(a.dx,a.dy),db=std::hypot(b.dx,b.dy);
     return std::abs(da-db)>.01 ? da<db : a.score>b.score;
   });
+  // Prefer room to resume forward tracking, rather than immediately needing
+  // another exit. Omni-only candidates remain available when no turn fits.
+  std::stable_partition(choices.begin(),choices.end(),[&](const auto& c) {
+    return turnFree(grid,padded,x+c.dx,y+c.dy,yaw,
+        std::atan2(goal.second-y-c.dy,goal.first-x-c.dx));
+  });
+  if(choices.empty()&&reason)*reason="no_safe_sweep";
   return choices;
 }
 inline std::optional<Escape> selectEscape(const Grid& grid,const std::vector<Point>& body,
@@ -282,9 +290,11 @@ inline std::optional<Escape> selectEscape(const Grid& grid,const std::vector<Poi
 }
 
 // 2D A* only checks the inscribed circle, not the full body. Audit the
-// ordinary forward-facing TRANSIT route with the same padded rectangle as
-// the local controller. Only the first 20 cm and final 50 cm remain under the live
-// local controller, which can rotate/translate into the requested final pose.
+// transit route with the same padded rectangle as the local controller.
+// Ordinary transit must fit while facing along the route. An independently
+// fitting sideways pose does not prove the robot can turn into/out of it.
+// Local avoidance and recovery retain Omni translation.
+// Only the first 20 cm and final 50 cm remain under local pose adjustment.
 // Sample between path vertices too; a sparse route must not jump over a cell.
 inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Point>& body,
                                         const std::vector<Point>& path) {

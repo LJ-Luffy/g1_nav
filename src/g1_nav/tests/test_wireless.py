@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,16 +14,114 @@ import yaml
 
 from g1_nav import wireless
 from g1_nav.camera import camera_control
+from g1_nav.configuration import common
 
 
 class WirelessTests(unittest.TestCase):
+    def test_configure_migrates_both_sides_to_cyclone_and_preserves_hardware(self):
+        with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:
+            local, peer = Path(folder) / 'computer', Path(folder) / 'pc2'
+            original = ('# Keep hardware calibration\nnetwork_interface: eth0\nhost_ip: 192.168.123.164\n'
+                        'map_name: user_map\ndds:\n  navigation: fastdds # navigation\n  camera: fastdds\n'
+                        'max_forward_speed: 0.3\n')
+            for root in (local, peer):
+                (root / 'config/generated').mkdir(parents=True)
+                (root / 'config/hardware.yaml').write_text(original)
+                (root / 'config/camera.yaml').write_text('pc2: old@192.168.1.10\nreceiver_address: 192.168.1.11\n')
+                (root / 'DEFAULT_FASTRTPS_PROFILES.xml').write_text('legacy profile')
+            commands = []
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[0] == 'ssh':
+                    remote = shlex.split(command[-1])[2]
+                    exec(compile(remote, '<remote-configure>', 'exec'), {})
+                return subprocess.CompletedProcess(command, 0)
+            settings = dict(pc2='unitree@192.168.1.20', computer_ip='192.168.1.22',
+                            project=str(peer), container='g1-nav')
+            with patch.object(wireless, 'ROOT', local), patch.object(wireless.subprocess, 'run', side_effect=run):
+                wireless.configure(settings)
+            for root, address in ((local, '192.168.1.22'), (peer, '192.168.1.20')):
+                hardware = yaml.safe_load((root / 'config/hardware.yaml').read_text())
+                self.assertEqual(hardware.pop('dds'), {'navigation': 'cyclonedds', 'camera': 'cyclonedds'})
+                expected = yaml.safe_load(original); expected.pop('dds')
+                self.assertEqual(hardware, expected)
+                self.assertIn('# navigation', (root / 'config/hardware.yaml').read_text())
+                xml = ET.fromstring((root / 'config/generated/cyclonedds_wireless.xml').read_text())
+                self.assertEqual(xml.findtext('.//NetworkInterfaceAddress'), address)
+                self.assertFalse((root / 'DEFAULT_FASTRTPS_PROFILES.xml').exists())
+                saved = list((root / 'logs/development').glob('wireless_config_*/DEFAULT_FASTRTPS_PROFILES.xml'))
+                self.assertEqual(saved[0].read_text(), 'legacy profile')
+            self.assertTrue(any(c[0] == 'docker' and c[-1] == 'config' for c in commands))
+
+    def test_cyclone_profile_is_absolute_and_survives_launch_environment_cleanup(self):
+        from launch import LaunchContext
+        from g1_nav.bringup.launch_common import dds_launch_actions
+        with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:
+            root = Path(folder)
+            profile = root / 'config/generated/cyclonedds_wireless.xml'
+            profile.parent.mkdir(parents=True)
+            profile.write_text(wireless.profile('192.168.1.22', '192.168.1.20'))
+            with patch.object(common, 'ROOT', root):
+                with patch.dict(os.environ, ROS_LOG_DIR=str(wireless.ROOT / 'logs/development/ros')):
+                    context = LaunchContext()
+                context.environment['CYCLONEDDS_URI'] = 'stale-camera-profile'
+                context.environment['FASTDDS_DEFAULT_PROFILES_FILE'] = '/stale/profile.xml'
+                context.environment['ROS_LOCALHOST_ONLY'] = '1'
+                for action in dds_launch_actions({'dds': {'navigation': 'cyclonedds'}, 'ros_domain_id': 45}):
+                    action.execute(context)
+                self.assertEqual(context.environment['CYCLONEDDS_URI'], profile.resolve().as_uri())
+                self.assertEqual(context.environment['RMW_IMPLEMENTATION'], 'rmw_cyclonedds_cpp')
+                self.assertEqual(context.environment['ROS_DOMAIN_ID'], '45')
+                self.assertEqual(context.environment['ROS_LOCALHOST_ONLY'], '0')
+                self.assertNotIn('FASTRTPS_DEFAULT_PROFILES_FILE', context.environment)
+                self.assertNotIn('FASTDDS_DEFAULT_PROFILES_FILE', context.environment)
+                cyclone = common.dds_environment('cyclonedds', base=context.environment,
+                                                 cyclone_uri='camera-profile')
+                self.assertNotIn('FASTRTPS_DEFAULT_PROFILES_FILE', cyclone)
+                self.assertEqual(cyclone['CYCLONEDDS_URI'], 'camera-profile')
+                self.assertNotIn('CYCLONEDDS_URI', common.dds_environment(
+                    'cyclonedds', base={}, local_only=True))
+            profile.unlink()
+            with patch.object(common, 'ROOT', root):
+                self.assertNotIn('CYCLONEDDS_URI', common.dds_environment('cyclonedds', base={}))
+
+    def test_mapping_view_works_without_navigation_session_and_uses_mapping_topics(self):
+        with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:
+            root = Path(folder); (root / 'config').mkdir()
+            (root / 'config/hardware.yaml').write_text('ros_domain_id: 45\n')
+            profile = root / 'config/generated/cyclonedds_wireless.xml'
+            profile.parent.mkdir()
+            profile.write_text(wireless.profile('192.168.1.22', '192.168.1.20'))
+            logs = root / 'logs/wireless'
+            with patch.object(wireless, 'ROOT', root), patch.object(common, 'ROOT', root), \
+                    patch.object(wireless, 'LOGS', logs), \
+                    patch.object(wireless, 'record_process', return_value=0) as record:
+                for mapping in (True, False):
+                    self.assertEqual(wireless.view(mapping=mapping), 0)
+                    command, directory, env = record.call_args.args
+                    layout = 'mapping.rviz' if mapping else 'navigation.rviz'
+                    self.assertEqual(command, ['rviz2', '-d', str(root / 'config/rviz' / layout)])
+                    self.assertEqual(env['ROS_DOMAIN_ID'], '45')
+                    self.assertEqual(env['ROS_LOCALHOST_ONLY'], '0')
+                    self.assertEqual(env['CYCLONEDDS_URI'], profile.as_uri())
+                    self.assertEqual(env['RMW_IMPLEMENTATION'], 'rmw_cyclonedds_cpp')
+                    self.assertTrue(directory.is_relative_to(logs))
+                self.assertFalse((logs / 'latest.json').exists())
+                logs.mkdir(parents=True)
+                (logs / 'latest.json').write_text(json.dumps({'session': 'navigation_session'}))
+                wireless.view(mapping=True)
+                self.assertNotIn('navigation_session', str(record.call_args.args[1]))
+                self.assertEqual(wireless.latest_session(), 'navigation_session')
+                wireless.view()
+                self.assertEqual(record.call_args.args[1], logs / 'navigation_session/computer/rviz')
+
     def test_profile_contains_local_and_remote_discovery_without_robot_ethernet(self):
         root = ET.fromstring(wireless.profile('192.168.1.22', '192.168.1.20'))
-        ns = {'d': 'http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles'}
-        self.assertEqual([e.text for e in root.findall('.//d:interfaceWhiteList/d:address', ns)],
-                         ['127.0.0.1', '192.168.1.22'])
-        self.assertEqual([e.text for e in root.findall('.//d:initialPeersList//d:address', ns)],
-                         ['127.0.0.1', '192.168.1.20'])
+        self.assertEqual(root.findtext('.//NetworkInterfaceAddress'), '192.168.1.22')
+        self.assertEqual([e.attrib['address'] for e in root.findall('.//Peers/Peer')],
+                         ['192.168.1.22', '192.168.1.20'])
+        self.assertEqual(root.findtext('.//AllowMulticast'), 'false')
+        self.assertEqual(root.findtext('.//ParticipantIndex'), 'auto')
 
     def test_unsafe_session_path_is_rejected(self):
         for value in ('../maps', '/tmp/result', 'a;exit', ''):
@@ -41,7 +140,7 @@ class WirelessTests(unittest.TestCase):
     def test_remote_run_always_records_and_uses_existing_navigation(self):
         with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:
             root = Path(folder); (root / 'config').mkdir()
-            (root / 'config/hardware.yaml').write_text('dds: {navigation: fastdds}\n')
+            (root / 'config/hardware.yaml').write_text('dds: {navigation: cyclonedds}\n')
             (root / 'config/camera.yaml').write_text('enable_depth: false\n')
             with patch.object(wireless, 'ROOT', root), patch.object(wireless, 'LOGS', root / 'logs/wireless'), \
                     patch.object(wireless, 'record_process', return_value=0) as record:

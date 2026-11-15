@@ -80,11 +80,16 @@ def setup(context):
     if not 0<=pedestrian_seed<2**31:raise ValueError('pedestrian_seed应为0～2147483647的整数')
     assets=LaunchConfiguration('assets').perform(context)
     test_case=LaunchConfiguration('test').perform(context)
+    doors=LaunchConfiguration('doors').perform(context)
+    door_seed=LaunchConfiguration('door_seed').perform(context)
+    door_seed=None if door_seed=='random' else int(door_seed)
+    if door_seed is not None and not 0<=door_seed<2**31:
+        raise ValueError('door_seed 应为 random 或0～2147483647的整数')
     from g1_nav.simulation.tasks import CASES
     if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
     if test_case!='none' and (task!='navigation' or map_source!='scene'):
         raise ValueError('几何坐标测试模板仅用于显式 map_source:=scene 对照；SLAM地图使用 points --simulation go')
-    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case,viewer=boolean(context,'gui'))
+    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case,viewer=boolean(context,'gui'),doors=doors,door_seed=door_seed)
     metadata = json.loads((cache/'simulation.json').read_text())
     metadata['pedestrian_seed']=pedestrian_seed
     metadata['pedestrian_model']='primitive_person_and_mobile_robot' if scene['name']=='305' else 'primitive_lab_worker'
@@ -144,7 +149,10 @@ def setup(context):
             Node(package='fast_lio', executable='fastlio_mapping', name='laserMapping',
                  parameters=[str(cache/'config/generated/fastlio.yaml')], output='screen'),
             ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'localization/odom_adapter.py'),
-                '--config',str(config),'--ros-args','-p','use_sim_time:=true'], output='screen'),
+                '--config',str(config),'--ros-args','-p','use_sim_time:=true',
+                '-p','mapping_mode:='+('true' if task=='mapping' else 'false'),
+                '-p','articulated_lidar:=true','-p',
+                'neutral_sensor_in_base:='+json.dumps(geometry['self_filter_neutral_transform'])], output='screen'),
             (Node(package='g1_navigation', executable='gicp_localizer', name='gicp_localizer',
                  parameters=[str(cache/'config/generated/gicp_localization.yaml'),
                              {'require_initial_pose': True}], output='screen')
@@ -183,6 +191,10 @@ def setup(context):
         LogInfo(msg=f"{backend} {scene['label']} {size_label}；"
                     f"任务 {task}；定位 {localization}；地图 {map_source}；仪器模型 {metadata['assets']}；"
                     f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
+        *([LogInfo(msg='305门初始状态：'+', '.join(
+            {'west_entry':'西门','middle_entry':'中门','east_entry':'东门'}[name]+('开启' if state=='open' else '关闭')
+            for name,state in metadata['doors']['states'].items())+f"；door_seed={metadata['doors']['seed']}")]
+          if metadata.get('doors') else []),
         server,*([transport] if transport is not None else []),adapter,
         *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
     if backend == 'gazebo':
@@ -260,6 +272,8 @@ def generate_launch_description():
         DeclareLaunchArgument('pedestrians',default_value='auto',description='auto：导航包含行人，建图不加入行人；可显式true/false'),
         DeclareLaunchArgument('pedestrian_behavior',default_value='yielding',description='yielding 行人近距离避免主动撞人；crossing 不让行压力测试'),
         DeclareLaunchArgument('pedestrian_seed',default_value='42',description='305随机行走种子，相同数值可复现去向；换整数可换路线'),
+        DeclareLaunchArgument('doors',default_value='auto',description='305门：auto导航随机、建图全开；可选random/open/closed'),
+        DeclareLaunchArgument('door_seed',default_value='random',description='305随机门种子：random每次重抽，指定整数可复现'),
         DeclareLaunchArgument('assets',default_value='auto',description='auto 使用已安装化学模型；builtin 内置简化；chemlab 必须加载已安装模型'),
         DeclareLaunchArgument('test',default_value='none',description='none 手动选点；basic 基础到达；workstations 工位靠近；patrol 跨区域巡检'),
         DeclareLaunchArgument('localization',default_value='lio',

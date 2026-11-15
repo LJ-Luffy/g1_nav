@@ -27,12 +27,12 @@ COLLISION_QUANTIZATION_MARGIN = 0.015
 def planning_footprint(config):
     """Conservative Euclidean dilation of the body by the exact guard margin.
 
-    A circumscribed octagon covers the 6 cm disk without square-padding its
-    corners to 10.6 cm. Both costmaps and recovery use this same polygon.
+    A circumscribed octagon covers the configured disk (6 cm by default).
+    Both costmaps and recovery use this same polygon, without a hidden floor.
     """
     from scipy.spatial import ConvexHull
     body = np.asarray(config['footprint'], dtype=float)
-    radius = max(.05,config['collision_guard']['padding']) / math.cos(math.pi/8)
+    radius = config['collision_guard']['padding'] / math.cos(math.pi/8)
     angles = (np.arange(8)*2+1)*math.pi/8
     offsets = radius*np.column_stack((np.cos(angles), np.sin(angles)))
     points = (body[:, None, :]+offsets[None, :, :]).reshape(-1, 2)
@@ -58,8 +58,8 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
  'time_offset_lidar_to_imu': 0.0,
  'footprint': [[0.1, 0.225], [0.1, -0.225], [-0.1, -0.225], [-0.1, 0.225]],
  'body_footprint': [[0.1, 0.225], [0.1, -0.225], [-0.1, -0.225], [-0.1, 0.225]],
- 'inflation_radius': 0.4,
- 'cost_scaling_factor': 10.0,
+ 'inflation_radius': 0.6,
+ 'cost_scaling_factor': 5.0,
  'obstacle_min_height': 0.08,
  'obstacle_max_height': 1.4,
  'obstacle_clear_confirmations': 1,
@@ -195,8 +195,13 @@ def dds_environment(name, *, base=None, domain=None, local_only=None, cyclone_ur
         environment['ROS_DOMAIN_ID'] = str(domain)
     if local_only is not None:
         environment['ROS_LOCALHOST_ONLY'] = '1' if local_only else '0'
-    if name == 'cyclonedds' and cyclone_uri:
-        environment['CYCLONEDDS_URI'] = cyclone_uri
+    if name == 'cyclonedds':
+        if not cyclone_uri and environment.get('ROS_LOCALHOST_ONLY') != '1':
+            profile = ROOT / 'config/generated/cyclonedds_wireless.xml'
+            if profile.is_file():
+                cyclone_uri = profile.resolve().as_uri()
+        if cyclone_uri:
+            environment['CYCLONEDDS_URI'] = cyclone_uri
     return environment
 
 
@@ -452,7 +457,8 @@ if __name__ == '__main__':
             raise ValueError('ros_domain_id 应是 0～232 之间的整数')
         print(domain)
         print(dds_rmw(choices[role]))
-        print(uri)
+        print(dds_environment(choices[role], base={}, local_only=False,
+                              cyclone_uri=uri).get('CYCLONEDDS_URI', ''))
         print(f'DDS：建图/导航={choices["navigation"]}，相机传输={choices["camera"]}'
               f'（当前加载 {role}）', file=sys.stderr)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, yaml.YAMLError) as error:

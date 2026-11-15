@@ -2,6 +2,10 @@
 set -eo pipefail
 G1_TEST_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$G1_TEST_ROOT/scripts/env.sh"
+# ROS fixtures publish synthetic TF, obstacles and health states. Keep them
+# off the real navigation domain and the wireless discovery profile.
+export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1
+export CYCLONEDDS_URI="$(/usr/bin/python3 -c 'from g1_nav.simulation.bridge import DDS_URI; print(DDS_URI)')"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 G1_TEST_OUTPUT="$G1_TEST_ROOT/logs/development/$(date +%Y-%m-%d_%H-%M-%S)_离线回归"
 mkdir -p "$G1_TEST_OUTPUT"

@@ -17,7 +17,7 @@ cd ~/g1_nav
 ```bash
 sudo apt update
 sudo apt install ros-humble-ros-base ros-humble-rviz2 \
-  ros-humble-rmw-fastrtps-cpp ros-humble-rmw-cyclonedds-cpp \
+  ros-humble-rmw-cyclonedds-cpp \
   ros-humble-nav2-msgs ros-humble-demo-nodes-cpp ros-humble-rqt-image-view \
   ros-humble-rosbag2 ros-humble-cv-bridge ros-humble-sensor-msgs-py \
   python3-colcon-common-extensions python3-numpy python3-scipy python3-opencv \
@@ -76,6 +76,8 @@ container: g1-nav
 ```bash
 bash scripts/start.sh wireless configure
 ```
+
+该命令统一两端的建图、导航和相机DDS为CycloneDDS，生成 `config/generated/cyclonedds_wireless.xml`，并重新生成PC2运行配置。旧通信配置备份到两端 `logs/development/wireless_config_<时间>/`。不启动建图或导航；PC2容器仅用于生成配置。本机若也要独立运行建图或导航，随后执行 `bash scripts/start.sh config`。
 
 **换Wi-Fi时：**结束导航，按本节接网线给G1连接新Wi-Fi，再查询两端IP、更新配置。地图和点位继续使用。
 
@@ -206,9 +208,21 @@ docker exec -it -e ROS_LOG_DIR=/home/unitree/g1_nav/logs/wireless/mapping/ros \
 需要实时看图时，在**自己电脑、项目目录**执行：
 
 ```bash
-source scripts/env.sh navigation
-rviz2 -d config/rviz/mapping.rviz
+bash scripts/start.sh wireless view --mapping
 ```
+
+该命令只打开建图RViz，不启动PC2建图、不驱动机器人，也不要求先运行 `wireless start`；Ctrl+C关闭显示。两端须已执行无线配置，ROS域保持一致，本机须已编译 `g1_description` 模型包（见第1节）。显示日志保存在本机 `logs/wireless/mapping_view_本轮时间_后缀/computer/`。
+
+若机器人和地图都不显示，先确认PC2建图终端仍在运行，然后在**自己电脑、项目目录**检查：
+
+```bash
+source scripts/env.sh navigation
+printenv RMW_IMPLEMENTATION ROS_DOMAIN_ID CYCLONEDDS_URI
+ros2 topic echo /robot_description --once --no-daemon --qos-durability transient_local --field data
+ros2 topic echo /rtabmap/map --once --no-daemon --qos-durability transient_local --field info
+```
+
+应使用 `rmw_cyclonedds_cpp`、与PC2相同的域（默认42）和 `file:///项目绝对路径/config/generated/cyclonedds_wireless.xml`。等待无输出时按Ctrl+C；两端IP变更后重新执行 `wireless configure` 并重启建图和RViz。能收到模型但没有地图时，还需检查PC2建图终端的里程计和RTAB-Map报错。地图话题为 `/rtabmap/map`，固定坐标系为 `map`；普通导航的 `/map` 不用于实时建图显示。
 
 ### 保存地图并复制到自己电脑
 

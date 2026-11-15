@@ -19,10 +19,11 @@ def launch_boolean(context, name):
 
 def setup(context):
     config = ready_config(ROOT)
-    actions = frontend(ROOT, config) + [mapping_backend(ROOT)]
-    if launch_boolean(context, 'enable_robot_model'):
-        feedback = launch_boolean(context, 'enable_joint_feedback')
-        profile = LaunchConfiguration('robot_profile').perform(context)
+    model=launch_boolean(context,'enable_robot_model')
+    feedback = launch_boolean(context, 'enable_joint_feedback')
+    profile = LaunchConfiguration('robot_profile').perform(context)
+    actions = frontend(ROOT, config, odometry_profile=profile if model and feedback else None) + [mapping_backend(ROOT)]
+    if model:
         actions.extend(robot_visualization(ROOT, config, profile, feedback))
     actions.append(rviz(ROOT, False, IfCondition(LaunchConfiguration('rviz'))))
     return dds_launch_actions(config) + actions

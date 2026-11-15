@@ -41,6 +41,12 @@ class ObstacleEvidence : public ::testing::Test {
     ASSERT_EQ(rcl_set_ros_time_override(clock->get_clock_handle(),
               static_cast<int64_t>(std::llround(seconds * 1e9))), RCL_RET_OK);
   }
+  void nearFootprint() {
+    std::vector<geometry_msgs::msg::Point> footprint(4);
+    const double xs[4]={.16,.16,-.16,-.16},ys[4]={.285,-.285,-.285,.285};
+    for(int i=0;i<4;++i){footprint[i].x=xs[i];footprint[i].y=ys[i];}
+    grid->setFootprint(footprint);
+  }
   nav2_costmap_2d::Observation observation(double time, const std::vector<Point>& points,
                                           bool only_obstacles=false) {
     sensor_msgs::msg::PointCloud2 cloud;
@@ -105,11 +111,66 @@ class ObstacleEvidence : public ::testing::Test {
   std::unique_ptr<nav2_costmap_2d::ObstacleLayer> baseline;
 };
 
+TEST_F(ObstacleEvidence, StandingPersonStillUsesBoundedNearAndFarMemory) {
+  // Even >2 seconds of observations at changing heights must not make a
+  // temporary person permanent after they leave and no ray revisits them.
+  for(int i=0;i<=40;++i) {
+    const float height=.62f+.1f*(i%3);
+    frame(100.+i*.1,{{1.5f,0.f,height,1.f},{.5f,.1f,height,1.f}});
+  }
+  frame(104.7,{{3.f,2.f,0.f,0.f}});
+  EXPECT_EQ(cost(*confirmed,1.5,0.),LETHAL_OBSTACLE);
+  frame(104.9,{{3.f,2.f,0.f,0.f}});
+  EXPECT_EQ(cost(*confirmed,1.5,0.),FREE_SPACE);
+  EXPECT_EQ(cost(*confirmed,.5,.1),LETHAL_OBSTACLE);
+  frame(107.1,{{3.f,2.f,0.f,0.f}});
+  EXPECT_EQ(cost(*confirmed,.5,.1),FREE_SPACE);
+}
+
 TEST_F(ObstacleEvidence, NativeLayerKeepsAnUnsweptPedestrianCellIndefinitely) {
   frame(100., {{1.5f,0.f,.7f,1.f}});
   for (int i=1;i<=60;++i) frame(100.+i*.1, {{3.f,2.f,0.f,0.f}});
   EXPECT_EQ(cost(*baseline,1.5,0.), LETHAL_OBSTACLE);
   EXPECT_EQ(cost(*confirmed,1.5,0.), FREE_SPACE);
+}
+
+TEST_F(ObstacleEvidence, OneNearScanAndDuplicatePointsCannotFlashAnInflatedObstacle) {
+  nearFootprint();std::vector<Point> speckles(100,Point{.275f,.025f,1.25f,1.f});
+  frame(100.,speckles);EXPECT_NE(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+  at(100.05);update();EXPECT_NE(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+  frame(100.1,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, SeparatedNearSpecklesCannotConfirmEachOther) {
+  nearFootprint();frame(100.,{{.275f,.025f,1.25f,1.f}});
+  frame(100.6,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_NE(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+  frame(100.7,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, AScanWithoutThePendingHitBreaksNearConfirmation) {
+  nearFootprint();frame(100.,{{.275f,.025f,1.25f,1.f}});
+  frame(100.1,{{2.f,2.f,.7f,1.f}});
+  frame(100.2,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_NE(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+  frame(100.3,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, MoreDistantObstacleStillMarksOnItsFirstScan) {
+  nearFootprint();frame(100.,{{.8f,.025f,.7f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.8f,.025f),LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, PendingHeightCannotKeepAClearedConfirmedHeightLethal) {
+  nearFootprint();frame(100.,{{.275f,.025f,1.25f,1.f}});
+  frame(100.1,{{.275f,.025f,1.25f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
+  frame(100.2,{{.275f,.025f,.7f,1.f},{1.1f,.1f,1.1f,0.f}});
+  frame(100.3,{{1.1f,.1f,1.1f,0.f}});
+  EXPECT_NE(cost(*confirmed,.275f,.025f),LETHAL_OBSTACLE);
 }
 
 TEST_F(ObstacleEvidence, ScanMotionClearsOnlyTheMeasuredRayNotAnInventedCommonOrigin) {
@@ -147,6 +208,12 @@ TEST_F(ObstacleEvidence, NearbyUnsupportedHistoryHasLongerBoundedHold) {
 TEST_F(ObstacleEvidence, RepeatedFreshFurnitureHitsNeverAgeOut) {
   for (int i=0;i<100;++i) frame(100.+i*.1, {{1.5f,0.f,.7f,1.f}});
   EXPECT_EQ(cost(*confirmed,1.5,0.), LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, LocalLayerKeepsShortMemoryEvenAfterLongObservation) {
+  for(int i=0;i<=21;++i)frame(100.+i*.1,{{1.5f,0.f,.7f,1.f}});
+  frame(104.,{{3.f,2.f,0.f,0.f}});
+  EXPECT_EQ(cost(*confirmed,1.5,0.),FREE_SPACE);
 }
 
 TEST_F(ObstacleEvidence, ForegroundOcclusionRetainsTheHiddenObject) {

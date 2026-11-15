@@ -55,7 +55,6 @@ def prepare_model(cache, with_viewer=False):
     import mujoco
     from scipy.spatial.transform import Rotation
     from ament_index_python.packages import get_package_share_directory
-    from g1_nav.configuration.common import rotation_from_rpy
     from g1_nav.robot.unitree_joint_state_bridge import load_profile
     from g1_nav.simulation.maps import pose_matrix
     assets, _ = policy_assets()
@@ -161,11 +160,7 @@ def prepare_model(cache, with_viewer=False):
                 else:raise ValueError('不支持场景外观形状：'+name)
                 if name=='floor':geom['material']='lab_floor_material'
                 ET.SubElement(body,'geom',**geom)
-    root = worldbody.find(f'.//body[@name="{profile["root_frame"]}"]')
-    imu_quat = Rotation.from_matrix(rotation_from_rpy(hardware['mount_rpy_deg'])).as_quat()
-    imu_position = np.array(hardware['imu_position_in_base'])-profile['base_to_root_xyz']
-    ET.SubElement(root, 'site', name='simulation_imu', pos=' '.join(map(str, imu_position)),
-        quat=' '.join(map(str, [imu_quat[3], *imu_quat[:3]])), size='.005')
+    add_sensor_sites(worldbody, urdf, hardware, profile)
     sensors = model.find('sensor')
     if sensors is None: sensors = ET.SubElement(model, 'sensor')
     ET.SubElement(sensors, 'gyro', name='simulation_gyro', site='simulation_imu')
@@ -186,6 +181,25 @@ def prepare_model(cache, with_viewer=False):
     # Reuse this validated compilation. Loading XML again would transiently
     # load all source meshes before discarding them in MuJoCo 3.2.7.
     mujoco.mj_saveModel(compiled,str(cache/'mujoco_physics.mjb'),None)
+
+
+def add_sensor_sites(worldbody, urdf, hardware, profile):
+    """Calibrated neutral mounts, carried by the same waist chain as real G1."""
+    from scipy.spatial.transform import Rotation
+    from g1_nav.configuration.common import rotation_from_rpy, sensor_in_base
+    from g1_nav.localization.mount_geometry import neutral_sensor_transform
+    torso = worldbody.find('.//body[@name="torso_link"]')
+    torso_in_base = neutral_sensor_transform(urdf, profile, 'torso_link')
+    imu = np.eye(4)
+    imu[:3,:3] = rotation_from_rpy(hardware['mount_rpy_deg'])
+    imu[:3,3] = hardware['imu_position_in_base']
+    lidar = np.eye(4)
+    lidar[:3,:3], lidar[:3,3] = sensor_in_base(hardware)
+    for name, base_mount in (('simulation_imu', imu), ('simulation_lidar', lidar)):
+        mount = np.linalg.solve(torso_in_base, base_mount)
+        q = Rotation.from_matrix(mount[:3,:3]).as_quat()
+        ET.SubElement(torso, 'site', name=name, pos=' '.join(map(str,mount[:3,3])),
+                      quat=' '.join(map(str,[q[3],*q[:3]])), size='.005')
 
 
 class JointPolicy:

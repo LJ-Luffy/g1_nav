@@ -144,7 +144,7 @@ def generate(root, nav_template, source_root=None):
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_remove_passed_goals_action_bt_node',
         'nav2_is_path_valid_condition_bt_node', 'nav2_globally_updated_goal_condition_bt_node',
-        'nav2_truncate_path_action_bt_node',
+        'nav2_truncate_path_action_bt_node', 'nav2_goal_reached_condition_bt_node',
         'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node',
         'nav2_back_up_action_bt_node', 'g1_navigation_bt']
@@ -155,6 +155,7 @@ def generate(root, nav_template, source_root=None):
         'recovery_footprint': json.dumps(padded),
         'escape_body_footprint': json.dumps(hardware['footprint']),
         'recovery_goal_tolerance': navigation.get('xy_goal_tolerance', .1),
+        'goal_reached_tol': navigation.get('xy_goal_tolerance', .1),
         'recovery_progress_timeout': float(navigation.get('progress_timeout',6.)),
         'blocked_wait_timeout': float(navigation.get('blocked_wait_timeout', 0.)),
         'enable_backup_recovery': navigation.get('enable_backtrack_recovery', True)}}
@@ -171,14 +172,17 @@ def generate(root, nav_template, source_root=None):
                       odom_topic='/odom', min_y_velocity_threshold=0.001,
                       failure_tolerance=hardware['navigation']['controller_retry_timeout'])
     navigation = hardware.get('navigation', {})
-    # 末段调整可能不足10 cm；3 cm/0.05 rad也算进展，但不能代替到达判定。
+    # A few centimetres of gait sway or tiny yaw reversals are not progress.
+    # Real final alignment still advances the native pose progress checker.
     controller['progress_checker'] = {
         'plugin': 'nav2_controller::PoseProgressChecker',
-        'required_movement_radius': 0.03, 'required_movement_angle': 0.05,
+        'required_movement_radius': 0.05, 'required_movement_angle': 0.15,
         'movement_time_allowance': navigation.get('progress_timeout', 6.0)}
     xy_tolerance = navigation.get('xy_goal_tolerance', 0.10)
     controller['general_goal_checker'].update(
         plugin='g1_navigation::G1PrecisionGoalChecker',
+        # Keep the complete arrival contract. The controller aims closer in
+        # free space, while a constrained stand may use the requested circle.
         xy_goal_tolerance=xy_tolerance,
         yaw_goal_tolerance=navigation.get('yaw_goal_tolerance', 0.15),
         trans_stopped_velocity=0.02, rot_stopped_velocity=0.03, settle_time=0.8,
@@ -221,14 +225,17 @@ def generate(root, nav_template, source_root=None):
         'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
                        'critical_cost': 300.0, 'consider_footprint': True,
                        'collision_cost': 1000000.0, 'near_goal_distance': .5},
-        # Metre/radian errors have comparable cost at the 5 cm/0.1 rad
-        # arrival limits. These replace the separate normalized terminal cost.
-        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 20.0,
+        # Retain native goal weights so final-goal attraction does not
+        # overwhelm path/clearance scoring before a bench corner. Precision
+        # closing and the goal checker own the actual arrival tolerances.
+        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
                        'threshold_to_consider': 1.4},
-        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
-                            # Final-yaw scoring starts with precision approach,
-                            # not while there is still 0.8 m of path to follow.
-                            'threshold_to_consider': 0.5},
+        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
+                            # Open goals keep their route approach; final yaw
+                            # joins coupled pose closing in the last 15 cm.
+                            # Constrained goals can turn earlier via the
+                            # controller's existing rotation-space check.
+                            'threshold_to_consider': 0.15},
         'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
                             'max_path_occupancy_ratio': 0.05,
                             'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
@@ -248,7 +255,7 @@ def generate(root, nav_template, source_root=None):
                            'linear_acceleration': acc_x, 'lateral_acceleration': acc_y,
                            'angular_acceleration': acc_yaw,
                            'near_goal_distance': 0.5,
-                           'lateral_cost_weight': 5.0 if natural else 0.0,
+                           'lateral_cost_weight': 10.0 if natural else 0.0,
                            'lateral_fade_distance': max(0.8, goal_heading_distance)},
     }
     if natural:
@@ -367,6 +374,7 @@ def generate(root, nav_template, source_root=None):
     nav['velocity_smoother']['ros__parameters'].update(
         max_velocity=[max_x, max_y, max_yaw], min_velocity=[-min(max_x, 0.25), -max_y, -max_yaw],
         max_accel=[acc_x, acc_y, acc_yaw], max_decel=[-acc_x, -acc_y, -acc_yaw],
+        smoothing_frequency=20.0,
         feedback='OPEN_LOOP', odom_topic='/odom', velocity_timeout=hardware['command_timeout'])
     nav['map_server']['ros__parameters']['yaml_filename'] = str(maps / 'map.yaml')
     write_yaml(generated_dir / 'nav2.yaml', nav)

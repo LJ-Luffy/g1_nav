@@ -41,24 +41,20 @@ def load_settings():
 
 
 def profile(local, peer):
-    # The same proven UDP + local SHM profile on both sides; only IPs differ.
+    # Explicit peers avoid depending on Wi-Fi multicast. Limit UDP datagrams
+    # to the link MTU, including large maps, robot descriptions and clouds.
     return f'''<?xml version="1.0" encoding="UTF-8"?>
-<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
- <transport_descriptors>
-  <transport_descriptor><transport_id>wifi</transport_id><type>UDPv4</type>
-   <maxInitialPeersRange>32</maxInitialPeersRange><interfaceWhiteList>
-    <address>127.0.0.1</address><address>{local}</address>
-   </interfaceWhiteList></transport_descriptor>
-  <transport_descriptor><transport_id>local</transport_id><type>SHM</type></transport_descriptor>
- </transport_descriptors>
- <participant profile_name="g1_wifi" is_default_profile="true"><rtps>
-  <userTransports><transport_id>wifi</transport_id><transport_id>local</transport_id></userTransports>
-  <useBuiltinTransports>false</useBuiltinTransports><builtin>
-   <initialPeersList><locator><udpv4><address>127.0.0.1</address></udpv4></locator>
-    <locator><udpv4><address>{peer}</address></udpv4></locator></initialPeersList>
-   <metatrafficUnicastLocatorList><locator/></metatrafficUnicastLocatorList>
-  </builtin></rtps></participant>
-</profiles>
+<CycloneDDS><Domain id="any">
+ <General>
+  <NetworkInterfaceAddress>{local}</NetworkInterfaceAddress>
+  <AllowMulticast>false</AllowMulticast>
+  <MaxMessageSize>1400B</MaxMessageSize><FragmentSize>1280B</FragmentSize>
+ </General>
+ <Discovery>
+  <ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>80</MaxAutoParticipantIndex>
+  <Peers><Peer address="{local}"/><Peer address="{peer}"/></Peers>
+ </Discovery>
+</Domain></CycloneDDS>
 '''
 
 
@@ -73,35 +69,54 @@ def configure(config):
     # Navigation is stopped by the operator before changing the Wi-Fi profile.
     remote = f'''from pathlib import Path
 import shutil
+import re
+import subprocess
 root=Path({config['project']!r})
-path=root/'DEFAULT_FASTRTPS_PROFILES.xml'
+path=root/'config/generated/cyclonedds_wireless.xml'
 backup=root/'logs/development'/('wireless_config_'+{stamp!r})
 backup.mkdir(parents=True)
 if path.exists(): shutil.copy2(path,backup/path.name)
+shutil.copytree(root/'config/generated',backup/'generated',dirs_exist_ok=True)
+hardware=root/'config/hardware.yaml'
+shutil.copy2(hardware,backup/'hardware.yaml')
+text,count=re.subn(r'(?m)^(  (?:navigation|camera):)[ \\t]*(?:cyclonedds|fastdds)(?=\\s|$)',r'\\1 cyclonedds',hardware.read_text())
+if count != 2: raise ValueError('PC2 hardware.yaml 的 dds 需要 navigation 和 camera 两项')
+hardware.write_text(text)
+path.parent.mkdir(parents=True,exist_ok=True)
 path.write_text({profile(robot,config['computer_ip'])!r})
-print('PC2无线XML已保存')
+subprocess.run(['docker','start',{config['container']!r}],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(['docker','exec','-w',str(root),{config['container']!r},'bash','scripts/start.sh','config'],check=True)
+legacy=root/'DEFAULT_FASTRTPS_PROFILES.xml'
+if legacy.exists(): shutil.move(str(legacy),str(backup/legacy.name))
+print('PC2 CycloneDDS无线XML及运行配置已保存')
 '''
     subprocess.run(ssh(config, ['python3', '-c', remote]), check=True)
     backup = ROOT / 'logs/development' / ('wireless_config_' + stamp)
     backup.mkdir(parents=True)
-    for name in ('DEFAULT_FASTRTPS_PROFILES.xml', 'config/hardware.yaml', 'config/camera.yaml'):
+    for name in ('config/generated/cyclonedds_wireless.xml', 'config/hardware.yaml', 'config/camera.yaml'):
         path = ROOT / name
         if path.exists():
             shutil.copy2(path, backup / path.name)
-    (ROOT / 'DEFAULT_FASTRTPS_PROFILES.xml').write_text(profile(config['computer_ip'], robot))
+    path = ROOT / 'config/generated/cyclonedds_wireless.xml'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(profile(config['computer_ip'], robot))
     hardware = ROOT / 'config/hardware.yaml'
     # Preserve comments and all navigation/SDK parameters in the existing YAML.
     text = hardware.read_text()
-    text, count = re.subn(r'(?m)^(  navigation:)\s*(?:cyclonedds|fastdds)', r'\1 fastdds', text)
-    if count != 1:
-        raise ValueError('请在本机 hardware.yaml 的 dds 中设置 navigation: fastdds')
+    text, count = re.subn(r'(?m)^(  (?:navigation|camera):)[ \t]*(?:cyclonedds|fastdds)(?=\s|$)',
+                          r'\1 cyclonedds', text)
+    if count != 2:
+        raise ValueError('本机 hardware.yaml 的 dds 需要 navigation 和 camera 两项')
     hardware.write_text(text)
     camera = ROOT / 'config/camera.yaml'
     text = camera.read_text()
     text = re.sub(r'(?m)^pc2:.*$', 'pc2: ' + config['pc2'], text)
     text = re.sub(r'(?m)^receiver_address:.*$', 'receiver_address: ' + config['computer_ip'], text)
     camera.write_text(text)
-    print('两端无线XML已更新；本机相机地址已更新。PC2的机内网卡、外参、导航参数未改变。')
+    legacy = ROOT / 'DEFAULT_FASTRTPS_PROFILES.xml'
+    if legacy.exists():
+        shutil.move(str(legacy), str(backup / legacy.name))
+    print('两端已统一CycloneDDS，无线XML和本机相机地址已更新。PC2的机内网卡、外参、导航参数未改变。')
 
 
 def session_directory(session):
@@ -156,8 +171,8 @@ def record_process(command, directory, env=None):
 
 def remote_record(session, arguments):
     config = yaml.safe_load((ROOT / 'config/hardware.yaml').read_text())
-    if config.get('dds', {}).get('navigation') != 'fastdds':
-        raise ValueError('PC2无线导航需在 hardware.yaml 设置 dds.navigation: fastdds 并重新生成配置')
+    if config.get('dds', {}).get('navigation') != 'cyclonedds':
+        raise ValueError('PC2无线导航需在 hardware.yaml 设置 dds.navigation: cyclonedds 并重新生成配置')
     directory = session_directory(session) / 'pc2'
     directory.mkdir(parents=True, exist_ok=False)
     save_latest(session)
@@ -224,16 +239,26 @@ def start(config, arguments):
     return code if code else copied
 
 
-def view(camera=False):
-    session = latest_session()
+def view(camera=False, mapping=False):
+    try:
+        session = latest_session() if not mapping else None
+    except FileNotFoundError:
+        session = None
+    if session is None:
+        # SSH-started mapping has no wireless navigation session to attach to.
+        kind = 'mapping_view' if mapping else 'navigation_view'
+        session = kind + '_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S') + '_' + uuid.uuid4().hex[:6]
     directory = session_directory(session) / 'computer'
     from g1_nav.configuration.common import dds_environment
-    env = dds_environment('fastdds', domain=42, local_only=False)
-    env.update(ROS_LOG_DIR=str(directory / 'rviz_ros'),
-               FASTRTPS_DEFAULT_PROFILES_FILE=str(ROOT / 'DEFAULT_FASTRTPS_PROFILES.xml'))
+    if not (ROOT / 'config/generated/cyclonedds_wireless.xml').is_file():
+        raise ValueError('无线XML缺失，请先运行 bash scripts/start.sh wireless configure')
+    hardware = yaml.safe_load((ROOT / 'config/hardware.yaml').read_text())
+    env = dds_environment('cyclonedds', domain=hardware['ros_domain_id'], local_only=False)
+    env['ROS_LOG_DIR'] = str(directory / 'rviz_ros')
     relay = subprocess.Popen(['/usr/bin/python3', '-m', 'g1_nav.camera.camera_relay'], env=env) if camera else None
     try:
-        return record_process(['rviz2', '-d', str(ROOT / 'config/rviz/navigation.rviz')], directory / 'rviz', env)
+        layout = 'mapping.rviz' if mapping else 'navigation.rviz'
+        return record_process(['rviz2', '-d', str(ROOT / 'config/rviz' / layout)], directory / 'rviz', env)
     finally:
         if relay:
             relay.send_signal(signal.SIGINT); relay.wait(timeout=10)
@@ -246,12 +271,14 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('configure', help='按 config/wireless.yaml 更新两端无线XML；先退出导航')
     sub.add_parser('start', help='启动PC2导航并保存两端记录；默认不发实机速度')
-    p = sub.add_parser('view', help='本机打开RViz，不启动导航'); p.add_argument('--camera', action='store_true')
+    p = sub.add_parser('view', help='本机打开RViz，不启动建图或导航')
+    p.add_argument('--camera', action='store_true')
+    p.add_argument('--mapping', action='store_true', help='查看PC2建图；不要求先运行wireless start')
     p = sub.add_parser('fetch', help='补取PC2记录，默认最近一轮'); p.add_argument('session', nargs='?')
     args, extra = parser.parse_known_args()
     if extra and (args.command != 'start' or any(':=' not in a for a in extra)):
         parser.error('额外参数仅供start使用，格式如 enable_motion:=true')
-    if args.command == 'view': return view(args.camera)
+    if args.command == 'view': return view(args.camera, args.mapping)
     config = load_settings()
     if args.command == 'configure': configure(config); return 0
     if args.command == 'fetch': return fetch(config, args.session or latest_session())

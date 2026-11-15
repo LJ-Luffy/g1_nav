@@ -20,7 +20,8 @@ g1_usage() {
                simulation assets 安装化学仪器模型；simulation scan 导出305实扫导航地图
                scene:=305 使用305实测布局；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
-  wireless     无线操作PC2：configure / start / view / fetch；记录存入 logs/wireless/
+  wireless     无线操作PC2：configure / start / view / fetch；view --mapping 查看PC2建图
+               记录存入 logs/wireless/
   report       重新生成最近一次导航评价报告；可传入某次测试目录
   points       地图标定点：teach / capture / set / list / go；仿真在子命令前加 --simulation
 USAGE
@@ -135,12 +136,14 @@ PY
     exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
     flock -n 9 || { echo '仿真已经运行，请先关闭上一套。' >&2; exit 1; }
     # Gazebo's sensor rendering and ROS processes can use separate cores.
-    # MuJoCo keeps its existing budget; quotas are ceilings, not reservations.
+    # MuJoCo physics, sensing, localization and Nav2 also run independently;
+    # four pinned cores bottleneck the detailed lab. Use up to six cores.
+    # These are ceilings, not reservations.
     g1_simulation_cpu_quota=800
     for g1_simulation_arg in "$@"; do
       case "$g1_simulation_arg" in
         backend:=gazebo) g1_simulation_cpu_quota=800 ;;
-        backend:=mujoco) g1_simulation_cpu_quota=400 ;;
+        backend:=mujoco) g1_simulation_cpu_quota=600 ;;
       esac
     done
     g1_simulation_limited_exec 5120 "$g1_simulation_cpu_quota" /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;

@@ -277,6 +277,7 @@ def command_snapshot(data, age, rates):
     # subscriber or point-cloud recording process. These are raw CSV fields.
     row.update(guard_nearest_points_xyz=json.dumps(observation.get('nearest_points_xyz',[])[:8],separators=(',',':')),
                guard_blocking_point_xy=json.dumps(observation.get('blocking_point_xy'),separators=(',',':')),
+               guard_geometry_frame=observation.get('geometry_frame'),
                guard_blocking_stage=observation.get('blocking_stage'),
                guard_minimum_gap_m=observation.get('minimum_gap_m'),
                guard_reference_gap_m=observation.get('reference_gap_m'))
@@ -373,6 +374,7 @@ class Metrics:
         self.clock_pairs = deque([(self.start_mono, start_ros)], maxlen=1024)
         self.last_ros = start_ros
         self.goals = {}
+        self.terminal_events = deque(maxlen=16)
         self.targets = deque(maxlen=32)
         self.named_targets = {}
         self.planners = deque(maxlen=4096)
@@ -414,9 +416,12 @@ class Metrics:
         return max(recent, key=lambda g: g['_end_mono']) if recent else None
 
     def recovery(self, data, now):
+        state = data.get('state', '')
+        if state in TERMINAL_REASONS:
+            # A rejected goal can finish before its first Action status arrives.
+            self.terminal_events.append((TERMINAL_REASONS[state],now))
         goal = self.diagnostic_goal(now)
         if goal:
-            state = data.get('state', '')
             goal['_last_recovery'] = state
             if state in TERMINAL_REASONS:
                 goal['_terminal_reason'] = TERMINAL_REASONS[state], now
@@ -511,6 +516,9 @@ class Metrics:
                  _ended=False, _written=False, _settle=[], _terminal_pose=None,
                  _acceptance_known=acceptance_known)
         self.goals[goal_id] = g
+        for reason, observed in self.terminal_events:
+            if accepted_wall-.05 <= observed <= now and now-observed <= 1.:
+                g['_terminal_reason'] = reason, observed
         if acceptance_known:
             self.attach_target(g)
         for event in self.planners:
@@ -536,7 +544,8 @@ class Metrics:
                 self.end_goal(g, RESULTS[state], now, terminal_pose, ros_now, terminal_truth)
 
     def replaced(self, g):
-        return (g['result'] == 'failed' and any(abs(stamp-g['_end_ros']) < 1.0 for stamp in self.preemptions)
+        return (g['result'] == 'failed' and g.get('failure_source')!='simulation_contact' and
+                any(abs(stamp-g['_end_ros']) < 1.0 for stamp in self.preemptions)
                 and any(other['action'] == g['action'] and g['_start_ros'] < other['_start_ros'] <= g['_end_ros']+0.1
                         for other in self.goals.values()))
 
@@ -618,7 +627,7 @@ class Metrics:
                 g['truth_arrival_ok']=int(g['truth_position_error_m']<=nav.get('xy_goal_tolerance',.1) and
                     g['truth_yaw_error_deg']<=math.degrees(nav.get('yaw_goal_tolerance',.15)))
         validate_arrival_result(g, self.config)
-        if g['result'] == 'failed':
+        if g['result'] == 'failed' and g.get('failure_source')!='simulation_contact':
             for key, source in [('_terminal_reason', 'recovery_status'), ('_failure_clue', 'log_clue')]:
                 if key in g and -3 <= g[key][1]-g['_end_mono'] <= .5:
                     g['failure_reason'], g['failure_source'] = g[key][0], source

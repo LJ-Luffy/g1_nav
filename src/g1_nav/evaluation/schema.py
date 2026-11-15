@@ -20,6 +20,7 @@ TERMINAL_REASONS = dict(
     goal_unknown='目标位于未建图区，无法确认通路',
     goal_in_static_obstacle='目标位于静态墙体或障碍物内',
     goal_cannot_fit='目标附近没有容纳机器人轮廓的安全站位',
+    goal_pose_unsettled='目标附近持续微调但位姿未改善，无法按要求精度停稳',
     statically_disconnected='静态墙体隔开了当前位置与目标，没有连通路线',
     sdk_error='机器人运动接口报错', blocked_timeout='等待通路超过设置的时限')
 
@@ -44,7 +45,7 @@ sdk_call_max_ms sdk_send_max_gap_ms sdk_error_count
 sdk_approval_timeout_stops sdk_output_reason
 state blocked recovery_state recovery_reason route_wait_s route_attempts
 guard_scale guard_observed_points guard_retained_points guard_nearest_m guard_braking_time_s
-guard_nearest_points_xyz guard_blocking_point_xy guard_blocking_stage guard_minimum_gap_m guard_reference_gap_m
+guard_nearest_points_xyz guard_blocking_point_xy guard_geometry_frame guard_blocking_stage guard_minimum_gap_m guard_reference_gap_m
 cmd_age_s controller_age_s odom_age_s cloud_age_s marking_age_s
 localization_age_s cmd_hz controller_hz odom_hz cloud_hz marking_hz localization_hz
 cmd_status_age_s camera_state camera_receive_fps camera_display_fps camera_age_s

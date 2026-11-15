@@ -2,6 +2,8 @@
 
 宇树 G1 29DOF 的雷达建图、定点导航与动态避障项目，支持 D435i 画面、地图标定点、导航评价及 Gazebo / MuJoCo 仿真。
 
+规划器、雷达处理与脱困的整体流程见[导航逻辑速览](设计原理.md#当前导航逻辑速览)。
+
 导航电脑使用 **Ubuntu 22.04 + ROS 2 Humble**；实机搭载 **MID360S**。可选相机通过 USB 接 G1 PC2（Ubuntu 20.04 + ROS 2 Foxy）。
 
 G1 PC2无线操作：[部署说明](docs/G1_PC2无线导航部署.md) · [使用说明](docs/G1_PC2用户使用.md)。包含有线配网、建图、标定点导航、相机数据和两端记录。
@@ -66,6 +68,8 @@ bash scripts/start.sh config
 ## 3. 建图与保存
 
 新场地先在 `hardware.yaml` 设置新的 `map_name`，避免覆盖已有场地。
+
+PC2运行建图、本机无线显示时，在本机项目目录执行 `bash scripts/start.sh wireless view --mapping`；PC2启动与保存步骤见[无线建图说明](docs/G1_PC2用户使用.md#5-建图和切换地图)。
 
 ```bash
 # 终端一：启动建图，用遥控器带机器人覆盖环境
@@ -197,7 +201,7 @@ bash scripts/start.sh simulation backend:=mujoco scene:=normal gui:=true
 bash scripts/start.sh simulation backend:=mujoco scene:=complex gui:=true
 ```
 
-每次只运行一条；切换前按 **Ctrl+C** 退出。用 RViz 的 **2D Goal Pose** 发目标，或用 `points --simulation` 标点和导航。只看 RViz 时去掉 `gui:=true`，可降低渲染开销。MuJoCo 窗口中 **F** 跟随机器人、**O** 俯瞰。内存不足时先关闭其他大内存程序，从普通场景开始。
+每次只运行一条；切换前按 **Ctrl+C** 退出。用 RViz 的 **2D Goal Pose** 发目标，或用 `points --simulation` 标点和导航。只看 RViz 时去掉 `gui:=true`，可降低渲染开销。MuJoCo 窗口中 **F** 跟随机器人、**O** 俯瞰；终端的`实时倍率`中，`1.00×`为实时，`0.50×`为半速。内存不足时先关闭其他大内存程序，从普通场景开始。
 
 手动建图、仅测试步态、移动行人、固定目标对照及全部启动选项见 [src/g1_nav/simulation/README.md](src/g1_nav/simulation/README.md)。
 
@@ -215,6 +219,8 @@ bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
 # Gazebo：同一布局的底座导航 + RViz
 bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
 ```
+
+305导航每次启动会独立随机决定西、中、东三扇门开启或关闭；门在本轮内保持该状态，可能全部关闭。终端和报告显示具体状态。加 `door_seed:=17` 可复现，`doors:=open` 全开，`doors:=closed` 全关。建图默认全开，切换初始门状态不需重建地图。
 
 305导航默认有两个随机移动的简单障碍：橙色圆柱模拟行人，蓝色矮长方体模拟移动机器人。两者均可在全图可通行区域移动、穿门往返实验室和走廊；可加 `pedestrian_seed:=17` 改变随机去向。布局配置位于[config/scenes/](config/scenes/README.md)，场景代码入口见[仿真说明](src/g1_nav/simulation/README.md#场景源文件)。
 

@@ -12,6 +12,73 @@ NavigationFilter nearFilter(double seconds) {
   f.sensor_to_base=f.sensor_to_footprint=tf2::Transform::getIdentity();
   f.footprint={.1,.225,.1,-.225,-.1,-.225,-.1,.225};return f;
 }
+
+TEST(ScanReference, ShortRetainedReturnGapDoesNotWaitForAnotherFullScan) {
+  const int64_t begin=10000000000,end=begin+100000000;
+  EXPECT_EQ(scan_reference(begin,end,end-2281000),end-2281000);
+  EXPECT_EQ(scan_reference(begin,end,end-5000000),end-5000000);
+  EXPECT_EQ(scan_reference(begin,end,end-5000001),end);
+  EXPECT_EQ(scan_reference(begin,end,begin-1),end);
+  EXPECT_EQ(scan_reference(begin,end,end+1),end);
+}
+
+TEST(ScanReference, UnsupportedTailCannotMarkClearOrSupportAnotherPoint) {
+  auto scan=livox_ros_driver2::msg::CustomMsg();scan.header.stamp.sec=10;
+  for(uint32_t offset:{90000000u,97719000u,99000000u,100000000u}) {
+    livox_ros_driver2::msg::CustomPoint p;p.x=.35;p.y=float(offset)*1e-10;p.z=.2;
+    p.offset_time=offset;p.reflectivity=5;scan.points.push_back(p);
+  }
+  auto f=nearFilter(10.097719);f.scan_duration_ns=100000000;
+  f.valid_returns=navigation_return_mask(scan,.2,12.,97719000);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,0,0}));
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,2u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,2u);
+  EXPECT_EQ(make_cloud(scan,.2,12.)->width,4u);
+  scan.points.resize(2);scan.points[0].tag=0x10;scan.points[1].tag=0;
+  scan.points[1].offset_time=99000000;
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.),(std::vector<uint8_t>{1,1}));
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.,97719000),(std::vector<uint8_t>{0,0}));
+}
+
+TEST(SelfFilterBounds, CoversRotationExtremaBetweenScanSamples) {
+  SelfShape shape;shape.link="moving_arm";shape.low={.9,.3,-.01};shape.high={1.,.41421356,.01};
+  shape.begin=tf2::Transform::getIdentity();
+  shape.end=tf2::Transform(tf2::Quaternion(tf2::Vector3(0,0,1),M_PI/2));
+  shape.prepareBounds(0.);
+  const double f=.25;
+  const tf2::Transform at(shape.begin.getRotation().slerp(shape.end.getRotation(),f));
+  const auto point=at.inverse()*tf2::Vector3(.999,.413,0.);
+  // The old three-sample bound had max X=1; this measured body return is
+  // outside it despite lying inside the exact link at acquisition time.
+  EXPECT_GT(point.x(),1.07);EXPECT_TRUE(shape.contains(point,f,0.));
+  EXPECT_FALSE(shape.contains(at.inverse()*tf2::Vector3(1.03,.413,0.),f,0.));
+}
+
+TEST(SelfFilter, UpperCoreFollowsTheSensorWhileRootCoordinatesFollowTheWaist) {
+  auto filter=nearFilter(10.);
+  filter.sensor_to_core=tf2::Transform(tf2::Quaternion::getIdentity(),{0.,0.,1.3});
+  filter.sensor_to_base=tf2::Transform(tf2::Quaternion(tf2::Vector3(0,1,0),.15),{.1,0.,1.28});
+  // A rigid upper-body return must remain its own return as waist articulation
+  // changes the sensor->root transform. External points remain obstacles.
+  EXPECT_TRUE(self_return(filter,{.08,.23,-.1},.5,1.2));
+  EXPECT_FALSE(self_return(filter,{.25,.30,-.1},.5,1.2));
+}
+TEST(SelfFilterBounds, ContinuousSweepBoundDoesNotExpandThePhysicalRemovalModel) {
+  SelfShape shape;shape.low={-.03,-.02,-.3};shape.high={.03,.02,.1};
+  shape.begin=tf2::Transform(tf2::Quaternion(tf2::Vector3(1,0,0),-.7),{.1,.2,.3});
+  shape.end=tf2::Transform(tf2::Quaternion(tf2::Vector3(0,1,0),1.),{.2,-.1,.4});
+  shape.prepareBounds(.02);
+  for(int i=0;i<=200;++i) {
+    const double f=double(i)/200;
+    const tf2::Transform at(shape.begin.getRotation().slerp(shape.end.getRotation(),f),
+        shape.begin.getOrigin()*(1.-f)+shape.end.getOrigin()*f);
+    for(int corner=0;corner<8;++corner) {
+      tf2::Vector3 p;for(int axis=0;axis<3;++axis)p[axis]=corner&(1<<axis)?shape.high[axis]+.0199:shape.low[axis]-.0199;
+      EXPECT_TRUE(shape.contains(at.inverse()*p,f,.02));
+    }
+    EXPECT_FALSE(shape.contains(at.inverse()*(shape.high+tf2::Vector3(.021,0,0)),f,.02));
+  }
+}
 livox_ros_driver2::msg::CustomMsg darkPoint(float x=.35f,float y=0.f,float z=0.f,uint8_t signal=1) {
   livox_ros_driver2::msg::CustomMsg scan;livox_ros_driver2::msg::CustomPoint p;
   p.x=x;p.y=y;p.z=z;p.reflectivity=signal;p.tag=0;scan.points={p};return scan;
@@ -29,10 +96,39 @@ TEST(NearFieldSupport, IsolatedTagZeroWeakReturnNeitherMarksNorInventsFreeSpace)
   EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u); // Mapping input is independent.
 }
 TEST(NearFieldSupport, BrightThinObjectAndMoreDistantDarkObjectAreImmediate) {
-  auto scan=darkPoint(.35,0,0,2);scan.points.push_back(darkPoint(.6).points.front());
+  auto scan=darkPoint(.35,0,0,5);scan.points.push_back(darkPoint(.6).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).candidates,0u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1}));
+}
+TEST(NearFieldSupport, RecordedIsolatedSignalTwoDoorReturnCannotMarkOrClear) {
+  // Raw return associated with the real protection trigger to < 1 micrometre.
+  auto scan=darkPoint(.099,.276,.298,2);auto f=nearFilter(10.);
+  tf2::Quaternion q;q.setRPY(M_PI,0.,0.);
+  f.sensor_to_base=tf2::Transform(q,{.00734,.00490,1.26861});
+  validMask(scan,f);NearFieldSupport support;
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,1u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u);
+}
+TEST(NearFieldSupport, SignalTwoSurfaceIsImmediateButTwoSpecklesCannotVouchForEachOther) {
+  auto scan=darkPoint(.35,0.,0.,2);
+  scan.points.push_back(darkPoint(.35,.01,0.,2).points.front());
+  auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,2u);
+  for(float y:{.02f,.03f})scan.points.push_back(darkPoint(.35,y,0.,2).points.front());
+  f=nearFilter(10.1);validMask(scan,f);
+  EXPECT_EQ(support.apply(scan,f,.5).spatial,4u);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
+}
+TEST(NearFieldSupport, PersistentSignalTwoThinObjectConfirmsInWorldCoordinates) {
+  auto scan=darkPoint(.35,0.,0.,2);NearFieldSupport support;
+  for(int frame=0;frame<3;++frame) {
+    auto f=nearFilter(10.+.1*frame);validMask(scan,f);
+    support.apply(scan,f,.5);
+    EXPECT_EQ(f.valid_returns[0],frame==2?1:0);
+  }
 }
 TEST(NearFieldSupport, SpatiallySupportedDarkSurfaceNeedsNoExtraFrame) {
   auto scan=darkPoint();for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.35,y).points.front());
@@ -52,7 +148,7 @@ TEST(NearFieldSupport, BodyReturnCannotVouchForAnExternalWeakPoint) {
   EXPECT_EQ(support.apply(scan,f,.5).rejected,1u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,0}));
   auto clearing=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
-  EXPECT_EQ(clearing->width,1u);EXPECT_EQ(marking_cloud(*clearing)->width,0u);
+  EXPECT_EQ(clearing->width,1u);EXPECT_EQ(marking_cloud(*clearing,tf2::Transform::getIdentity())->width,0u);
 }
 TEST(NearFieldSupport, ExternalNearContactPointRetainsImmediateProtection) {
   auto scan=darkPoint(.11,.1,.2);auto f=nearFilter(10.);
@@ -206,7 +302,7 @@ TEST(ScanMotion, WalkingTiltDoesNotCreateAboveFloorObstacleReturns) {
   ASSERT_TRUE(fit_ground(*aligned,f,support,&failure))<<failure;
   EXPECT_NEAR(-f.ground.w()/f.ground.z(),0.,1e-5);
   auto labelled=make_cloud(scan,0.,10.,&f,NavigationCloud::Clearing);
-  auto marking=marking_cloud(*labelled);EXPECT_EQ(marking->width,0u);
+  auto marking=marking_cloud(*labelled,tf2::Transform::getIdentity());EXPECT_EQ(marking->width,0u);
 }
 
 TEST(SelfFilter, RigidBodyIsClassifiedBeforeWorldMotionDeskew) {
@@ -222,7 +318,7 @@ TEST(SelfFilter, RigidBodyIsClassifiedBeforeWorldMotionDeskew) {
   EXPECT_FALSE(self_return(f,tf2::Vector3(.08,.29,-.15),0.,1.15));
   auto scan=darkPoint(.08,.29,-.15,5);
   auto cloud=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
-  ASSERT_EQ(marking_cloud(*cloud)->width,1u);
+  ASSERT_EQ(marking_cloud(*cloud,tf2::Transform::getIdentity())->width,1u);
 }
 
 TEST(LivoxConfidence, EveryConfidenceGroupIsCheckedBeforeMarkingAndClearing) {
@@ -252,6 +348,26 @@ TEST(LivoxConfidence, BoundedEvidenceRetainsOriginalTagAndSignalAfterRejection) 
   EXPECT_EQ(evidence[0]["tag"],2);EXPECT_EQ(evidence[0]["reflectivity"],7);
   EXPECT_EQ(evidence[0]["accepted"],false);
   EXPECT_EQ(evidence[1]["accepted"],true);
+  EXPECT_NEAR(evidence[1]["ground_height_m"].get<double>(),1.3,1e-6);
+  EXPECT_EQ(evidence[1]["offset_ns"],0);
+}
+
+TEST(LivoxConfidence, RejectedSpecklesDoNotHideAcceptedNearBodyDiagnostics) {
+  auto scan=darkPoint(.25,0.,0.,7);scan.points.front().tag=0x02;
+  for(int i=0;i<20;++i)scan.points.push_back(scan.points.front());
+  for(int i=0;i<6;++i)scan.points.push_back(darkPoint(.40+i*.01,0.,0.,30).points.front());
+  auto f=nearFilter(10.);f.sensor_to_base=tf2::Transform(tf2::Quaternion::getIdentity(),{0.,0.,1.3});
+  SelfShape shape;shape.link="test_arm";shape.low={-.03,-.03,-.03};shape.high={.03,.03,.03};
+  shape.begin=shape.end=tf2::Transform::getIdentity();shape.fixed=true;shape.prepareBounds(.02);
+  f.self_shapes={shape};f.self_low=shape.sensor_low;f.self_high=shape.sensor_high;
+  validMask(scan,f);const auto evidence=nlohmann::json::parse(near_return_evidence(scan,f));
+  EXPECT_EQ(evidence.size(),8u);
+  unsigned accepted=0;
+  for(const auto& point:evidence) {
+    if(point["accepted"].get<bool>())++accepted;
+    EXPECT_EQ(point["self_link"],"test_arm");EXPECT_GT(point["self_gap_m"].get<double>(),.1);
+  }
+  EXPECT_EQ(accepted,4u);
 }
 
 TEST(SelfFilter, UpperBodyUncertaintyDoesNotEraseLowOrExternalObstacles) {
@@ -277,7 +393,7 @@ TEST(SelfFilter, UpperBodyUncertaintyDoesNotEraseLowOrExternalObstacles) {
   sensor_msgs::PointCloud2ConstIterator<float> flag(*labelled,"obstacle");
   EXPECT_EQ(*flag,0.f);++flag;EXPECT_EQ(*flag,0.f);
   ++flag;EXPECT_EQ(*flag,1.f);++flag;EXPECT_EQ(*flag,1.f);
-  EXPECT_EQ(marking_cloud(*labelled)->width,2u);
+  EXPECT_EQ(marking_cloud(*labelled,tf2::Transform::getIdentity())->width,2u);
 }
 
 TEST(SelfFilter, WalkingRollCannotTurnTheShoulderIntoAnObstacleOrEraseItsNeighbour) {
@@ -302,7 +418,63 @@ TEST(SelfFilter, WalkingRollCannotTurnTheShoulderIntoAnObstacleOrEraseItsNeighbo
       scan.points.push_back(darkPoint(.051,side*.222,.30,5).points.front());
       const auto clearing=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
       EXPECT_EQ(clearing->width,3u); // Only measured, bounded free ray segments.
-      EXPECT_EQ(marking_cloud(*clearing)->width,2u); // External object + chair leg.
+      EXPECT_EQ(marking_cloud(*clearing,tf2::Transform::getIdentity())->width,2u); // External object + chair leg.
     }
   }
+}
+
+TEST(ScanMotion, MediumConfidenceNeighboursUseOneDeskewedFrameWhileWalking) {
+  auto f=nearFilter(100.);f.scan_duration_ns=100000000;
+  tf2::Quaternion q;q.setRPY(.05,-.04,.15);
+  f.motion.knots={tf2::Transform(q,{-.06,.01,.015}),tf2::Transform::getIdentity()};
+  livox_ros_driver2::msg::CustomMsg scan;
+  const auto early=f.motion.at(0.).inverse()*tf2::Vector3(1.,0.,.6);
+  livox_ros_driver2::msg::CustomPoint p;p.x=early.x();p.y=early.y();p.z=early.z();p.tag=0x10;
+  scan.points.push_back(p);p.x=1.02;p.y=0.;p.z=.6;p.tag=0;p.offset_time=100000000;scan.points.push_back(p);
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.)[0],0);
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.,100000000,&f),(std::vector<uint8_t>{1,1}));
+}
+
+TEST(ScanMotion, RawSensorProximityDuringMotionCannotCorroborateAFalseNeighbour) {
+  auto f=nearFilter(100.);f.scan_duration_ns=100000000;
+  f.motion.knots={tf2::Transform(tf2::Quaternion::getIdentity(),{-.04,0.,0.}),tf2::Transform::getIdentity()};
+  livox_ros_driver2::msg::CustomMsg scan;
+  livox_ros_driver2::msg::CustomPoint p;p.x=1.;p.z=.6;p.tag=0x10;scan.points.push_back(p);
+  p.x=1.03;p.tag=0;p.offset_time=100000000;scan.points.push_back(p);
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.)[0],1);
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.,100000000,&f),(std::vector<uint8_t>{0,1}));
+}
+
+TEST(ScanMotion, GuardEvidenceUsesTheAlreadyMeasuredOdomPoseAndOriginalReferenceTime) {
+  auto f=nearFilter(100.);f.scan_duration_ns=100000000;
+  tf2::Quaternion yaw;yaw.setRPY(.07,-.08,.5);
+  f.motion.end_in_odom=tf2::Transform(yaw,{4.,-2.,1.3});
+  f.motion.knots={tf2::Transform(tf2::Quaternion::getIdentity(),{-.06,.03,.01}),tf2::Transform::getIdentity()};
+  livox_ros_driver2::msg::CustomMsg scan;scan.header.frame_id="livox_frame";scan.header.stamp.sec=99;scan.header.stamp.nanosec=900000000;
+  const tf2::Vector3 object(1.,.3,.6);
+  for(int i=0;i<=10;++i) {
+    const auto sensor=f.motion.at(i/10.).inverse()*object;
+    livox_ros_driver2::msg::CustomPoint p;p.x=sensor.x();p.y=sensor.y();p.z=sensor.z();p.offset_time=i*10000000;scan.points.push_back(p);
+  }
+  const auto labelled=make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing);
+  const auto guard=marking_cloud(*labelled,f.motion.end_in_odom);
+  ASSERT_EQ(guard->width,11u);EXPECT_EQ(guard->header.frame_id,"odom");EXPECT_EQ(guard->header.stamp.sec,100);
+  const auto expected=f.motion.end_in_odom*object;
+  sensor_msgs::PointCloud2ConstIterator<float> x(*guard,"x"),y(*guard,"y"),z(*guard,"z");
+  for(;x!=x.end();++x,++y,++z) {EXPECT_NEAR(*x,expected.x(),1e-6);EXPECT_NEAR(*y,expected.y(),1e-6);EXPECT_NEAR(*z,expected.z(),1e-6);}
+}
+
+TEST(ReturnConfidence, BodyEchoCannotConfirmAnExternalAmbiguousReturn) {
+  auto filter=nearFilter(10.);
+  livox_ros_driver2::msg::CustomMsg scan;
+  livox_ros_driver2::msg::CustomPoint weak,body;
+  weak.x=.14;weak.y=.20;weak.z=.8;weak.tag=0x10;weak.reflectivity=10;
+  body=weak;body.x=.10;body.tag=0;
+  scan.points={weak,body};
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.,100000000,&filter),
+            (std::vector<uint8_t>{0,1}));
+  // A nearby genuine external return must still support a thin obstacle.
+  scan.points[1].x=.18;
+  EXPECT_EQ(navigation_return_mask(scan,.2,12.,100000000,&filter),
+            (std::vector<uint8_t>{1,1}));
 }

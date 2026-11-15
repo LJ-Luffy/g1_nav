@@ -9,6 +9,7 @@
 #include <nav2_core/controller.hpp>
 #include <nav2_core/exceptions.hpp>
 #include <nav2_costmap_2d/costmap_filters/filter_values.hpp>
+#include <nav2_costmap_2d/footprint.hpp>
 #include <nav2_util/node_utils.hpp>
 #include <nav2_util/robot_utils.hpp>
 #include <pluginlib/class_loader.hpp>
@@ -28,6 +29,14 @@ class G1HeadingController final : public nav2_core::Controller {
     const auto node=parent.lock();
     if(!node)throw std::runtime_error("G1 controller node expired");
     logger_=node->get_logger();clock_=node->get_clock();tf_=tf;costmap_=costmap;
+    nav2_util::declare_parameter_if_not_declared(node,"escape_body_footprint",rclcpp::ParameterValue(std::string{}));
+    const auto footprint=node->get_parameter("escape_body_footprint").as_string();
+    std::vector<geometry_msgs::msg::Point> points;
+    if(footprint.empty())points=costmap->getRobotFootprint();
+    else if(!nav2_costmap_2d::makeFootprintFromString(footprint,points))
+      throw std::runtime_error("Invalid shared body footprint");
+    body_.clear();
+    for(const auto& p:points)body_.emplace_back(p.x,p.y);
     const auto read=[&](const std::string& key,double fallback) {
       nav2_util::declare_parameter_if_not_declared(node,name+"."+key,rclcpp::ParameterValue(fallback));
       return node->get_parameter(name+"."+key).as_double();
@@ -49,7 +58,7 @@ class G1HeadingController final : public nav2_core::Controller {
       throw std::runtime_error("Unsupported G1 local controller");
     primary_=loader_.createUniqueInstance(type);is_mppi_=type=="nav2_mppi_controller::MPPIController";
     primary_->configure(parent,name,tf,costmap);
-    RCLCPP_INFO(logger_,"Native path and turn control; checked coupled XY/yaw correction in the final 15 cm");
+    RCLCPP_INFO(logger_,"Native path and turn control; checked coupled XY/yaw correction in the final 30 cm");
   }
   void activate() override {resetTask();last_time_=-std::numeric_limits<double>::infinity();primary_->activate();}
   void deactivate() override {primary_->deactivate();}
@@ -104,12 +113,35 @@ class G1HeadingController final : public nav2_core::Controller {
       if(checker&&checker->getTolerances(tolerance,stopped)) {
         // Keep the requested endpoint as the arrival reference. Only the
         // closing command aims at a nearby stand when its centre cannot fit.
-        if(distance<=goal_distance_)stand_=goalStand(path_.poses.back(),tolerance.position.x);
-        const auto& target=stand_?*stand_:path_.poses.back();
         const double yaw_tolerance=std::abs(tf2::getYaw(tolerance.orientation));
-        if(prealigning_&&yaw<=.5*yaw_tolerance) {prealigning_=false;prealigned_=true;}
+        if(distance<=goal_distance_)stand_=goalStand(path_.poses.back(),tolerance.position.x,yaw_tolerance);
+        const double stand_offset=stand_?std::hypot(
+            stand_->pose.position.x-path_.poses.back().pose.position.x,
+            stand_->pose.position.y-path_.poses.back().pose.position.y):0.;
+        // The original goal remains the arrival reference. The commanded
+        // stand may use half the existing yaw tolerance to leave more XY
+        // room beside a bench, rather than insisting on one boundary pose.
+        const double stand_angle=stand_?angles::shortest_angular_distance(
+            tf2::getYaw(path_.poses.back().pose.orientation),tf2::getYaw(stand_->pose.orientation)):0.;
+        const double closing_angle=angles::normalize_angle(angle+stand_angle);
+        const double closing_yaw=std::abs(closing_angle);
+        const double align_yaw_tolerance=.5*std::max(0.,yaw_tolerance-std::abs(stand_angle));
+        // Control and arrival share the user's circle. Do not introduce a
+        // hidden smaller position threshold beside a legitimate tight stand.
+        const double position_limit=tolerance.position.x;
+        if(arrival)arrival->setGoalError(distance,angle,position_limit);
+        // Finish a requested stop before sending another walking step. A
+        // transient excursion during the last step is not a stopped pose.
+        // The goal checker still rejects out-of-range or moving observations.
+        if(stopping_) {
+          if(std::hypot(velocity.linear.x,velocity.linear.y)>stopped.linear.x ||
+             std::abs(velocity.angular.z)>stopped.angular.z)return zero();
+          if(distance<=position_limit&&yaw<=yaw_tolerance)return zero();
+          stopping_=false;
+        }
+        if(prealigning_&&closing_yaw<=align_yaw_tolerance) {prealigning_=false;prealigned_=true;}
         if(!prealigned_&&!prealigning_&&distance<=goal_distance_&&distance>tolerance.position.x&&
-            yaw>2*yaw_tolerance&&rotationNeedsRoom(target,pose)) {
+            closing_yaw>2*yaw_tolerance&&rotationNeedsRoom(stand_?*stand_:path_.poses.back(),pose)) {
           prealign_pose_=pose;
           // Hold the predicted stopping position rather than pulling back to
           // the position at which a moving robot first entered this region.
@@ -118,7 +150,7 @@ class G1HeadingController final : public nav2_core::Controller {
           const double sx=stopping(velocity.linear.x,ax_),sy=stopping(velocity.linear.y,ay_);
           prealign_pose_.pose.position.x+=std::cos(heading)*sx-std::sin(heading)*sy;
           prealign_pose_.pose.position.y+=std::sin(heading)*sx+std::cos(heading)*sy;
-          prealigning_=!rotationNeedsRoom(prealign_pose_,pose,angle);
+          prealigning_=!rotationNeedsRoom(prealign_pose_,pose,closing_angle);
           if(prealigning_)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
               "Tight goal: align with XY drift feedback before entering the constrained stand");
         }
@@ -130,20 +162,19 @@ class G1HeadingController final : public nav2_core::Controller {
           correction.twist.linear.x=std::clamp(1.5*(std::cos(heading)*ex+std::sin(heading)*ey),-.12,.12);
           correction.twist.linear.y=std::clamp(1.5*(-std::sin(heading)*ex+std::cos(heading)*ey),-.12,.12);
           correction.twist.angular.z=std::copysign(std::min(max_yaw_*speed_scale_,
-              std::sqrt(2*aw_*std::max(0.,yaw-.5*yaw_tolerance))),angle);
+              std::sqrt(2*aw_*std::max(0.,closing_yaw-align_yaw_tolerance))),closing_angle);
           boundCorrection(correction.twist);
-          if(correctionSafe(pose,velocity,correction.twist)) {last_command_=correction.twist;return correction;}
+          if(prepareCorrection(pose,velocity,correction.twist)) {last_command_=correction.twist;return correction;}
           prealigning_=false;
         }
-        const bool inside=distance<=tolerance.position.x&&yaw<=std::abs(tf2::getYaw(tolerance.orientation));
-        // The goal checker owns the continuous stopped interval. Once the
-        // measured pose leaves tolerance, resume feedback on this cycle.
-        if(inside)return zero();
+        const bool inside=distance<=position_limit&&yaw<=std::abs(tf2::getYaw(tolerance.orientation));
+        // The checker owns the single stopped interval; braking does not
+        // count as arrival. Reassess the closing target after motion ends.
+        if(inside){stopping_=true;return zero();}
         // A few cm/s of MPPI sample averaging may never activate a walking
         // step. Restore bounded closing only when already facing the target;
         // keep yaw feedback active so stance drift cannot accumulate.
-        if(distance<=.15&&distance>.5*tolerance.position.x&&
-            yaw<=2*std::abs(tf2::getYaw(tolerance.orientation))) {
+        if(distance<=.30&&(yaw<=2*yaw_tolerance||distance<=.15)) {
           if(stand_) {
             auto robot=pose;
             if(robot.header.frame_id!=stand_->header.frame_id && !nav2_util::transformPoseInTargetFrame(
@@ -152,22 +183,28 @@ class G1HeadingController final : public nav2_core::Controller {
             const double ex=stand_->pose.position.x-robot.pose.position.x,ey=stand_->pose.position.y-robot.pose.position.y;
             dx=std::cos(h)*ex+std::sin(h)*ey;dy=-std::sin(h)*ex+std::cos(h)*ey;
           }
-          const double closing_distance=std::hypot(dx,dy);
-          if(closing_distance<1e-8)return zero();
+          const double closing_distance=std::max(1e-8,std::hypot(dx,dy));
           // Brake for the measured closing motion, rather than assuming the
           // robot is stationary until its pose crosses the tolerance boundary.
           const double closing=std::max(0.,(dx*velocity.linear.x+dy*velocity.linear.y)/closing_distance);
           const double acceleration=std::min(ax_,ay_);
-          const double remaining=distance-.5*tolerance.position.x-
+          // Brake against the point we actually steer toward. A shifted
+          // stand can be 5 cm from the requested centre: using the centre's
+          // error here kept asking for a full step millimetres from the stand.
+          const double stopping_radius=.5*std::max(0.,position_limit-stand_offset);
+          const double remaining=closing_distance-stopping_radius-
               closing*dt_-closing*closing/(2*acceleration);
-          const double speed=std::min({.08,max_x_*speed_scale_,
+          // Keep the delayed walking response from chasing each centimetre
+          // of stance motion with another large correction. The speed cap,
+          // measured braking distance and complete sweep remain shared.
+          const double speed=std::min({recovery::escapeMaxSpeed,max_x_*speed_scale_,2.*closing_distance,
               std::sqrt(2*acceleration*std::max(0.,remaining))});
           geometry_msgs::msg::TwistStamped correction;correction.header=pose.header;
           correction.twist.linear.x=speed*dx/closing_distance;correction.twist.linear.y=speed*dy/closing_distance;
           correction.twist.linear.y=std::clamp(correction.twist.linear.y,-max_y_*speed_scale_,max_y_*speed_scale_);
-          correction.twist.angular.z=std::clamp(1.5*angle,-max_yaw_*speed_scale_,max_yaw_*speed_scale_);
+          correction.twist.angular.z=std::clamp(3.*closing_angle,-max_yaw_*speed_scale_,max_yaw_*speed_scale_);
           boundCorrection(correction.twist);
-          if(correctionSafe(pose,velocity,correction.twist)) {
+          if(prepareCorrection(pose,velocity,correction.twist,stand_?&*stand_:&path_.poses.back())) {
             RCLCPP_INFO_THROTTLE(logger_,*clock_,3000,
                 "Checked final position correction: error %.1f cm, yaw %.1f deg",100*distance,180/M_PI*angle);
             last_command_=correction.twist;return correction;
@@ -181,7 +218,7 @@ class G1HeadingController final : public nav2_core::Controller {
   }
  private:
   std::optional<geometry_msgs::msg::PoseStamped> goalStand(
-      geometry_msgs::msg::PoseStamped requested,double tolerance) {
+      geometry_msgs::msg::PoseStamped requested,double tolerance,double yaw_tolerance) {
     const auto frame=costmap_->getGlobalFrameID();
     requested.header.stamp=builtin_interfaces::msg::Time();
     auto local=requested;
@@ -191,19 +228,33 @@ class G1HeadingController final : public nav2_core::Controller {
     grid.resolution=map->getResolution();grid.x=map->getOriginX();grid.y=map->getOriginY();
     grid.occupied=254;grid.unknown=255;grid.cells.assign(map->getCharMap(),map->getCharMap()+grid.width*grid.height);
     std::vector<recovery::Point> body;for(const auto& p:costmap_->getRobotFootprint())body.emplace_back(p.x,p.y);
+    std::optional<geometry_msgs::msg::PoseStamped> previous;
     if(stand_) {
-      auto previous=*stand_;
-      if((previous.header.frame_id==frame || nav2_util::transformPoseInTargetFrame(
-          *stand_,previous,*tf_,frame)) && recovery::poseFree(grid,body,
-          previous.pose.position.x,previous.pose.position.y,tf2::getYaw(previous.pose.orientation)))return stand_;
+      auto candidate=*stand_;
+      if((candidate.header.frame_id==frame || nav2_util::transformPoseInTargetFrame(
+          *stand_,candidate,*tf_,frame)) && recovery::poseFree(grid,body,
+          candidate.pose.position.x,candidate.pose.position.y,tf2::getYaw(candidate.pose.orientation)))previous=candidate;
     }
-    const auto point=recovery::goalStand(grid,body,local.pose.position.x,local.pose.position.y,
-        tf2::getYaw(local.pose.orientation),tolerance);
+    const double heading=tf2::getYaw(local.pose.orientation);
+    std::optional<recovery::Point> point;
+    double shift=std::numeric_limits<double>::infinity(),stand_heading=heading;
+    for(double delta:{0.,-.5*yaw_tolerance,.5*yaw_tolerance}) {
+      const auto candidate=recovery::goalStand(grid,body,local.pose.position.x,local.pose.position.y,
+          heading+delta,tolerance);
+      if(!candidate)continue;
+      const double distance=std::hypot(candidate->first-local.pose.position.x,candidate->second-local.pose.position.y);
+      if(distance<shift-1e-6){point=candidate;shift=distance;stand_heading=heading+delta;}
+    }
     if(!point)return {};
-    const double shift=std::hypot(point->first-local.pose.position.x,point->second-local.pose.position.y);
+    // Keep an equally good stand steady, but reclaim arrival room when a
+    // temporary costmap return clears. A valid cached boundary stand is not
+    // necessarily still the best target for stopping inside the goal circle.
+    if(previous&&std::hypot(previous->pose.position.x-local.pose.position.x,
+        previous->pose.position.y-local.pose.position.y)<=shift+.005)return stand_;
     if(shift>1e-5)RCLCPP_INFO(logger_,"Final stand: %.1f cm from requested centre; original arrival tolerance %.1f cm",
         100*shift,100*tolerance);
     local.pose.position.x=point->first;local.pose.position.y=point->second;
+    local.pose.orientation=tf2::toMsg(tf2::Quaternion(0.,0.,std::sin(stand_heading/2),std::cos(stand_heading/2)));
     geometry_msgs::msg::PoseStamped stand;
     if(local.header.frame_id==requested.header.frame_id)stand=local;
     else if(!nav2_util::transformPoseInTargetFrame(local,stand,*tf_,requested.header.frame_id))return {};
@@ -244,8 +295,9 @@ class G1HeadingController final : public nav2_core::Controller {
       if(!recovery::poseFree(grid,body,anchor.pose.position.x,anchor.pose.position.y,start+turn*i/n))return true;
     return false;
   }
-  bool correctionSafe(const geometry_msgs::msg::PoseStamped& pose,
-      const geometry_msgs::msg::Twist& measured,const geometry_msgs::msg::Twist& command) {
+  bool prepareCorrection(const geometry_msgs::msg::PoseStamped& pose,
+      const geometry_msgs::msg::Twist& measured,geometry_msgs::msg::Twist& command,
+      const geometry_msgs::msg::PoseStamped* closing_target=nullptr) {
     auto current=pose;
     if(current.header.frame_id!=costmap_->getGlobalFrameID()&&!nav2_util::transformPoseInTargetFrame(
         pose,current,*tf_,costmap_->getGlobalFrameID()))return false;
@@ -256,6 +308,27 @@ class G1HeadingController final : public nav2_core::Controller {
     std::vector<recovery::Point> body;
     for(const auto& p:costmap_->getRobotFootprint())body.emplace_back(p.x,p.y);
     const std::array<double,3> start{current.pose.position.x,current.pose.position.y,tf2::getYaw(current.pose.orientation)};
+    const bool leaving_margin=!recovery::poseFree(grid,body,start[0],start[1],start[2]);
+    if(leaving_margin) {
+      if(!closing_target)return false;
+      // Same low-speed receding bounds as the existing raw-point guard.
+      command.angular.z=std::clamp(command.angular.z,-.12,.12);
+    }
+    if(closing_target) {
+      auto target=*closing_target;target.header.stamp=builtin_interfaces::msg::Time();
+      if(target.header.frame_id!=costmap_->getGlobalFrameID()&&!nav2_util::transformPoseInTargetFrame(
+          target,target,*tf_,costmap_->getGlobalFrameID()))return false;
+      const double dx=target.pose.position.x-start[0],dy=target.pose.position.y-start[1];
+      const double turn=angles::shortest_angular_distance(start[2],tf2::getYaw(target.pose.orientation));
+      if(leaving_margin) {
+        if(!recovery::escapePathFree(grid,body_,body,start[0],start[1],start[2],dx,dy,turn,nullptr,true))return false;
+      } else {
+      const int samples=std::max({1,int(std::ceil(std::hypot(dx,dy)/std::min(.02,grid.resolution/3))),
+                                 int(std::ceil(std::abs(turn)/.05))});
+      for(int i=0;i<=samples;++i)
+        if(!recovery::poseFree(grid,body,start[0]+dx*i/samples,start[1]+dy*i/samples,start[2]+turn*i/samples))return false;
+      }
+    }
     const std::array<double,3> requested{command.linear.x,command.linear.y,command.angular.z},acceleration{ax_,ay_,aw_};
     const double radius=costmap_->getLayeredCostmap()->getCircumscribedRadius();
     const double speed=std::max({std::hypot(measured.linear.x,measured.linear.y),
@@ -264,10 +337,13 @@ class G1HeadingController final : public nav2_core::Controller {
     const double step=std::min(.025,grid.resolution/(2*(speed+radius*angular+1e-3)));
     for(const auto& v:{measured,last_command_,command})
       if(!poseCorrectionSweepFree(start,{v.linear.x,v.linear.y,v.angular.z},requested,acceleration,dt_,step,
-          [&](double x,double y,double yaw){return recovery::poseFree(grid,body,x,y,yaw);}))return false;
+          [&](double x,double y,double yaw){return leaving_margin?
+              recovery::escapePathFree(grid,body_,body,start[0],start[1],start[2],x-start[0],y-start[1],
+                  angles::shortest_angular_distance(start[2],yaw),nullptr,true,false):
+              recovery::poseFree(grid,body,x,y,yaw);}))return false;
     return true;
   }
-  void resetTask() {prealigning_=false;prealigned_=false;stand_.reset();}
+  void resetTask() {prealigning_=false;prealigned_=false;stopping_=false;stand_.reset();}
   std::mutex mutex_;
   pluginlib::ClassLoader<nav2_core::Controller> loader_{"nav2_core","nav2_core::Controller"};
   nav2_core::Controller::Ptr primary_;
@@ -275,6 +351,7 @@ class G1HeadingController final : public nav2_core::Controller {
   rclcpp::Clock::SharedPtr clock_;
   std::shared_ptr<tf2_ros::Buffer> tf_;
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
+  std::vector<recovery::Point> body_;
   geometry_msgs::msg::Twist last_command_;
   geometry_msgs::msg::PoseStamped prealign_pose_;
   std::optional<geometry_msgs::msg::PoseStamped> stand_;
@@ -282,7 +359,7 @@ class G1HeadingController final : public nav2_core::Controller {
   double speed_scale_=1.,max_x_=.5,reset_period_=1.,approach_distance_=.6;
   double max_y_=.25,max_yaw_=.5,ax_=.5,ay_=.4,aw_=.5,dt_=.1,goal_distance_=.8;
   double last_time_=-std::numeric_limits<double>::infinity();
-  bool is_mppi_=false,prealigning_=false,prealigned_=false;
+  bool is_mppi_=false,prealigning_=false,prealigned_=false,stopping_=false;
 };
 }  // namespace g1_navigation
 PLUGINLIB_EXPORT_CLASS(g1_navigation::G1HeadingController,nav2_core::Controller)

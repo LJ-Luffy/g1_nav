@@ -11,6 +11,11 @@ if [ ! -f "$G1_BUILD_ROOT/third_party/ros/livox_ros_driver2/package_ROS2.xml" ];
   echo '缺少源码子模块，请先运行 git submodule update --init --recursive' >&2
   exit 1
 fi
+G1_FAST_LIO_PATCH="$G1_BUILD_ROOT/third_party/patches/fast_lio_ros2_signal_handler.patch"
+if ! git -C "$G1_BUILD_ROOT/third_party/ros/FAST_LIO_ROS2" apply --reverse --check \
+    "$G1_FAST_LIO_PATCH" >/dev/null 2>&1; then
+  git -C "$G1_BUILD_ROOT/third_party/ros/FAST_LIO_ROS2" apply "$G1_FAST_LIO_PATCH"
+fi
 cp "$G1_BUILD_ROOT/third_party/ros/livox_ros_driver2/package_ROS2.xml" \
    "$G1_BUILD_ROOT/third_party/ros/livox_ros_driver2/package.xml"
 cd "$G1_BUILD_ROOT"

@@ -2,16 +2,9 @@ image: map.pgm
 mode: trinary
 resolution: 0.05000000074505806
 origin:
-- -2.709240436553955
-- -3.250438690185547
+- -4.22650671005249
+- -12.011452674865723
 - 0.0
 negate: 0
 occupied_thresh: 0.65
 free_thresh: 0.196
-g1_nav_verified_free:
-  map_signature: b307eea938a94f427e3a3a9ec7188137c30ff9fe3dd161dbf5ac9c4b41a8575a
-  points:
-  - - 0.366
-    - -0.375
-  - - 0.416
-    - 0.575
