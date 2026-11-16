@@ -23,6 +23,7 @@
 #include <tf2_ros/transform_listener.h>
 #include "localization_registration.hpp"
 #include "localization_map.hpp"
+#include "localization_state.hpp"
 
 using Cloud = pcl::PointCloud<pcl::PointXYZ>;
 using Matrix = Eigen::Matrix4f;
@@ -88,6 +89,12 @@ class GicpLocalizer final : public rclcpp::Node {
     map_.reset(new Cloud);
     voxel.filter(*map_);
     if (map_->size() < 200) throw std::runtime_error("optimized PCD has too few points");
+    if(!require_initial_pose_&&!get_parameter("use_sim_time").as_bool()) {
+      cache_path_=std::filesystem::path(map_path).parent_path()/".localization_pose.json";
+      map_signature_=g1_localization::mapSignature(*map_);
+      restored_base_=g1_localization::readPose(cache_path_,map_signature_);
+      if(restored_base_)RCLCPP_INFO(get_logger(),"Restoring the last verified map pose as a startup guess; fresh GICP confirmation required");
+    }
     RCLCPP_INFO(get_logger(), "GICP map: %zu points, %zu voxels", raw->size(), map_->size());
     const auto prepare_started = std::chrono::steady_clock::now();
     local_map_ = std::make_unique<g1_localization::LocalMap>(map_, map_radius_, max_height_ + 2.0);
@@ -117,6 +124,10 @@ class GicpLocalizer final : public rclcpp::Node {
     // Registration stays serialized with reseeding. Reception and TF publishing
     // have independent callback groups, so slow work cannot build a scan queue.
     match_timer_ = create_wall_timer(std::chrono::milliseconds(20), [this]() {
+      if(pending_seed_) {
+        apply_pending_seed();
+        if(pending_seed_)return;
+      }
       sensor_msgs::msg::PointCloud2::ConstSharedPtr scan;
       {
         std::lock_guard<std::mutex> lock(pending_mutex_);
@@ -132,7 +143,7 @@ class GicpLocalizer final : public rclcpp::Node {
     if (require_initial_pose_) {
       RCLCPP_INFO(get_logger(), "Waiting for timestamped /initialpose before the first GICP match");
     } else {
-      RCLCPP_INFO(get_logger(), "Matching starts from the map/odom identity guess. Send /initialpose to reseed after a restart or relocation.");
+      RCLCPP_INFO(get_logger(), "Startup validates the saved pose when available, then the map/odom identity guess. /initialpose can reseed after relocation.");
     }
   }
 
@@ -162,25 +173,44 @@ class GicpLocalizer final : public rclcpp::Node {
       }
       const Matrix map_base = matrix_from_pose(msg.pose.pose);
       if (!map_base.allFinite()) throw std::runtime_error("nonfinite initial pose");
-      const Matrix odom_base = lookup("odom", "base_footprint", rclcpp::Time(msg.header.stamp));
+      if(pending_seed_&&stamp<rclcpp::Time(pending_seed_->header.stamp).nanoseconds()) {
+        publish_seed_status("seed_superseded",stamp);return;
+      }
+      // RViz's click can precede the corresponding odometry/TF by one scan.
+      // Retain just the latest request and retry exact-time TF without blocking.
+      if(!pending_seed_||stamp!=rclcpp::Time(pending_seed_->header.stamp).nanoseconds()) {
+        pending_seed_=msg;seed_received_=std::chrono::steady_clock::now();
+      }
+      apply_pending_seed();
+    }catch(const std::exception& e) {
+      publish_seed_status("seed_rejected",rclcpp::Time(msg.header.stamp).nanoseconds());
+      RCLCPP_WARN(get_logger(),"Invalid /initialpose: %s",e.what());
+    }
+  }
+
+  void apply_pending_seed() {
+    const auto stamp=rclcpp::Time(pending_seed_->header.stamp);
+    try {
+      const Matrix odom_base=matrix_from_transform(buffer_.lookupTransform("odom","base_footprint",stamp).transform);
+      const Matrix map_base=matrix_from_pose(pending_seed_->pose.pose);
       {
         std::lock_guard<std::mutex> lock(state_mutex_);
         map_odom_ = map_base * odom_base.inverse();
         has_match_ = false;  // A seed is only a guess, never localization health.
       }
-      seed_ledger_.accepted_stamp_ns = stamp;
+      seed_ledger_.accepted_stamp_ns = stamp.nanoseconds();
+      pending_seed_.reset();restored_base_.reset();restored_odom_.reset();
       last_processed_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       {
         std::lock_guard<std::mutex> lock(pending_mutex_);
         pending_scan_.reset();
       }
-      publish_seed_status("seeded", stamp);
+      publish_seed_status("seeded", stamp.nanoseconds());
       RCLCPP_INFO(get_logger(), "Received timestamped /initialpose; waiting for GICP confirmation");
     } catch (const std::exception& e) {
-      // A failed sensor-time TF lookup is NOT an accepted seed. The sender
-      // can retry with a fresh stamp rather than resetting a healthy match.
-      publish_seed_status("seed_rejected", rclcpp::Time(msg.header.stamp).nanoseconds());
-      RCLCPP_WARN(get_logger(), "Cannot apply /initialpose at its timestamp: %s", e.what());
+      if(std::chrono::duration<double>(std::chrono::steady_clock::now()-seed_received_).count()<max_age_)return;
+      pending_seed_.reset();publish_seed_status("seed_rejected",stamp.nanoseconds());
+      RCLCPP_WARN(get_logger(),"Timed out waiting for /initialpose measurement-time TF: %s",e.what());
     }
   }
 
@@ -237,7 +267,14 @@ class GicpLocalizer final : public rclcpp::Node {
       voxel.setLeafSize(source_leaf_, source_leaf_, source_leaf_);
       voxel.filter(*source);
       if (source->size() < 100) return;
-      const Matrix guess = map_odom_ * odom_body;
+      Matrix guess = map_odom_ * odom_body;
+      if(restored_base_) {
+        // Anchor the saved map pose to this run's odometry once. Alternating
+        // with normal startup also permits a robot returned to the map origin.
+        if(!restored_odom_)restored_odom_=*restored_base_*odom_base.inverse();
+        if(try_restored_)guess=*restored_odom_*odom_body;
+        try_restored_=!try_restored_;
+      }
       const auto& target = local_map_->around(guess.block<3, 1>(0, 3));
       if (target.cloud->size() < 200) return;
       const auto match=g1_localization::align(gicp_,source,target.cloud,guess,!has_match_,match_options_, &target);
@@ -297,6 +334,12 @@ class GicpLocalizer final : public rclcpp::Node {
         return;
       }
       publish_pose(stamp, map_odom_ * odom_base, fitness);
+      restored_base_.reset();restored_odom_.reset();
+      if(!cache_path_.empty()) {
+        try {g1_localization::writePose(cache_path_,map_signature_,map_odom_*odom_base);}
+        catch(const std::exception& e){RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),10000,
+            "Cannot save verified localization pose: %s",e.what());}
+      }
       if (initializing) {
         RCLCPP_INFO(get_logger(), "GICP initialized: fitness %.3f, inliers %.1f%% (%zu/%zu)",
                     fitness, quality.inlier_ratio * 100.0, quality.inliers, source->size());
@@ -358,6 +401,12 @@ class GicpLocalizer final : public rclcpp::Node {
   double min_inlier_ratio_, initial_correspondence_, tracking_correspondence_, support_correspondence_;
   g1_localization::Options match_options_;
   g1_localization::SeedLedger seed_ledger_;
+  std::filesystem::path cache_path_;
+  std::string map_signature_;
+  std::optional<Matrix> restored_base_,restored_odom_;
+  bool try_restored_=true;
+  std::optional<geometry_msgs::msg::PoseWithCovarianceStamped> pending_seed_;
+  std::chrono::steady_clock::time_point seed_received_;
   Cloud::Ptr map_;
   std::unique_ptr<g1_localization::LocalMap> local_map_;
   pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> gicp_;

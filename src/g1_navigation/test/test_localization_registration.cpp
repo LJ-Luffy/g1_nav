@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include "../src/localization_registration.hpp"
 #include "../src/localization_map.hpp"
+#include "../src/localization_state.hpp"
+#include <unistd.h>
 
 using namespace g1_localization;
 
@@ -26,6 +28,28 @@ TEST(LocalizationSeed, RetriesDoNotResetAcceptedOrSupersedeNewerManualSeed) {
   EXPECT_FALSE(ledger.duplicate(11));
   ledger.accepted_stamp_ns = 11;
   EXPECT_TRUE(ledger.superseded(10));
+}
+
+TEST(LocalizationSeed, SavedPoseRestoresAnOffOriginRestartOnlyAfterFreshRegistration) {
+  auto source=room(),map=Cloud::Ptr(new Cloud);
+  Matrix pose=Matrix::Identity();pose.block<3,3>(0,0)=Eigen::AngleAxisf(1.1f,Eigen::Vector3f::UnitZ()).toRotationMatrix();
+  pose(0,3)=6.f;pose(1,3)=4.f;pcl::transformPointCloud(*source,*map,pose);
+  const auto directory=std::filesystem::path(__FILE__).parent_path()/"../../../logs/development";
+  const auto file=directory/("localization_pose_test_"+std::to_string(getpid())+".json");
+  const auto signature=mapSignature(*map);
+  writePose(file,signature,pose);
+  auto saved=readPose(file,signature);ASSERT_TRUE(saved);
+  pcl::GeneralizedIterativeClosestPoint<pcl::PointXYZ,pcl::PointXYZ> gicp;
+  EXPECT_FALSE(align(gicp,source,map,Matrix::Identity(),true,Options{}).accepted);
+  auto prior=*saved;prior(0,3)+=.05f;
+  const auto match=align(gicp,source,map,prior,true,Options{});
+  EXPECT_TRUE(match.accepted);EXPECT_TRUE(match.transform.isApprox(pose,.01f));
+  // A cache from a different map, a truncated file or an invalid transform
+  // cannot become a startup guess, much less declare localization healthy.
+  map->points[0].x+=.01f;EXPECT_FALSE(readPose(file,mapSignature(*map)));
+  std::ofstream(file)<<"{truncated";EXPECT_FALSE(readPose(file,signature));
+  pose(0,0)=4.f;EXPECT_THROW(writePose(file,signature,pose),std::runtime_error);
+  std::filesystem::remove(file);
 }
 
 TEST(LocalizationRegistration, FineMatchIgnoresUnmappedReturnsButRetainsOriginalDenominator) {

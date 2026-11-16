@@ -195,9 +195,9 @@ class G1HeadingController final : public nav2_core::Controller {
         // count as arrival. Reassess the closing target after motion ends.
         if(inside){stopping_=true;return zero();}
         // A few cm/s of MPPI sample averaging may never activate a walking
-        // step. Restore bounded closing only when already facing the target;
-        // keep yaw feedback active so stance drift cannot accumulate.
-        if(distance<=.30&&(yaw<=2*yaw_tolerance||distance<=.15)) {
+        // step. Keep the existing checked closing after an early turn so
+        // ordinary path tracking cannot undo alignment before the final 30 cm.
+        if(prealigned_||(distance<=.30&&(yaw<=2*yaw_tolerance||distance<=.15))) {
           if(stand_) {
             auto robot=pose;
             if(robot.header.frame_id!=stand_->header.frame_id && !nav2_util::transformPoseInTargetFrame(

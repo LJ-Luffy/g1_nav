@@ -105,7 +105,7 @@ bash scripts/start.sh wireless start enable_motion:=true
 bash scripts/start.sh wireless view
 ```
 
-显示地图、机器人、路径和代价图。用 **2D Pose Estimate** 校正初始定位，用 **2D Goal Pose** 指定目标位置和朝向。RViz仅负责显示和交互，标定点命令可独立使用。
+显示地图、机器人、路径和代价图。同位置重启时会尝试恢复并验证上次定位；搬动后或恢复失败时，用 **2D Pose Estimate** 校正初始定位，用 **2D Goal Pose** 指定目标位置和朝向。RViz仅负责显示和交互，标定点命令可独立使用。在终端B按 **Ctrl+C** 可独立关闭查看窗口，无需先停止导航；通常立即退出，清理卡住时最多等待3秒，再按一次可立即结束。加 `--camera` 时还会关闭本机相机转发，清理最多再等待3秒。关闭查看窗口后，机器人上已启动的导航继续运行。
 
 ### 通过SSH在PC2启动
 

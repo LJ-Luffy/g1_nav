@@ -36,6 +36,20 @@ TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection
   budget.finish(2,false,12.);
   EXPECT_FALSE(budget.available(2,1000.));EXPECT_EQ(budget.spent,4u);
 }
+TEST(EscapeAttempts, RepeatedExitsCannotRenewTheirOwnEpisodeBudget) {
+  EscapeAttempts budget;
+  for(unsigned i=0;i<3;++i) {
+    ASSERT_TRUE(budget.begin());
+    if(i==1)budget.finish(2,true,10.+i*3);
+    else budget.complete(2);
+  }
+  EXPECT_FALSE(budget.begin());EXPECT_EQ(budget.started,3u);
+  budget.complete(2);
+  for(unsigned sector=0;sector<8;++sector)EXPECT_FALSE(budget.available(sector,1000.));
+  // The supervisor replaces the budget only on a new task or measured
+  // following displacement > 0.6 m, excluding the escape displacement.
+  budget={};EXPECT_TRUE(budget.begin());EXPECT_EQ(budget.started,1u);
+}
 TEST(EscapeAttempts, RepeatedTemporaryFailuresCoolDownWithoutPermanentLockout) {
   EscapeAttempts budget;
   for(unsigned i=0;i<3;++i) {

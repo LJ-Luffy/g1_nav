@@ -339,6 +339,8 @@ class NavigationSupervisor final : public BT::ControlNode {
         {"waiting_s",blocked_since_<0?0.:std::max(0.,node_->now().seconds()-blocked_since_)}};
     const auto budget=escapeAttempts(config().blackboard);
     value["escape_spent_mask"]=budget->spent;
+    value["escape_attempts_started"]=budget->started;
+    value["escape_attempt_limit"]=budget->limit;
     value["escape_exhausted_mask"]=budget->exhausted();
     value["escape_transient_failures"]=budget->transient;
     std::string intent;
@@ -382,6 +384,8 @@ class CanEscape final : public BT::StatefulActionNode {
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("start")};}
   BT::NodeStatus onStart() override {
     if(!node_->get_parameter("enable_backup_recovery").as_bool())return deny("用户关闭了自动脱困");
+    if(escapeAttempts(config().blackboard)->started>=recovery::EscapeAttempts::limit)
+      return deny("本次卡住已尝试3次脱困且未恢复有效行进；停止重复短移，继续重规划原目标");
     bool allowed=false;
     config().blackboard->get("g1_escape_allowed",allowed);
     if(!allowed)return deny("当前未站稳，不执行脱困");
@@ -558,6 +562,12 @@ class EscapeAction final : public nav2_behavior_tree::BtActionNode<nav2_msgs::ac
     config().blackboard->set("g1_escape_commanded",false);
     config().blackboard->set("g1_escape_protected_stop",false);
     budget_=escapeAttempts(config().blackboard);
+    if(!budget_->begin()) {
+      should_send_goal_=false;
+      config().blackboard->set("g1_escape_used",false);
+      config().blackboard->set("g1_escape_reason",std::string("本次卡住的3次脱困预算已用完，等待通路恢复"));
+      return;
+    }
     sector_=config().blackboard->get<unsigned>("g1_escape_sector");active_=true;
     increment_recovery_count();
   }

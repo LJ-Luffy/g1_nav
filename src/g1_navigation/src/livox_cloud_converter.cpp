@@ -28,6 +28,9 @@
 #include <tf2_ros/transform_listener.h>
 
 namespace {
+// A one-level extension of near-field confirmation. Supported dark surfaces
+// still pass immediately; this is not a range crop or an unconditional veto.
+constexpr uint8_t near_field_weak_signal=4;
 // Keep genuine obstacles outside the configured standing footprint.
 bool inside_footprint(double x, double y, const std::vector<double>& polygon) {
   bool inside = false;
@@ -179,7 +182,8 @@ bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
 // Reject the whole unsupported measurement: it cannot clear space either.
 std::vector<uint8_t> navigation_return_mask(
     const livox_ros_driver2::msg::CustomMsg& input, double min_range, double max_range,
-    int64_t last_offset=std::numeric_limits<int64_t>::max(),const NavigationFilter* filter=nullptr) {
+    int64_t last_offset=std::numeric_limits<int64_t>::max(),const NavigationFilter* filter=nullptr,
+    double tracking_min_range=.5) {
   std::vector<uint8_t> valid(input.points.size(), 1);
   auto cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
   std::vector<size_t> originals;
@@ -218,7 +222,14 @@ std::vector<uint8_t> navigation_return_mask(
     for (int j : neighbours) {
       if (size_t(j) == at || !external[j]) continue;
       const auto& p = input.points[originals[j]];
-      if ((p.tag & 0x3f) == 0) { normal = true; break; }
+      if ((p.tag & 0x3f) == 0) {
+        // Near-field signal 0--4 still needs independent confirmation below.
+        // It cannot first authorize ambiguous neighbours which then authorize
+        // that same weak point. This is not an additional rejection of Tag=0.
+        const double squared=double(p.x)*p.x+double(p.y)*p.y+double(p.z)*p.z;
+        if(p.reflectivity<=near_field_weak_signal && squared<tracking_min_range*tracking_min_range)continue;
+        normal = true; break;
+      }
       // A low-confidence rain/dust/glue classification cannot vouch for
       // another weak return. Keep the raw branch's legacy policy separate.
       if ((p.tag & 0x03) >= 2 || ((p.tag >> 2) & 0x03) >= 2) continue;
@@ -236,7 +247,9 @@ std::vector<uint8_t> navigation_return_mask(
 }
 
 // Tag=0 alone does not establish a reliable surface. In the recorded chair
-// cases, isolated reflectivity=1/2 points created near-body obstacles. The
+// cases, isolated reflectivity=1--3 points created near-body obstacles. Signal
+// 4 receives the same bounded confirmation to modestly strengthen rejection.
+// The
 // doorway case at 1794564504 had a Tag=0, signal=2 return with no 5 cm neighbour.
 // Apply the PCL radius-neighbour principle only to these very weak returns
 // inside the existing tracking crop. Real supported dark surfaces pass in
@@ -281,7 +294,7 @@ class NearFieldSupport {
       const auto contact=filter.sensor_to_core.value_or(filter.sensor_to_base)*sensor;
       if(inside_core(contact.x(),contact.y(),filter.footprint,filter.self_padding))continue;
       const auto world=filter.motion.end_in_odom*aligned;
-      if(p.reflectivity<=2 && range<tracking_min_range)candidates.push_back(cloud->size());
+      if(p.reflectivity<=near_field_weak_signal && range<tracking_min_range)candidates.push_back(cloud->size());
       cloud->emplace_back(world.x(),world.y(),world.z());originals.push_back(i);
     }
     stats.candidates=candidates.size();
@@ -308,7 +321,7 @@ class NearFieldSupport {
         for(size_t n=0;n<neighbours.size();++n) {
           if(size_t(neighbours[n])==at || distances[n]<1e-6f)continue;
           const auto& p=input.points[originals[neighbours[n]]];
-          if(p.reflectivity>2){supported=true;break;}
+          if(p.reflectivity>near_field_weak_signal){supported=true;break;}
           const auto& q=(*cloud)[neighbours[n]];const tf2::Vector3 point(q.x,q.y,q.z);
           if(std::none_of(weak_neighbours.begin(),weak_neighbours.end(),[&](const auto& other){
               return (point-other).length2()<1e-6;
@@ -632,7 +645,8 @@ std::string near_return_evidence(const livox_ros_driver2::msg::CustomMsg& input,
 
 class LivoxCloudConverter final : public rclcpp::Node {
  public:
-  LivoxCloudConverter() : Node("livox_cloud_converter") {
+  explicit LivoxCloudConverter(const rclcpp::NodeOptions& options=rclcpp::NodeOptions())
+      : Node("livox_cloud_converter", options) {
     min_range_ = declare_parameter("min_range", 0.35);
     navigation_min_range_ = declare_parameter("navigation_min_range", 0.20);
     max_range_ = declare_parameter("max_range", 12.0);
@@ -763,7 +777,11 @@ class LivoxCloudConverter final : public rclcpp::Node {
           "/livox/obstacle_marking_points", output_qos);
     }
     auto input_qos = rclcpp::SensorDataQoS();
-    if (navigation_filter_) input_qos.keep_last(1);
+    // The Livox driver and simulated CustomMsg source offer reliable scans.
+    // Retain a short burst while filtering/TF callbacks occupy the executor;
+    // depth one silently replaces fresh scans during scheduling delays.
+    // process_navigation still rejects measurements older than 0.4 s.
+    if (navigation_filter_) input_qos.reliable().keep_last(3);
     sub_ = create_subscription<livox_ros_driver2::msg::CustomMsg>(
         "/livox/lidar", input_qos,
         [this](livox_ros_driver2::msg::CustomMsg::ConstSharedPtr msg) { convert(msg); });
@@ -979,7 +997,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
       std::string failure;
       const int64_t covered=rclcpp::Time(filter_.motion.stamp).nanoseconds()-
           rclcpp::Time(input.header.stamp).nanoseconds();
-      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_, covered,&filter_);
+      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_, covered,&filter_,min_range_);
       const size_t weak_rejected = std::count(filter_.valid_returns.begin(), filter_.valid_returns.end(), uint8_t(0));
       auto aligned=make_cloud(input,navigation_min_range_,max_range_,&filter_,NavigationCloud::All);
       if (!fit_ground(*aligned, filter_, support, &failure)) {

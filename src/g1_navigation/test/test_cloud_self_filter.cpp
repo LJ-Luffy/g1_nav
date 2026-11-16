@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <thread>
+#include <tf2_ros/static_transform_broadcaster.h>
 // Exercise the production scan classification, including height and ray labels.
 #define main converter_executable_main
 #include "../src/livox_cloud_converter.cpp"
@@ -101,6 +103,33 @@ TEST(NearFieldSupport, BrightThinObjectAndMoreDistantDarkObjectAreImmediate) {
   EXPECT_EQ(support.apply(scan,f,.5).candidates,0u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1}));
 }
+TEST(NearFieldSupport, IsolatedSignalFourNeedsIndependentSupportWithoutChangingMapping) {
+  auto scan=darkPoint(.35,0.,.2,4);NearFieldSupport support;
+  for(int frame=0;frame<3;++frame) {
+    auto f=nearFilter(30.+.1*frame);validMask(scan,f);
+    const auto stats=support.apply(scan,f,.5);
+    EXPECT_EQ(stats.candidates,1u);
+    EXPECT_EQ(f.valid_returns[0],frame==2?1:0);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,frame==2?1u:0u);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,frame==2?1u:0u);
+    EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u);
+  }
+}
+TEST(NearFieldSupport, SignalFourSurfaceAndStrongerThinReturnsRemainImmediate) {
+  auto scan=darkPoint(.35,0.,0.,4);
+  for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.35,y,0.,4).points.front());
+  auto f=nearFilter(30.);validMask(scan,f);NearFieldSupport surface;
+  EXPECT_EQ(surface.apply(scan,f,.5).spatial,4u);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
+  // A thin normal-strength return, its dark boundary, and a distant dark
+  // return do not acquire an extra delay from the one-level adjustment.
+  scan=darkPoint(.35,0.,0.,5);
+  scan.points.push_back(darkPoint(.35,.02,0.,4).points.front());
+  scan.points.push_back(darkPoint(.6,0.,0.,4).points.front());
+  f=nearFilter(31.);validMask(scan,f);NearFieldSupport edge;
+  EXPECT_EQ(edge.apply(scan,f,.5).spatial,1u);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1}));
+}
 TEST(NearFieldSupport, RecordedIsolatedSignalTwoDoorReturnCannotMarkOrClear) {
   // Raw return associated with the real protection trigger to < 1 micrometre.
   auto scan=darkPoint(.099,.276,.298,2);auto f=nearFilter(10.);
@@ -111,6 +140,22 @@ TEST(NearFieldSupport, RecordedIsolatedSignalTwoDoorReturnCannotMarkOrClear) {
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
   EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u);
+}
+TEST(NearFieldSupport, RecordedIsolatedSignalThreeDoorReturnNeedsIndependentEvidence) {
+  auto scan=darkPoint(.143f,.264f,.040f,3);NearFieldSupport support;
+  for(int frame=0;frame<3;++frame) {
+    auto f=nearFilter(20.+.1*frame);tf2::Quaternion q;q.setRPY(M_PI,0.,0.);
+    f.sensor_to_base=f.sensor_to_footprint=tf2::Transform(q,{0.,0.,1.2654});
+    validMask(scan,f);support.apply(scan,f,.5);
+    // A single transient echo cannot mark or clear; a stationary real thin
+    // obstacle must still become visible after independent repeated scans.
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,frame==2?1u:0u);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,frame==2?1u:0u);
+  }
+  for(float y:{.274f,.284f,.294f})scan.points.push_back(darkPoint(.143f,y,.040f,3).points.front());
+  auto f=nearFilter(21.);validMask(scan,f);NearFieldSupport surface;
+  EXPECT_EQ(surface.apply(scan,f,.5).spatial,4u);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
 TEST(NearFieldSupport, SignalTwoSurfaceIsImmediateButTwoSpecklesCannotVouchForEachOther) {
   auto scan=darkPoint(.35,0.,0.,2);
@@ -140,6 +185,28 @@ TEST(NearFieldSupport, AStrongNeighbourPreservesAWeakBoundaryPointImmediately) {
   auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02,0,5).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).spatial,1u);EXPECT_EQ(f.valid_returns[0],1);
+}
+TEST(NearFieldSupport, RecordedDoorClusterCannotUseAnUnconfirmedWeakPointAsItsReference) {
+  // The signal=1 / Tag=0 point caused the 1794844497.82 braking stop.
+  // Three ambiguous weak neighbours were accepted through that same point,
+  // then counted as the three neighbours authorizing it in the next filter.
+  livox_ros_driver2::msg::CustomMsg scan;
+  for(const auto& p:std::vector<std::array<float,5>>{
+      {.195f,-.315f,.112f,1,0},{.196f,-.295f,.132f,2,16},
+      {.180f,-.308f,.077f,1,16},{.191f,-.331f,.080f,2,16}}) {
+    auto point=darkPoint(p[0],p[1],p[2],p[3]).points.front();point.tag=p[4];scan.points.push_back(point);
+  }
+  auto f=nearFilter(10.);tf2::Quaternion q;q.setRPY(M_PI,0.,0.);
+  f.sensor_to_base=f.sensor_to_footprint=tf2::Transform(q,{0.,0.,1.2654});
+  validMask(scan,f);NearFieldSupport support;support.apply(scan,f,.5);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{0,0,0,0}));
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+  // The same geometry backed by a normal-strength real surface remains an
+  // immediate obstacle, including its weak boundary returns.
+  scan.points.front().reflectivity=5;validMask(scan,f);NearFieldSupport genuine;
+  f.motion.stamp=rclcpp::Time(int64_t(10.1e9));genuine.apply(scan,f,.5);
+  EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
 TEST(NearFieldSupport, BodyReturnCannotVouchForAnExternalWeakPoint) {
   auto scan=darkPoint(.1,.22,0,10);scan.points.push_back(darkPoint(.14,.25,0).points.front());
@@ -507,4 +574,58 @@ TEST(ReturnConfidence, BodyEchoCannotConfirmAnExternalAmbiguousReturn) {
   scan.points[1].x=.18;
   EXPECT_EQ(navigation_return_mask(scan,.2,12.,100000000,&filter),
             (std::vector<uint8_t>{1,1}));
+}
+
+TEST(CloudDelivery, ShortExecutorPausePreservesFreshScansButNeverRefreshesStaleObstacles) {
+  rclcpp::init(0,nullptr);
+  {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({rclcpp::Parameter("navigation_filter",true),
+        rclcpp::Parameter("sensor_in_base_translation",std::vector<double>{0.,0.,1.3}),
+        rclcpp::Parameter("sensor_in_base_rotation",std::vector<double>{1.,0.,0.,0.,1.,0.,0.,0.,1.})});
+    auto converter=std::make_shared<LivoxCloudConverter>(options);
+    auto source=std::make_shared<rclcpp::Node>("cloud_delivery_test");
+    auto publisher=source->create_publisher<livox_ros_driver2::msg::CustomMsg>("/livox/lidar",rclcpp::QoS(10));
+    std::vector<int64_t> received,marked;
+    auto raw=source->create_subscription<sensor_msgs::msg::PointCloud2>("/livox/points",
+        rclcpp::SensorDataQoS().keep_last(10),[&](sensor_msgs::msg::PointCloud2::ConstSharedPtr m){
+          received.push_back(rclcpp::Time(m->header.stamp).nanoseconds());});
+    auto obstacles=source->create_subscription<sensor_msgs::msg::PointCloud2>("/livox/obstacle_marking_points",
+        rclcpp::SensorDataQoS().keep_last(10),[&](sensor_msgs::msg::PointCloud2::ConstSharedPtr m){
+          marked.push_back(rclcpp::Time(m->header.stamp).nanoseconds());});
+    tf2_ros::StaticTransformBroadcaster transforms(source);
+    geometry_msgs::msg::TransformStamped transform;
+    transform.header.frame_id="odom";transform.child_frame_id="livox_frame";
+    transform.transform.rotation.w=1.;transform.transform.translation.z=1.3;
+    transforms.sendTransform(transform);
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(converter);executor.add_node(source);
+    const auto spin=[&](int milliseconds) {
+      const auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(milliseconds);
+      do {executor.spin_some();std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+      while(std::chrono::steady_clock::now()<until);
+    };
+    for(int i=0;i<100&&publisher->get_subscription_count()!=1;++i)spin(10);
+    EXPECT_EQ(publisher->get_subscription_count(),1u);spin(100);
+    livox_ros_driver2::msg::CustomMsg scan;scan.header.frame_id="livox_frame";
+    for(int x=-20;x<=20;++x)for(int y=-20;y<=20;++y) {
+      livox_ros_driver2::msg::CustomPoint p;p.x=.15*x;p.y=.15*y;p.z=-1.3;p.reflectivity=20;
+      scan.points.push_back(p);
+    }
+    scan.point_num=scan.points.size();
+    const auto now=source->now();std::vector<int64_t> expected;
+    // Three scans arrive while this executor is temporarily busy. DDS must
+    // retain them; the real converter still checks each measurement's age.
+    for(int i=0;i<3;++i) {
+      scan.header.stamp=now-rclcpp::Duration::from_seconds(.2-.1*i);
+      expected.push_back(rclcpp::Time(scan.header.stamp).nanoseconds());publisher->publish(scan);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    spin(200);
+    EXPECT_EQ(received,expected);EXPECT_EQ(marked,expected);
+    scan.header.stamp=source->now()-rclcpp::Duration::from_seconds(1.);
+    expected.push_back(rclcpp::Time(scan.header.stamp).nanoseconds());publisher->publish(scan);spin(100);
+    EXPECT_EQ(received,expected);expected.pop_back();EXPECT_EQ(marked,expected);
+  }
+  rclcpp::shutdown();
 }

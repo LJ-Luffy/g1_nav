@@ -99,6 +99,7 @@ class WirelessTests(unittest.TestCase):
                 for mapping in (True, False):
                     self.assertEqual(wireless.view(mapping=mapping), 0)
                     command, directory, env = record.call_args.args
+                    self.assertEqual(record.call_args.kwargs['shutdown_timeout'], 3.)
                     layout = 'mapping.rviz' if mapping else 'navigation.rviz'
                     self.assertEqual(command, ['rviz2', '-d', str(root / 'config/rviz' / layout)])
                     self.assertEqual(env['ROS_DOMAIN_ID'], '45')
@@ -194,3 +195,41 @@ class WirelessTests(unittest.TestCase):
                 self.assertIs(params[key], True)
             config['enable_depth'] = False; path.write_text(yaml.safe_dump(config))
             with self.assertRaises(ValueError): camera_control.load_config(path)
+
+    def test_interrupt_terminates_stuck_child_even_after_stdout_eof(self):
+        for close_output, repeat in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(close_output=close_output, repeat=repeat), tempfile.TemporaryDirectory(
+                    dir=wireless.ROOT / 'logs/development') as folder:
+                directory = Path(folder)
+                child = directory / 'child.py'
+                child.write_text('import os,signal,time\nfrom pathlib import Path\n'
+                    'signal.signal(signal.SIGINT,signal.SIG_IGN)\n'
+                    'Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))\n'
+                    'print("ready",flush=True)\n' +
+                    ('os.close(1);os.close(2)\n' if close_output else '') +
+                    'while True: time.sleep(.1)\n')
+                code = ('from pathlib import Path; from g1_nav.wireless import record_process; import sys; '
+                        'sys.exit(record_process([sys.executable,sys.argv[1]],Path(sys.argv[2]),'
+                        f'shutdown_timeout={40. if repeat else .3}))')
+                process = subprocess.Popen([sys.executable, '-c', code, str(child), str(directory)],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if (directory / 'console.log').exists() and 'ready' in (directory / 'console.log').read_text():
+                            break
+                        time.sleep(.03)
+                    else: self.fail('child did not start')
+                    process.send_signal(signal.SIGINT)
+                    if repeat:
+                        time.sleep(.25)
+                        self.assertIsNone(process.poll())
+                        process.send_signal(signal.SIGINT)
+                    _, error = process.communicate(timeout=2)
+                    self.assertEqual(process.returncode, 256 - signal.SIGKILL, error.decode())
+                finally:
+                    if child.with_suffix('.pid').exists():
+                        try: os.killpg(int(child.with_suffix('.pid').read_text()), signal.SIGKILL)
+                        except ProcessLookupError: pass
+                    if process.poll() is None: process.kill()
+                    process.communicate()

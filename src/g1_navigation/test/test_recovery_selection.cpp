@@ -206,6 +206,15 @@ TEST(RecoveryAction, CorrelatesFailureCauseWithGoalAndCountsEachResultOnlyOnce) 
     if(call==3){EXPECT_EQ(budget->spent,4u);EXPECT_EQ(budget->transient[1],1u);}
     tree.haltTree(); // Must not count the same aborted result a second time.
   }
+  // A fourth Action cannot be sent just because the preceding result was
+  // retryable or a short exit completed. Only genuine navigation progress
+  // (represented by a new supervisor budget) restores permission.
+  board->set("g1_escape_sector",unsigned(0));
+  EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE);
+  EXPECT_EQ(calls.load(),3u);EXPECT_EQ(budget->started,3u);
+  EXPECT_EQ(board->get<int>("number_recoveries"),3);
+  tree.haltTree();
+  budget=std::make_shared<Budget>();board->set("g1_escape_attempts",budget);
   board->set("g1_escape_sector",unsigned(0));
   board->set("g1_escape_commanded",false);
   const auto cancel_end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
@@ -214,8 +223,8 @@ TEST(RecoveryAction, CorrelatesFailureCauseWithGoalAndCountsEachResultOnlyOnce) 
   }
   ASSERT_TRUE(board->get<bool>("g1_escape_commanded"));
   board->set("g1_escape_protected_stop",true);tree.haltTree();
-  EXPECT_EQ(budget->spent,4u);EXPECT_EQ(budget->transient[0],1u);
-  EXPECT_EQ(calls.load(),4u);EXPECT_EQ(budget->transient[2],1u);EXPECT_EQ(budget->transient[1],1u);
+  EXPECT_EQ(budget->spent,0u);EXPECT_EQ(budget->transient[0],1u);
+  EXPECT_EQ(calls.load(),4u);EXPECT_EQ(budget->started,1u);
 }
 
 TEST(RecoverySelection, RefreshesStaleMapWithoutRetestingRejectedDirections) {

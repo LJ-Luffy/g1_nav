@@ -69,7 +69,8 @@ evaluation:
   enabled: true              # true 保存测试数据；false 不保存。
   sample_rate: 5.0           # 每秒记录 5 次；只影响记录，不改变导航控制频率。
 
-# GICP定位使用的离地高度，单位米。
+# GICP地图定位使用 base_footprint 坐标系的Z范围，单位米；不限制FAST-LIO前端。
+# 保留墙体、柜面与部分门框，避障高度单独配置；安装视场与选择依据见设计原理。
 gicp:
   min_height: 0.12
   max_height: 2.00

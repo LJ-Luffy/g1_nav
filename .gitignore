@@ -24,6 +24,7 @@
 /maps/**/.stations.lock
 /maps/**/.station_run.lock
 /maps/**/.stations-*
+/maps/**/.localization_pose.json
 
 # Python 缓存、打包产物和本地虚拟环境
 __pycache__/

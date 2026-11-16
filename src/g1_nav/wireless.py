@@ -134,27 +134,34 @@ def latest_session():
     return json.loads((LOGS / 'latest.json').read_text())['session']
 
 
-def record_process(command, directory, env=None):
-    """Tee a process; forward Ctrl+C/HUP once and leave time for ROS reports."""
+def record_process(command, directory, env=None, *, shutdown_timeout=40.):
+    """Tee an owned process group; allow bounded cleanup, then force exit."""
     directory.mkdir(parents=True, exist_ok=True)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                env=env, start_new_session=True)
     deadline = [None]
+    def send(signum):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
     def stop(signum, frame):
-        if deadline[0] is None and process.poll() is None:
-            deadline[0] = time.monotonic() + 40
-            os.killpg(process.pid, signal.SIGINT)
+        if deadline[0] is None:
+            deadline[0] = time.monotonic() + shutdown_timeout
+            send(signal.SIGINT)
+        else:
+            # A second interrupt explicitly asks to skip graceful cleanup.
+            deadline[0] = time.monotonic()
     previous = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     try:
         with (directory / 'console.log').open('ab') as log:
-            while selector.get_map():
+            # Closing stdout does not imply exit. Keep checking the deadline
+            # until the process exits AND all its output has been drained.
+            while selector.get_map() or process.poll() is None:
                 if deadline[0] is not None and time.monotonic() > deadline[0]:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    send(signal.SIGKILL)
                     deadline[0] = None
                 for key, _ in selector.select(.2):
                     block = os.read(key.fd, 65536)
@@ -255,13 +262,20 @@ def view(camera=False, mapping=False):
     hardware = yaml.safe_load((ROOT / 'config/hardware.yaml').read_text())
     env = dds_environment('cyclonedds', domain=hardware['ros_domain_id'], local_only=False)
     env['ROS_LOG_DIR'] = str(directory / 'rviz_ros')
-    relay = subprocess.Popen(['/usr/bin/python3', '-m', 'g1_nav.camera.camera_relay'], env=env) if camera else None
+    relay = subprocess.Popen(['/usr/bin/python3', '-m', 'g1_nav.camera.camera_relay'],
+                             env=env, start_new_session=True) if camera else None
     try:
         layout = 'mapping.rviz' if mapping else 'navigation.rviz'
-        return record_process(['rviz2', '-d', str(ROOT / 'config/rviz' / layout)], directory / 'rviz', env)
+        return record_process(['rviz2', '-d', str(ROOT / 'config/rviz' / layout)],
+                              directory / 'rviz', env, shutdown_timeout=3.)
     finally:
         if relay:
-            relay.send_signal(signal.SIGINT); relay.wait(timeout=10)
+            relay.send_signal(signal.SIGINT)
+            try:
+                relay.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(relay.pid, signal.SIGKILL)
+                relay.wait()
 
 
 def main():

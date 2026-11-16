@@ -11,3 +11,5 @@ RViz中的二维地图位于固定高度平面，模型使用完整三维定位�
 FAST-LIO上游源码位于 [third_party/ros/](../../../third_party/README.md)，本项目GICP实现位于 [g1_navigation/](../../g1_navigation/README.md)。输入话题、TF关系及雷达安装外参见[设计原理](../../../设计原理.md#2-定位与坐标系)，日常定位与初始位姿操作见[主README](../../../README.md#4-实机导航)。本模块不发送运动指令。
 
 GICP静态地图特征在加载时预计算，在线复用附近子图；待处理扫描只保留最新一帧。`/localization_status` 的 `processing_ms`、`input_age_s`、`result_age_s`、`target_points` 和 `submap_rebuilds` 可用于核对处理耗时与数据年龄。修改C++实现后需在运行定位的电脑重新编译并重启；保留原地图文件和时效保护，详见[定位原理](../../../设计原理.md#2-定位与坐标系)。
+
+实机成功匹配后在当前地图目录原子保存 `.localization_pose.json`。同位置重启会自动验证这份猜测，不需要每次打开RViz；机器人被搬到较远位置或初始匹配失败时，仍需提供初始位置。地图更换会使旧猜测失效，详细验证规则见[定位原理](../../../设计原理.md#2-定位与坐标系)。

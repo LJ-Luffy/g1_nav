@@ -304,6 +304,21 @@ TEST_F(PrecisionPlugin, TightGoalTurnsInRoomAndCompensatesTranslationalDrift) {
   finish(map);
 }
 
+TEST_F(PrecisionPlugin, AlignedWorkstationApproachKeepsHeadingUntilArrival) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
+  target(.65,0.,M_PI_2);
+  command(80.,0.,0.,0.,stopped);
+  command(80.1,0.,0.,M_PI_2,stopped);
+  geometry_msgs::msg::Twist c;
+  for(int i=0;i<8;++i) {
+    target(.65,0.,M_PI_2);
+    c=command(80.2+i*.1,.05,0.,M_PI_2-.15,stopped);
+  }
+  EXPECT_GT(c.angular.z,.20);EXPECT_LT(c.linear.y,-.10);
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, FreeGoalContinuesTrackingInsteadOfHoldingAnEarlyTurningAnchor) {
   auto map=tracking();target(.6,0.,M_PI_2);
   geometry_msgs::msg::Twist moving;moving.linear.x=.2;

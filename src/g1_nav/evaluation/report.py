@@ -101,7 +101,18 @@ def build_report(directory, context=None):
             valid = series('pose_valid') == 1
             x, y = series('x_m'), series('y_m')
             x[~valid], y[~valid] = np.nan, np.nan
-            ax.plot(x, y, color='#146b84', linewidth=2, label='定位估计轨迹')
+            # Keep each Action separate, including across missing samples.
+            # Several out-and-back goals otherwise look like one branching path.
+            goal_ids = np.array([row.get('goal_id', '') for row in trace])
+            known_ids = [goal.get('goal_id', '') for goal in goals if goal.get('goal_id')]
+            idle = ~np.isin(goal_ids, known_ids)
+            ax.plot(np.where(idle, x, np.nan), np.where(idle, y, np.nan),
+                    color='#a5adb4', linewidth=1, label='任务间位置' if idle.any() else None)
+            color = '#146b84'
+            for index, goal in enumerate(goals):
+                selected = goal_ids == goal.get('goal_id')
+                ax.plot(np.where(selected, x, np.nan), np.where(selected, y, np.nan),
+                        color=color, linewidth=2, label='定位估计轨迹' if index == 0 else None)
             if is_simulation and any(number(r.get('truth_x_m')) is not None for r in trace):
                 ax.plot(series('truth_x_m'),series('truth_y_m'),color='#36a06b',linewidth=1.5,label='仿真真值轨迹')
             shown_results = set()
@@ -121,6 +132,17 @@ def build_report(directory, context=None):
                                label=label if label not in shown_results else None, zorder=5)
                     shown_results.add(label)
                     ax.annotate(str(index+1), (gx, gy), xytext=(5, 5), textcoords='offset points')
+                else:
+                    # A terminal measurement is not the requested target and
+                    # cannot supply arrival error. Still identify this route.
+                    ex, ey = number(goal.get('end_x_m')), number(goal.get('end_y_m'))
+                    if ex is not None and ey is not None:
+                        label = '结束位置（目标坐标缺失）'
+                        ax.scatter([ex], [ey], marker='o', s=65, facecolors='none',
+                                   edgecolors=color, zorder=5,
+                                   label=label if label not in shown_results else None)
+                        shown_results.add(label)
+                        ax.annotate(str(index+1), (ex, ey), xytext=(5, 5), textcoords='offset points')
             ax.set(xlabel='地图 x / m', ylabel='地图 y / m', title='机器人走过的路线与目标位置')
             plot_x = list(x[np.isfinite(x)])
             plot_y = list(y[np.isfinite(y)])
@@ -134,9 +156,9 @@ def build_report(directory, context=None):
                 ax.set_xlim(min(plot_x)-padding, max(plot_x)+padding)
                 ax.set_ylim(min(plot_y)-padding, max(plot_y)+padding)
             ax.set_aspect('equal', adjustable='box')
-            ax.legend(loc='best')
+            ax.legend(loc='upper left', bbox_to_anchor=(1.02, 1), borderaxespad=0, fontsize=9)
             ax.grid(alpha=0.15)
-            save(fig, '蓝线：定位估计轨迹；绿线：仿真真值轨迹（如有）。编号对应目标结果表，路径空白处表示定位数据缺失。')
+            save(fig, '蓝线为各目标的定位估计轨迹，往返路线会重叠；灰线为任务间位置，编号对应目标结果表。空心圆仅表示任务结束位置（目标坐标缺失），不作为到达精度依据；路径空白表示任务切换或定位数据缺失。仿真真值轨迹另见图例。')
 
             # User-facing speed: one readable trend. Instantaneous gait motion
             # belongs in diagnostics, not on top of the navigation estimate.

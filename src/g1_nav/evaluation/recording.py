@@ -397,8 +397,10 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                 target = p.x, p.y, heading(message.pose.orientation)
                 if not all(number(value) is not None for value in target):
                     return
-                stamp = stamp_seconds(message.header.stamp) or self.ros_time()
-                self.metrics.target(target, stamp)
+                # A fixed map goal is a request, not a sensor measurement.
+                # Match on this host's receipt clock: RViz's computer may be
+                # ahead of the Nav2 server while its clock is being corrected.
+                self.metrics.target(target, self.ros_time())
             except ValueError:
                 pass
 
