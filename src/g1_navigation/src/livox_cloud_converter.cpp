@@ -273,11 +273,13 @@ class NearFieldSupport {
       // Body/core returns remain valid bounded clearing rays, but cannot
       // establish that a neighbouring EXTERNAL weak return is an obstacle.
       if(self_return(filter,sensor,f,height))continue;
-      // Never let this denoiser suppress an external return already inside
-      // the existing physical-model uncertainty band (2 cm on this G1).
-      // Preserve immediate marking/protection, without using this ambiguous
-      // measurement to corroborate other weak points.
-      if(inside_core(base.x(),base.y(),filter.footprint,filter.self_padding))continue;
+      // Use the same acquisition-time core as self_return. Deskew describes
+      // a stationary WORLD return, not a body-attached one: gait motion must
+      // not move an external weak speckle into the immediate-protection band
+      // and thereby exempt it from confirmation. Actual near-contact returns
+      // retain immediate protection and cannot corroborate other weak points.
+      const auto contact=filter.sensor_to_core.value_or(filter.sensor_to_base)*sensor;
+      if(inside_core(contact.x(),contact.y(),filter.footprint,filter.self_padding))continue;
       const auto world=filter.motion.end_in_odom*aligned;
       if(p.reflectivity<=2 && range<tracking_min_range)candidates.push_back(cloud->size());
       cloud->emplace_back(world.x(),world.y(),world.z());originals.push_back(i);

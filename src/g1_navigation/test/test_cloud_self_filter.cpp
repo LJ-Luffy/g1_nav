@@ -160,6 +160,36 @@ TEST(NearFieldSupport, ExternalNearContactPointRetainsImmediateProtection) {
   EXPECT_EQ(support.apply(scan,f,.5).rejected,0u);EXPECT_EQ(f.valid_returns[0],1);
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,1u);
 }
+TEST(NearFieldSupport, RecordedGaitDeskewCannotExemptExternalWeakReturns) {
+  // Six accepted returns from the closed manual door recording. Acquisition
+  // Y lies outside the 22.5+2 cm core, but gait deskew moves it inside.
+  const std::array<std::array<double,6>,6> samples{{
+    {{.027,-.246,.204,.0071,.2445,1.0605}},
+    {{-.021,-.260,.207,-.0541,.2421,1.0653}},
+    {{.015,.263,.214,-.0270,-.2430,1.0591}},
+    {{.018,-.261,.215,-.0256,.2408,1.0544}},
+    {{.036,.269,.226,-.0032,-.2402,1.0470}},
+    {{.021,.250,.206,-.0031,-.2422,1.0636}}
+  }};
+  for(const auto& p:samples) {
+    auto scan=darkPoint(p[0],p[1],p[2]);auto f=nearFilter(10.);
+    tf2::Quaternion q;q.setRPY(M_PI,0.,0.);
+    f.sensor_to_base=f.sensor_to_footprint=tf2::Transform(q,{0.,0.,1.2654});
+    f.sensor_to_core=f.sensor_to_base;
+    const tf2::Vector3 sensor(p[0],p[1],p[2]),aligned(p[3],p[4],p[5]);
+    f.motion.knots={tf2::Transform(tf2::Quaternion::getIdentity(),
+        f.sensor_to_base.inverse()*aligned-sensor)};
+    ASSERT_FALSE(self_return(f,sensor,0.,1.));
+    ASSERT_TRUE(inside_core(aligned.x(),aligned.y(),f.footprint,f.self_padding));
+    validMask(scan,f);NearFieldSupport support;
+    EXPECT_EQ(support.apply(scan,f,.5).rejected,1u);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+    // The same geometry with an ordinary signal is still an immediate hit.
+    scan.points[0].reflectivity=10;validMask(scan,f);NearFieldSupport bright;
+    EXPECT_EQ(bright.apply(scan,f,.5).rejected,0u);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,1u);
+  }
+}
 TEST(NearFieldSupport, MovingDarkSurfaceIsNotForcedToWaitForTemporalConfirmation) {
   NearFieldSupport support;
   for(int frame=0;frame<3;++frame) {

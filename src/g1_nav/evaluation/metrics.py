@@ -261,7 +261,8 @@ def command_snapshot(data, age, rates):
                output_reason=data.get('output_reason'),
                _no_motion_s=data.get('requested_without_motion_s', 0))
     diagnostic = data.get('control_diagnostics') or {}
-    for key in ('nav2_zero_count', 'fsm_id', 'fsm_age_s', 'fsm_read_code'):
+    for key in ('nav2_zero_count', 'fsm_id', 'fsm_age_s', 'fsm_read_code',
+                'gate_compute_ms', 'gate_tick_gap_ms'):
         row[key] = diagnostic.get(key)
     for key in ('send_hz', 'send_count', 'call_max_ms', 'send_max_gap_ms', 'error_count',
                 'approval_timeout_stops'):

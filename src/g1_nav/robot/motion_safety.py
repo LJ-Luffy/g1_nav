@@ -130,7 +130,7 @@ def inside_padded_polygon(points, polygon, padding):
         length_sq = float(edge @ edge)
         if length_sq < 1e-12:
             continue
-        fraction = np.clip((points - a) @ edge / length_sq, 0, 1)
+        fraction = np.clip(np.einsum('ij,j->i', points-a, edge) / length_sq, 0, 1)
         delta = points - a - fraction[:, None] * edge
         close |= np.einsum('ij,ij->i', delta, delta) <= padding * padding
         if abs(edge[1]) > 1e-12:
@@ -146,7 +146,7 @@ def polygon_clearance(points, polygon):
     for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
         edge = b-a; length = float(edge@edge)
         if length < 1e-12: continue
-        fraction = np.clip((points-a)@edge/length, 0., 1.)
+        fraction = np.clip(np.einsum('ij,j->i', points-a, edge)/length, 0., 1.)
         delta = points-a-fraction[:, None]*edge
         distance = np.minimum(distance, np.sqrt(np.einsum('ij,ij->i', delta, delta)))
         if abs(edge[1]) > 1e-12:
@@ -176,6 +176,12 @@ class MotionSafety:
         self.config = config
         self.sensor_rotation, self.sensor_position = sensor_in_base(config)
         self.footprint = np.asarray(config['footprint'], dtype=float)
+        low,high=self.footprint.min(axis=0),self.footprint.max(axis=0)
+        corners={(x,y) for x in (low[0],high[0]) for y in (low[1],high[1])}
+        edges=np.roll(self.footprint,-1,axis=0)-self.footprint
+        self.rectangle_bounds=((low,high) if len(self.footprint)==4 and
+            set(map(tuple,self.footprint))==corners and
+            np.all(np.count_nonzero(edges,axis=1)==1) else None)
         guard = config.get('collision_guard', {})
         self.padding = float(guard.get('padding', 0.06))
         self.reaction_time = float(guard.get('reaction_time', 0.20))
@@ -332,6 +338,15 @@ class MotionSafety:
         return np.where(current>=self.padding,self.padding,
                         np.minimum(current,COLLISION_QUANTIZATION_MARGIN))
 
+    def _inside_body(self, points, padding):
+        # Exact Euclidean dilation of an axis-aligned rectangle, including
+        # rounded corners. Custom/nonrectangular footprints keep the general test.
+        if self.rectangle_bounds is None:
+            return inside_padded_polygon(points,self.footprint,padding)
+        low,high=self.rectangle_bounds
+        delta=np.maximum(np.maximum(low-points,points-high),0.)
+        return np.einsum('ij,ij->i',delta,delta)<=padding*padding
+
     def _sweep_is_free(self, points, velocity, reaction, initial_velocity=None, padding=None,
                        margin_exit=False, record=False):
         if not len(points):
@@ -351,7 +366,7 @@ class MotionSafety:
         target = np.asarray(velocity, dtype=float)
         velocity = np.asarray(velocity if initial_velocity is None else initial_velocity, dtype=float).copy()
         if not np.any(np.abs(velocity) > 1e-8) and not np.any(np.abs(target) > 1e-8):
-            hit=inside_padded_polygon(points, self.footprint, padding)
+            hit=self._inside_body(points,padding)
             if record and hit.any():
                 at=int(np.flatnonzero(hit)[0])
                 self.observation.update(blocking_point_xy=points[at].round(4).tolist(),
@@ -360,18 +375,24 @@ class MotionSafety:
                     minimum_gap_m=float(polygon_clearance(points[at:at+1],self.footprint)[0]),
                     reference_gap_m=float(padding))
             return not hit.any()
-        for index, (x, y, yaw) in enumerate(self._stopping_poses(target, reaction, initial_velocity)):
-            cosine, sine = math.cos(yaw), math.sin(yaw)
-            relative = points - [x, y]
-            local = relative @ np.array([[cosine, -sine], [sine, cosine]])
-            hit=inside_padded_polygon(local, self.footprint, padding)
+        # Same 25 ms poses and every original point, checked in small batches.
+        # Avoid hundreds of tiny NumPy/polygon calls per velocity proposal;
+        # bounded batches retain early rejection for dense nearby obstacles.
+        poses=np.asarray(list(self._stopping_poses(target,reaction,initial_velocity)))
+        for offset in range(0,len(poses),8):
+            batch=poses[offset:offset+8]
+            cosine=np.cos(batch[:,2,None]);sine=np.sin(batch[:,2,None])
+            dx=points[None,:,0]-batch[:,0,None];dy=points[None,:,1]-batch[:,1,None]
+            local=np.stack((dx*cosine+dy*sine,-dx*sine+dy*cosine),axis=-1).reshape(-1,2)
+            hit=self._inside_body(local,padding)
             if hit.any():
                 if record:
-                    at=int(np.flatnonzero(hit)[0])
+                    flat=int(np.flatnonzero(hit)[0]);step,at=divmod(flat,len(points))
+                    x,y,yaw=batch[step]
                     self.observation.update(blocking_point_xy=points[at].round(4).tolist(),
-                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=index==0,
-                        blocking_stage='current_footprint' if index==0 else 'braking_sweep',
-                        minimum_gap_m=float(polygon_clearance(local[at:at+1],self.footprint)[0]),
+                        blocking_pose_xyyaw=[float(x),float(y),float(yaw)],blocking_at_start=offset+step==0,
+                        blocking_stage='current_footprint' if offset+step==0 else 'braking_sweep',
+                        minimum_gap_m=float(polygon_clearance(local[flat:flat+1],self.footprint)[0]),
                         reference_gap_m=float(padding))
                 return False
         return True

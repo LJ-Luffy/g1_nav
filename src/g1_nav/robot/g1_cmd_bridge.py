@@ -87,6 +87,8 @@ class CommandBridge(Node):
         self.last_log_key = None
         self.last_sdk_log = -math.inf
         self.last_status = -math.inf
+        self.last_tick_started = None
+        self.gate_compute_ms = self.gate_tick_gap_ms = 0.0
         self.input_metrics = {}
         self.escape_intent = None
         self.escape_received = -math.inf
@@ -210,7 +212,8 @@ class CommandBridge(Node):
             self.output_stop.wait(max(0., 1.-(time.monotonic()-started)))
 
     def control_diagnostics(self, now):
-        result = dict(nav2_zero_count=self.nav2_zero_count)
+        result = dict(nav2_zero_count=self.nav2_zero_count,
+                      gate_compute_ms=self.gate_compute_ms, gate_tick_gap_ms=self.gate_tick_gap_ms)
         if self.client is not None:
             with self.diagnostics_lock:
                 now = time.monotonic()
@@ -369,6 +372,9 @@ class CommandBridge(Node):
 
     def tick(self):
         started = time.monotonic()
+        self.gate_tick_gap_ms = (0.0 if self.last_tick_started is None else
+                                 1000.*(started-self.last_tick_started))
+        self.last_tick_started = started
         # A watchdog stop is an actual zero command, even when ROS callbacks
         # were stalled. Do not resume from the pre-stop approved velocity.
         with self.output_lock:
@@ -412,6 +418,7 @@ class CommandBridge(Node):
         # 100 ms processing budget; physical SDK approval keeps wall time.
         elapsed=(self.input_now()-now if getattr(self,'simulated_input_clock',False)
                  else time.monotonic()-started)
+        self.gate_compute_ms = 1000.*(time.monotonic()-started)
         if elapsed < 0 or elapsed > 0.10:
             blocked.append('control_processing_timeout')
             output = (0.0, 0.0, 0.0)

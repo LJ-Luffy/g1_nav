@@ -6,6 +6,27 @@
 using namespace g1_navigation::recovery;
 static Grid freeMap();
 
+TEST(IneffectiveCommand, ReseedsOnceBeforeProgressTimeoutWithoutRepeatingOnReplans) {
+  g1_navigation::IneffectiveCommandWindow w;int resets=0;
+  for(int k=0;k<61;++k)
+    resets+=w.update(10.+k*.1,{.004*std::sin(k),0.,.003*std::sin(k)},
+                     {.028,.008,.025},{.004,0.,.002},true);
+  EXPECT_EQ(resets,1);
+  // Genuine displacement starts a new episode; a new command alone does not.
+  EXPECT_FALSE(w.update(16.1,{.04,0.,0.},{.03,0.,0.},{.01,0.,0.},true));
+  EXPECT_FALSE(w.used);
+}
+TEST(IneffectiveCommand, RotationClosingAndMissingSamplesDoNotTriggerReseeding) {
+  for(int scenario=0;scenario<4;++scenario) {
+    g1_navigation::IneffectiveCommandWindow w;
+    for(int k=0;k<50;++k) {
+      const double dt=scenario==3?.4:.1;
+      EXPECT_FALSE(w.update(10.+k*dt,{0.,0.,scenario==0?k*.02:0.},
+          {.03,0.,scenario==0?.2:0.},{scenario==1?.04:0.,0.,scenario==0?.2:0.},scenario!=2));
+    }
+  }
+}
+
 TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection) {
   EscapeAttempts budget;
   EXPECT_TRUE(budget.available(2,10.));

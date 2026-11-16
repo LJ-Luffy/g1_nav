@@ -1,3 +1,8 @@
+#ifdef G1_MPPI_ALIGNMENT
+#define XTENSOR_USE_XSIMD
+#include <xsimd/xsimd.hpp>
+#define XTENSOR_DEFAULT_ALLOCATOR(T) xsimd::aligned_allocator<T, G1_MPPI_ALIGNMENT>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -8,6 +13,7 @@
 #include <angles/angles.h>
 #include <nav2_core/controller.hpp>
 #include <nav2_core/exceptions.hpp>
+#include <nav2_mppi_controller/controller.hpp>
 #include <nav2_costmap_2d/costmap_filters/filter_values.hpp>
 #include <nav2_costmap_2d/footprint.hpp>
 #include <nav2_util/node_utils.hpp>
@@ -56,7 +62,12 @@ class G1HeadingController final : public nav2_core::Controller {
     if(type!="nav2_mppi_controller::MPPIController"&&
        type!="nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController")
       throw std::runtime_error("Unsupported G1 local controller");
-    primary_=loader_.createUniqueInstance(type);is_mppi_=type=="nav2_mppi_controller::MPPIController";
+    is_mppi_=type=="nav2_mppi_controller::MPPIController";
+    // MPPI is linked for its public reset() API. Construct that native type
+    // directly; nested pluginlib loading would register its factory against
+    // this wrapper library instead of the MPPI library.
+    if(is_mppi_)primary_=std::make_shared<nav2_mppi_controller::MPPIController>();
+    else primary_=loader_.createUniqueInstance(type);
     primary_->configure(parent,name,tf,costmap);
     RCLCPP_INFO(logger_,"Native path and turn control; checked coupled XY/yaw correction in the final 30 cm");
   }
@@ -105,6 +116,18 @@ class G1HeadingController final : public nav2_core::Controller {
     }
     const auto zero=[&]() {geometry_msgs::msg::TwistStamped command;command.header=pose.header;last_command_=command.twist;return command;};
     if(speed_scale_<=0.)return zero();
+    if(ineffective_.update(now,{pose.pose.position.x,pose.pose.position.y,tf2::getYaw(pose.pose.orientation)},
+        {last_command_.linear.x,last_command_.linear.y,last_command_.angular.z},
+        {velocity.linear.x,velocity.linear.y,velocity.angular.z},
+        is_mppi_&&distance>approach_distance_)) {
+      // Recompute through native MPPI and all its critics. No minimum-speed
+      // injection, progress-checker reset, BT wait, or new recovery action.
+      auto* mppi=dynamic_cast<nav2_mppi_controller::MPPIController*>(primary_.get());
+      if(mppi) {
+        mppi->reset();primary_->setPlan(path_);
+        RCLCPP_WARN(logger_,"Small commands produced no pose progress for 2 s; reseeding MPPI once");
+      }
+    }
     if(is_mppi_&&!path_.poses.empty()) {
       const double approach=distance>=approach_distance_?1.:
           std::clamp(std::max(distance/approach_distance_,std::min(.6,yaw/.8)),.40,1.);
@@ -343,7 +366,7 @@ class G1HeadingController final : public nav2_core::Controller {
               recovery::poseFree(grid,body,x,y,yaw);}))return false;
     return true;
   }
-  void resetTask() {prealigning_=false;prealigned_=false;stopping_=false;stand_.reset();}
+  void resetTask() {prealigning_=false;prealigned_=false;stopping_=false;stand_.reset();ineffective_.reset();}
   std::mutex mutex_;
   pluginlib::ClassLoader<nav2_core::Controller> loader_{"nav2_core","nav2_core::Controller"};
   nav2_core::Controller::Ptr primary_;
@@ -353,6 +376,7 @@ class G1HeadingController final : public nav2_core::Controller {
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
   std::vector<recovery::Point> body_;
   geometry_msgs::msg::Twist last_command_;
+  IneffectiveCommandWindow ineffective_;
   geometry_msgs::msg::PoseStamped prealign_pose_;
   std::optional<geometry_msgs::msg::PoseStamped> stand_;
   nav_msgs::msg::Path path_;

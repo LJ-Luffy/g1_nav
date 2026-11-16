@@ -44,6 +44,33 @@ struct ArrivalWindow {
   }
 };
 
+// One optimizer reseed per stationary episode. A normal replan must not keep
+// postponing it, nor may repeated reseeds replace the existing progress timeout.
+struct IneffectiveCommandWindow {
+  ArrivalWindow window;
+  std::array<double,3> anchor{};
+  bool have_anchor=false,used=false;
+  void reset() {window.reset();have_anchor=used=false;}
+  bool update(double now,const std::array<double,3>& pose,
+      const std::array<double,3>& requested,const std::array<double,3>& measured,bool transit) {
+    if(!transit||!std::isfinite(now)) {reset();return false;}
+    for(const auto& values:{pose,requested,measured})
+      for(double v:values)if(!std::isfinite(v)){reset();return false;}
+    if(std::isfinite(window.previous)&&(now<window.previous||now-window.previous>.25))reset();
+    const double turn=pose[2]-anchor[2];
+    if(!have_anchor||std::hypot(pose[0]-anchor[0],pose[1]-anchor[1])>.02||
+       std::abs(std::atan2(std::sin(turn),std::cos(turn)))>.06) {
+      reset();anchor=pose;have_anchor=true;
+    }
+    const double speed=std::hypot(requested[0],requested[1]);
+    const bool ineffective=speed<=.06&&std::abs(requested[2])<=.08&&
+        (speed>.005||std::abs(requested[2])>.01)&&
+        std::hypot(measured[0],measured[1])<.02&&std::abs(measured[2])<.05;
+    if(window.update(ineffective,now,2.)&&!used){used=true;return true;}
+    return false;
+  }
+};
+
 // Predict one controller/transport reaction interval and a full stop. The
 // caller supplies the actual padded footprint check, including unknown cells.
 // Check measured, queued and proposed velocities separately at the call site.

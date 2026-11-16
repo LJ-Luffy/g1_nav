@@ -221,6 +221,24 @@ TEST_F(PrecisionPlugin, NativeTrackingCrossesANarrowDoorWithDelayAndLowSpeedAtte
   EXPECT_TRUE(reached);EXPECT_LT(std::hypot(x-1.2,y),.05);finish(map);
 }
 
+TEST_F(PrecisionPlugin, StationaryLowSpeedReseedKeepsPlanAndExternalLimit) {
+  auto map=tracking();target(.9,0.,0.);controller->setSpeedLimit(6.,true);
+  geometry_msgs::msg::Twist stopped;
+  for(int k=0;k<45;++k) {
+    // Frequent route refreshes with an unchanged goal must not erase the
+    // stationary-response window. Exercise the real native reset() path.
+    if(k%10==0)target(.9,0.,0.);
+    const auto v=command(100.+k*.1,0.,0.,0.,stopped);
+    EXPECT_TRUE(std::isfinite(v.linear.x+v.linear.y+v.angular.z));
+    // Native temporal filtering can overshoot a 0.03 m/s cap by a few mm/s;
+    // a reset must not restore the unscaled 0.5 m/s constraint instead.
+    EXPECT_LE(std::abs(v.linear.x),.04);
+    EXPECT_LE(std::abs(v.linear.y),.025);
+    EXPECT_LE(std::abs(v.angular.z),.04);
+  }
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, ConfiguredFiveCentimetreGoalDoesNotHideASmallerArrivalCircle) {
   auto map=tracking();target();bool reached=false;
   for(int i=0;i<=10;++i) {

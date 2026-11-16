@@ -117,11 +117,13 @@ class SdkDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(dry['sdk_send_hz'])
         data=dict(control_diagnostics=dict(fsm_id=801,fsm_age_s=.2,fsm_read_code=0,
                   send_hz=19.5,send_count=30,call_max_ms=7.,send_max_gap_ms=55.,error_count=0,
-                  nav2_zero_count=5),output_reason='nav2_zero')
+                  nav2_zero_count=5,gate_compute_ms=12.,gate_tick_gap_ms=52.),output_reason='nav2_zero')
         row=command_snapshot(data,0.,{})
         summary=control_diagnostics_summary([dry,row])
         self.assertEqual(summary['fsm_ids'],[801])
         self.assertEqual(summary['nav2_zeros'],5)
+        self.assertEqual(row['gate_compute_ms'],12.)
+        self.assertEqual(row['gate_tick_gap_ms'],52.)
         self.assertFalse(navigation_fault(row,'controller'))
         self.assertIsNone(control_diagnostics_summary([dict(t_s=0)])['sdk_hz'])
         expired=command_snapshot(data,2.,{})
@@ -140,6 +142,7 @@ class BridgePipelineTests(unittest.TestCase):
         node.diagnostics_lock=threading.Lock();node.send_metrics=SdkSendMetrics()
         node.safe_output=((.3,0.,0.),time.monotonic()-1.)
         node.output_reason='motion';node.sdk_code=None;node.output_epoch=0
+        node.last_tick_started=None;node.gate_compute_ms=node.gate_tick_gap_ms=0.
         node.get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=int(time.monotonic()*1e9)))
         return node
 
@@ -638,6 +641,37 @@ class ReadableReportTests(unittest.TestCase):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_rectangle_shortcut_preserves_round_corners_and_custom_footprints(self):
+        from g1_nav.robot.motion_safety import inside_padded_polygon
+        rng=np.random.default_rng(1207)
+        for polygon in ([[.1,.225],[.1,-.225],[-.1,-.225],[-.1,.225]],
+                        [[.2,.3],[.2,-.1],[-.1,-.1],[-.1,.3]],
+                        [[.2,.2],[.2,-.2],[-.2,-.2],[0.,0.]]):
+            safety=MotionSafety(expand_config({'footprint':polygon}))
+            points=np.vstack((rng.uniform(-.5,.5,(1000,2)),polygon))
+            for padding in (0.,.06,.075):
+                np.testing.assert_array_equal(safety._inside_body(points,padding),
+                    inside_padded_polygon(points,np.asarray(polygon),padding))
+
+    def test_batched_sweep_preserves_pose_checks_and_first_collision(self):
+        from g1_nav.robot.motion_safety import inside_padded_polygon
+        rng=np.random.default_rng(1206)
+        safety=self.safety()
+        for n in (1,17,300):
+            for command in ((.3,.1,.4),(-.2,.1,-.5),(.01,0.,0.)):
+                points=rng.uniform(-.8,.8,(n,2));measured=(.2,-.04,.1)
+                expected=None
+                for index,(x,y,yaw) in enumerate(safety._stopping_poses(command,.28,measured)):
+                    c,s=math.cos(yaw),math.sin(yaw)
+                    local=(points-[x,y])@np.array([[c,-s],[s,c]])
+                    hit=inside_padded_polygon(local,safety.footprint,.06)
+                    if hit.any():expected=(index,(x,y,yaw),int(np.flatnonzero(hit)[0]));break
+                free=safety._sweep_is_free(points,command,.28,measured,padding=.06,record=True)
+                self.assertEqual(free,expected is None)
+                if expected is not None:
+                    np.testing.assert_allclose(safety.observation['blocking_pose_xyyaw'],expected[1],atol=1e-12)
+                    np.testing.assert_allclose(safety.observation['blocking_point_xy'],points[expected[2]].round(4))
+
     def test_tilt_cannot_project_a_high_clear_obstacle_into_the_planar_body(self):
         for roll,pitch,point in [(0.,6.,[.25,0.,1.2]),(-6.,0.,[0.,.4,1.2])]:
             with self.subTest(roll=roll,pitch=pitch):
