@@ -426,18 +426,21 @@ class CanEscape final : public BT::StatefulActionNode {
     const double pose_age=(node_->now()-rclcpp::Time(pose.header.stamp)).seconds();
     if(pose_age<-.2||pose_age>.2)return deny("脱困查询期间位姿过时");
     const double x=pose.pose.position.x,y=pose.pose.position.y,yaw=tf2::getYaw(pose.pose.orientation);
-    recovery::Point goal{x,y};geometry_msgs::msg::PoseStamped requested,transformed;
+    recovery::Point goal{x,y};double goal_yaw=std::numeric_limits<double>::quiet_NaN();
+    geometry_msgs::msg::PoseStamped requested,transformed;
     if((config().blackboard->get("g1_escape_route_goal",requested)||config().blackboard->get("goal",requested))&&
        !requested.header.frame_id.empty()) {
       // The goal is fixed in map, not a historical odom pose. A task may live
       // longer than TF's cache; transform with the current map-to-odom link.
       requested.header.stamp.sec=0;requested.header.stamp.nanosec=0;
-      if(nav2_util::transformPoseInTargetFrame(requested,transformed,*tf_,"odom",.1))
+      if(nav2_util::transformPoseInTargetFrame(requested,transformed,*tf_,"odom",.1)) {
         goal={transformed.pose.position.x,transformed.pose.position.y};
+        goal_yaw=tf2::getYaw(transformed.pose.orientation);
+      }
     }
     if(!candidates_ready_) {
       std::string reason;
-      choices_=recovery::escapeCandidates(grid,body_,padded_,x,y,yaw,goal,&reason);
+      choices_=recovery::escapeCandidates(grid,body_,padded_,x,y,yaw,goal,&reason,goal_yaw);
       if(choices_.empty()) {
         if(reason=="clear_start")return deny("当前位置附近无占据障碍，等待路线或目标解除阻挡，不执行无目的短移");
         if(reason=="unknown_start")return deny("当前位置的机身范围包含未知区域，保留目标等待有效地图");

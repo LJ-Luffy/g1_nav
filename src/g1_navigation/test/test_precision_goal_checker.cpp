@@ -296,26 +296,52 @@ TEST_F(PrecisionPlugin, TightGoalTurnsInRoomAndCompensatesTranslationalDrift) {
   // not fit beside the wall, while the current pose has room to turn safely.
   for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
   target(.65,0.,M_PI/2);
-  const auto begin=command(80.,0.,0.,0.,stopped);
+  const auto begin=command(80.,.5,0.,0.,stopped);
   EXPECT_GT(begin.angular.z,0.);
   geometry_msgs::msg::Twist drift;drift.linear.x=.035;drift.angular.z=.05;
-  const auto compensate=command(80.1,.02,.01,.01,drift);
+  const auto compensate=command(80.1,.52,.01,.01,drift);
   EXPECT_LT(compensate.linear.x,0.);EXPECT_GT(compensate.angular.z,0.);
   finish(map);
 }
 
 TEST_F(PrecisionPlugin, AlignedWorkstationApproachKeepsHeadingUntilArrival) {
   auto map=tracking();auto* grid=map->getCostmap();
-  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
-  target(.65,0.,M_PI_2);
-  command(80.,0.,0.,0.,stopped);
-  command(80.1,0.,0.,M_PI_2,stopped);
+  // A narrow entrance really requires final-heading alignment while the
+  // goal is still a metre away. Do not turn back into its sides on replans.
+  for(unsigned x=50;x<80;++x){grid->setCost(x,34,254);grid->setCost(x,45,254);}
+  target(1.2,0.,M_PI_2);
+  const auto begin=command(80.,.20,0.,0.,stopped);
+  EXPECT_GT(begin.angular.z,0.);EXPECT_NEAR(begin.linear.x,0.,1e-6);
+  command(80.1,.20,0.,M_PI_2,stopped);
   geometry_msgs::msg::Twist c;
   for(int i=0;i<8;++i) {
-    target(.65,0.,M_PI_2);
-    c=command(80.2+i*.1,.05,0.,M_PI_2-.15,stopped);
+    target(1.2,0.,M_PI_2);
+    c=command(80.2+i*.1,.25,0.,M_PI_2-.15,stopped);
   }
   EXPECT_GT(c.angular.z,.20);EXPECT_LT(c.linear.y,-.10);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, EntryDecisionIncludesTheMeasuredStoppingDistance) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned x=50;x<80;++x){grid->setCost(x,35,254);grid->setCost(x,44,254);}
+  target(1.2,0.,M_PI_2);
+  // At x=.1 a stationary robot can still advance; at 0.2 m/s its
+  // stopping anchor is x=.16, the last safe turning region.
+  geometry_msgs::msg::Twist moving;moving.linear.x=.2;
+  const auto c=command(80.,.1,0.,0.,moving);
+  EXPECT_NEAR(c.angular.z,.05,1e-6);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, DistantTightStandDoesNotStartALongSidewaysApproach) {
+  auto map=tracking();auto* grid=map->getCostmap();
+  for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(69,y,254);
+  target(1.2,0.,M_PI_2);
+  geometry_msgs::msg::Twist c;
+  for(int i=0;i<4;++i)c=command(80.+.1*i,0.,0.,0.,stopped);
+  EXPECT_GT(c.linear.x,.05);
+  EXPECT_LT(std::abs(c.angular.z),.15);
   finish(map);
 }
 
@@ -363,10 +389,10 @@ TEST_F(PrecisionPlugin, ConstrainedPrealignmentLeavesYawRoomAfterChoosingAStand)
   auto map=tracking();auto* grid=map->getCostmap();
   for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
   target(.72,0.,.10);
-  command(80.,.2,0.,.7,stopped);
+  command(80.,.55,0.,.7,stopped);
   // The selected heading uses 0.05 rad of the 0.1 rad arrival tolerance.
   // Another 0.05 rad turn error would consume the entire remaining margin.
-  const auto c=command(80.1,.2,0.,.09,stopped);
+  const auto c=command(80.1,.55,0.,.09,stopped);
   EXPECT_NEAR(c.linear.x,0.,1e-6);EXPECT_NEAR(c.linear.y,0.,1e-6);
   EXPECT_LT(c.angular.z,-.05);
   finish(map);

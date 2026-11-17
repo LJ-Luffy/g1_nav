@@ -137,7 +137,10 @@ class G1HeadingController final : public nav2_core::Controller {
         // Keep the requested endpoint as the arrival reference. Only the
         // closing command aims at a nearby stand when its centre cannot fit.
         const double yaw_tolerance=std::abs(tf2::getYaw(tolerance.orientation));
-        if(distance<=goal_distance_)stand_=goalStand(path_.poses.back(),tolerance.position.x,yaw_tolerance);
+        // Look one body diameter beyond the existing closing region. Entry
+        // still requires a free turn and the complete final-heading segment.
+        const double entry_distance=goal_distance_+2*costmap_->getLayeredCostmap()->getCircumscribedRadius();
+        if(distance<=entry_distance)stand_=goalStand(path_.poses.back(),tolerance.position.x,yaw_tolerance);
         const double stand_offset=stand_?std::hypot(
             stand_->pose.position.x-path_.poses.back().pose.position.x,
             stand_->pose.position.y-path_.poses.back().pose.position.y):0.;
@@ -163,8 +166,8 @@ class G1HeadingController final : public nav2_core::Controller {
           stopping_=false;
         }
         if(prealigning_&&closing_yaw<=align_yaw_tolerance) {prealigning_=false;prealigned_=true;}
-        if(!prealigned_&&!prealigning_&&distance<=goal_distance_&&distance>tolerance.position.x&&
-            closing_yaw>2*yaw_tolerance&&rotationNeedsRoom(stand_?*stand_:path_.poses.back(),pose)) {
+        if(!prealigned_&&!prealigning_&&distance<=entry_distance&&distance>tolerance.position.x&&
+            closing_yaw>2*yaw_tolerance) {
           prealign_pose_=pose;
           // Hold the predicted stopping position rather than pulling back to
           // the position at which a moving robot first entered this region.
@@ -173,7 +176,7 @@ class G1HeadingController final : public nav2_core::Controller {
           const double sx=stopping(velocity.linear.x,ax_),sy=stopping(velocity.linear.y,ay_);
           prealign_pose_.pose.position.x+=std::cos(heading)*sx-std::sin(heading)*sy;
           prealign_pose_.pose.position.y+=std::sin(heading)*sx+std::cos(heading)*sy;
-          prealigning_=!rotationNeedsRoom(prealign_pose_,pose,closing_angle);
+          prealigning_=needsPrealignment(prealign_pose_,pose,stand_?*stand_:path_.poses.back());
           if(prealigning_)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
               "Tight goal: align with XY drift feedback before entering the constrained stand");
         }
@@ -297,26 +300,30 @@ class G1HeadingController final : public nav2_core::Controller {
     command.linear.y=std::clamp(command.linear.y,-max_y_*speed_scale_,max_y_*speed_scale_);
     command.angular.z=std::clamp(command.angular.z,-max_yaw_*speed_scale_,max_yaw_*speed_scale_);
   }
-  bool rotationNeedsRoom(geometry_msgs::msg::PoseStamped anchor,
-      const geometry_msgs::msg::PoseStamped& pose,double turn=std::numeric_limits<double>::quiet_NaN()) {
-    auto current=pose;
+  bool needsPrealignment(geometry_msgs::msg::PoseStamped anchor,
+      geometry_msgs::msg::PoseStamped current,geometry_msgs::msg::PoseStamped target) {
     const auto frame=costmap_->getGlobalFrameID();
-    if(anchor.header.frame_id!=frame) {
-      anchor.header.stamp.sec=0;anchor.header.stamp.nanosec=0;
-      if(!nav2_util::transformPoseInTargetFrame(anchor,anchor,*tf_,frame))return true;
+    for(auto* p:{&anchor,&current,&target}) {
+      p->header.stamp=builtin_interfaces::msg::Time();
+      if(p->header.frame_id!=frame&&!nav2_util::transformPoseInTargetFrame(*p,*p,*tf_,frame))return false;
     }
-    if(current.header.frame_id!=frame&&!nav2_util::transformPoseInTargetFrame(pose,current,*tf_,frame))return true;
-    const double start=tf2::getYaw(current.pose.orientation);
-    if(!std::isfinite(turn))turn=angles::shortest_angular_distance(start,tf2::getYaw(anchor.pose.orientation));
     auto* map=costmap_->getCostmap();std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*map->getMutex());
     recovery::Grid grid;grid.width=map->getSizeInCellsX();grid.height=map->getSizeInCellsY();
     grid.resolution=map->getResolution();grid.x=map->getOriginX();grid.y=map->getOriginY();
     grid.occupied=254;grid.unknown=255;grid.cells.assign(map->getCharMap(),map->getCharMap()+grid.width*grid.height);
     std::vector<recovery::Point> body;for(const auto& p:costmap_->getRobotFootprint())body.emplace_back(p.x,p.y);
-    const int n=std::max(1,int(std::ceil(std::abs(turn)/.05)));
-    for(int i=0;i<=n;++i)
-      if(!recovery::poseFree(grid,body,anchor.pose.position.x,anchor.pose.position.y,start+turn*i/n))return true;
-    return false;
+    const double from=tf2::getYaw(current.pose.orientation),to=tf2::getYaw(target.pose.orientation);
+    const double x=anchor.pose.position.x,y=anchor.pose.position.y;
+    const double gx=target.pose.position.x,gy=target.pose.position.y;
+    if(recovery::turnFree(grid,body,gx,gy,from,to)||
+       !recovery::turnFree(grid,body,x,y,from,to)||
+       !recovery::translationFree(grid,body,{x,y},{gx,gy},to))return false;
+    // The outer region is observation only. Keep normal tracking while a
+    // stop two cells farther ahead still leaves room for the complete turn.
+    // Anchor already includes measured reaction and braking displacement.
+    const double distance=std::hypot(gx-x,gy-y);
+    const double fraction=distance>1e-6?std::min(1.,2*grid.resolution/distance):0.;
+    return !recovery::turnFree(grid,body,x+fraction*(gx-x),y+fraction*(gy-y),from,to);
   }
   bool prepareCorrection(const geometry_msgs::msg::PoseStamped& pose,
       const geometry_msgs::msg::Twist& measured,geometry_msgs::msg::Twist& command,

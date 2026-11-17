@@ -241,9 +241,28 @@ inline unsigned escapeSector(double dx,double dy) {
   int sector=int(std::lround(std::atan2(dy,dx)/(M_PI/4)));
   return unsigned((sector+8)%8);
 }
+inline bool turnFree(const Grid& grid,const std::vector<Point>& body,
+                     double x,double y,double from,double to) {
+  const double angle=std::remainder(to-from,2*M_PI);
+  const int count=std::max(1,int(std::ceil(std::abs(angle)/.05)));
+  for(int i=0;i<=count;++i)
+    if(!poseFree(grid,body,x,y,from+angle*i/count))return false;
+  return true;
+}
+// Check the complete fixed-heading connection, including the endpoint.
+inline bool translationFree(const Grid& grid,const std::vector<Point>& body,
+                            Point from,Point to,double yaw) {
+  if(!poseFree(grid,body,from.first,from.second,yaw)||
+     !poseFree(grid,body,to.first,to.second,yaw))return false;
+  const double dx=to.first-from.first,dy=to.second-from.second;
+  const int n=std::max(1,int(std::ceil(std::hypot(dx,dy)/std::min(.025,grid.resolution/2))));
+  for(int i=1;i<n;++i)
+    if(!poseFree(grid,body,from.first+dx*i/n,from.second+dy*i/n,yaw))return false;
+  return true;
+}
 inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<Point>& body,
     const std::vector<Point>& padded,double x,double y,double yaw,Point goal,
-    std::string* reason=nullptr) {
+    std::string* reason=nullptr,double goal_yaw=std::numeric_limits<double>::quiet_NaN()) {
   if(reason)reason->clear();
   if(!grid.valid()||contacts(grid,body,x,y,yaw).unknown) {
     if(reason)*reason="unknown_start";
@@ -279,6 +298,14 @@ inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<P
   std::stable_partition(choices.begin(),choices.end(),[&](const auto& c) {
     return turnFree(grid,padded,x+c.dx,y+c.dy,yaw,
         std::atan2(goal.second-y-c.dy,goal.first-x-c.dx));
+  });
+  // A short exit that can face the goal position may still be unable to
+  // enter its stand. Prefer the shortest exit with a checked final-heading
+  // turn AND connection; retain ordinary exits when no direct entry fits.
+  if(std::isfinite(goal_yaw))std::stable_partition(choices.begin(),choices.end(),[&](const auto& c) {
+    const double ex=x+c.dx,ey=y+c.dy;
+    return translationFree(grid,padded,{ex,ey},goal,goal_yaw)&&
+        turnFree(grid,padded,ex,ey,yaw,goal_yaw);
   });
   if(choices.empty()&&reason)*reason="no_safe_sweep";
   return choices;
@@ -320,14 +347,6 @@ inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Poi
 }
 
 enum class GoalState {Valid, Outside, Unknown, Occupied, FootprintBlocked};
-inline bool turnFree(const Grid& grid,const std::vector<Point>& body,
-                     double x,double y,double from,double to) {
-  const double angle=std::remainder(to-from,2*M_PI);
-  const int count=std::max(1,int(std::ceil(std::abs(angle)/.05)));
-  for(int i=0;i<=count;++i)
-    if(!poseFree(grid,body,x,y,from+angle*i/count))return false;
-  return true;
-}
 // A route may begin with translation at the current body heading. Find the
 // shortest such segment which leaves enough room for its next turn.
 inline Point departureStand(const Grid& grid,const std::vector<Point>& body,

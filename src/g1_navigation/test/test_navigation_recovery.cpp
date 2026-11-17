@@ -277,6 +277,39 @@ TEST(EscapeGeometry, TenCentimetreExitFitsWhenLongerTranslationsHitTheOppositeWa
   EXPECT_LT(choices.front().dx,0.);
 }
 
+TEST(EscapeGeometry, FinalHeadingEntryOutranksShortMovesThatOnlyFaceTheGoal) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(unsigned y=38;y<76;++y) {
+    grid.cells[y*grid.width+33]=254;
+    grid.cells[y*grid.width+46]=254;
+  }
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const Point goal{2.,3.};
+  const auto old=escapeCandidates(grid,body,padded,2.,2.,M_PI_2,goal);
+  ASSERT_FALSE(old.empty());
+  EXPECT_NEAR(std::hypot(old.front().dx,old.front().dy),.1,1e-6);
+  EXPECT_FALSE(turnFree(grid,padded,2.+old.front().dx,2.+old.front().dy,M_PI_2,0.));
+  const auto choices=escapeCandidates(grid,body,padded,2.,2.,M_PI_2,goal,nullptr,0.);
+  ASSERT_FALSE(choices.empty());const auto c=choices.front();
+  EXPECT_GT(std::hypot(c.dx,c.dy),.1);EXPECT_LT(c.dy,-.1);
+  EXPECT_TRUE(escapePathFree(grid,body,padded,2.,2.,M_PI_2,c.dx,c.dy,0.,nullptr,true));
+  EXPECT_TRUE(turnFree(grid,padded,2.+c.dx,2.+c.dy,M_PI_2,0.));
+  EXPECT_TRUE(translationFree(grid,padded,{2.+c.dx,2.+c.dy},goal,0.));
+}
+
+TEST(RecoveryGeometry, FinalHeadingConnectionChecksInteriorObstaclesAndUnknownCells) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  const std::vector<Point> body{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  EXPECT_TRUE(translationFree(grid,body,{1.,2.},{2.,2.},M_PI_2));
+  for(int cost:{254,255}) {
+    grid.cells[grid.index(1.5,2.)]=cost;
+    EXPECT_TRUE(poseFree(grid,body,1.,2.,M_PI_2));
+    EXPECT_TRUE(poseFree(grid,body,2.,2.,M_PI_2));
+    EXPECT_FALSE(translationFree(grid,body,{1.,2.},{2.,2.},M_PI_2));
+  }
+}
+
 TEST(PrecisionArrival, MotionOrPoseExcursionRestartsDwell) {
   g1_navigation::ArrivalWindow w;
   for(int i=0;i<8;++i) EXPECT_FALSE(w.update(true,i*.1,.8));
