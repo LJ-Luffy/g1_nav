@@ -1,26 +1,34 @@
 # 点云、定位与Nav2扩展包
 
-本项目的C++节点、Nav2插件、RViz标点工具及回归测试在此。用户参数入口在 [config/](../../config/README.md)，编译步骤见[工作空间说明](../../docs/build.md#编译)。
+保存本项目C++节点、Nav2插件、RViz标点工具及几何回归测试。输入为雷达、TF、地图和Nav2目标，输出定位、障碍证据、路径、控制指令及状态；最终速度准入位于 [Python实机接口](../g1_nav/robot/README.md)。
 
 | 实现 | 职责 |
 |---|---|
-| `livox_cloud_converter` | 点云转换、自身回波过滤、地面与障碍/清障观测 |
-| `gicp_localizer` | 三维地图匹配、质量检查及map→odom定位 |
-| `G1RoutePlanner` | 包装Smac 2D/NavFn，复核矩形路线并搜索绕路 |
-| `G1HeadingController` | 衔接MPPI/RPP、靠墙目标对齐、小范围位置修正与停稳确认 |
-| `G1MotionCritic` | MPPI自然行走与指令变化软评分；目标位姿使用原生评分 |
-| `G1PrecisionGoalChecker` | 位置、朝向与连续停稳确认 |
-| `g1_navigation_bt` / `G1Escape` | 目标与数据检查、等待，以及多方向短移脱困 |
-| `ConfirmedObstacleLayer` | 实机和仿真共用的障碍标记、清除与动态记忆层 |
-| `Mark Station` | RViz标定位置和朝向，不发送导航目标 |
+| livox_cloud_converter | 点云转换、逐点自身过滤和运动补偿、地面及标障/清障观测 |
+| gicp_localizer | 三维地图匹配、质量检查和map→odom定位 |
+| G1RoutePlanner | 包装Smac 2D/NavFn，矩形路线复核及绕路搜索 |
+| G1HeadingController | 衔接MPPI/RPP，受约束站位对齐、末段修正及刹停衔接 |
+| G1MotionCritic | MPPI行走偏好及跨周期指令变化软评分 |
+| G1PrecisionGoalChecker | 位置、朝向和连续停稳确认 |
+| g1_navigation_bt / G1Escape | 目标、数据检查、等待及受保护的多方向短移脱困 |
+| ConfirmedObstacleLayer | 标记、实测射线清除和有时限动态障碍记忆 |
+| Mark Station | RViz独立标定工具，保存位置和朝向，不提交导航目标 |
 
-当前全局和局部地图均加载ConfirmedObstacleLayer。`ReliableSimulationObstacleLayer` 仍在插件清单中供兼容使用，不是当前默认层；活动参数以生成的nav2.yaml为准。
+## 编译与使用
+
+在**运行导航的电脑、项目根目录**完成依赖及首次完整编译后，修改本包可增量编译：
+
+```bash
+bash scripts/start.sh build --packages-select g1_navigation
+bash scripts/start.sh test
+```
+
+两条命令都不驱动机器人，结果在logs/development。重启建图或导航才能加载新节点和插件，完整构建见 [build.md](../../docs/build.md)，日常参数见 [config](../../config/README.md)。
 
 ## 目录与注册文件
 
-- [src/](src/README.md)：节点、插件源码及共用头文件。
-- `test/`：点云、自身过滤、定位、精调和恢复几何测试。
-- `planners.xml`、`controllers.xml`、`critics.xml`、`behaviors.xml`、`costmap_layers.xml`、`rviz_tools.xml`：插件注册。
-- [CMakeLists.txt](CMakeLists.txt) / [package.xml](package.xml)：构建与依赖。
+- [src/](src/README.md)：节点、插件和共用头文件；[test/](test/)：离线几何与控制回归。
+- [CMakeLists.txt](CMakeLists.txt)、[package.xml](package.xml)：构建与依赖。
+- planners.xml、controllers.xml、critics.xml、behaviors.xml、costmap_layers.xml、rviz_tools.xml：插件注册，与对应实现配套维护。
 
-检测到Gazebo开发库时，也编译 [gazebo_visuals.cpp](src/simulation/gazebo_visuals.cpp) 外观插件。模块关系、门槛与依据见[设计原理](../../设计原理.md)，本README只说明包的组成。
+全局、局部地图默认均使用ConfirmedObstacleLayer；ReliableSimulationObstacleLayer仅为兼容保留。活动参数以生成的nav2.yaml为准，模块关系、算法和保护门槛见 [设计原理](../../设计原理.md)。

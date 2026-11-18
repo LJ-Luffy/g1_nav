@@ -587,9 +587,22 @@ class ReadableReportTests(unittest.TestCase):
             context=dict(mode='mujoco',hardware={'simulation':{
                 'scene_dimensions':{'length_front_m':22.25,'corridor_width_m':2.95},'dimension_basis':'PCD原始尺度'}})
             page=build_report(directory,context).read_text()
-            for value in ('11.49 m','实验室前侧净长 22.25 m','走廊净宽 2.95 m','仿真 80.0 s'):
+            for value in ('11.49 m','实验室前侧净长 22.25 m','走廊净宽 2.95 m',
+                          '现实 187.0 s','仿真 80.0 s','实时倍率 0.43×'):
                 self.assertIn(value,page)
             self.assertEqual(original,(directory/'goals.csv').read_bytes())
+
+    def test_position_and_heading_choose_measurement_sources_independently(self):
+        from g1_nav.evaluation.report import goal_table
+        goal = dict(result='succeeded', position_error_m=.02, yaw_error_deg=2.5)
+        for is_simulation, observed, source in (
+            (True, dict(truth_position_error_m=.033), '仿真真值'),
+            (False, dict(manual_position_error_cm=3.3), '独立实测'),
+        ):
+            with self.subTest(source=source):
+                page, _ = goal_table([{**goal, **observed}], {}, is_simulation)
+                self.assertIn(f'<td data-label="位置误差"><strong>3.3 cm</strong><small>{source}</small>', page)
+                self.assertIn('<td data-label="朝向误差"><strong>2.5°</strong><small>定位估计</small>', page)
 
     def test_report_shows_this_runs_door_seed_and_states(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1124,9 +1137,9 @@ class EvaluationReportTests(unittest.TestCase):
         self.assertAlmostEqual(row['end_localization_error_m'],.02)
 
     def test_physics_contact_is_failure_even_if_action_has_no_terminal_status(self):
-        for mode,reason,obstacle in [('mujoco','pedestrian_contact','person_1'),('gazebo','obstacle_contact','chair')]:
-            with self.subTest(mode=mode):
-                writer=self.Writer();m=Metrics(expand_config({}),mode,0.,writer,start_mono=100.)
+        for reason,obstacle in [('pedestrian_contact','person_1'),('obstacle_contact','chair')]:
+            with self.subTest(reason=reason):
+                writer=self.Writer();m=Metrics(expand_config({}),'mujoco',0.,writer,start_mono=100.)
                 m.status('navigate_to_pose',[('a',0.,2)],100.,0.)
                 m.diagnostic('controller_server','Optimizer fail to compute path',100.8)
                 m.simulation_failure(dict(failed=True,reason=reason,
@@ -1199,6 +1212,32 @@ class EvaluationReportTests(unittest.TestCase):
             add_failure_evidence(goals,d,{})
             self.assertEqual(goals[0]['failure_source'],'recovery_status')
             self.assertIn('安全站位',goals[0]['failure_reason'])
+
+    def test_wireless_report_uses_lossless_trace_and_terminal_evidence(self):
+        import gzip
+        from unittest.mock import patch
+        from g1_nav.evaluation.recording import compress_trace
+
+        with tempfile.TemporaryDirectory(dir=Path('logs/development').resolve()) as d:
+            folder = Path(d)
+            (folder/'goals.csv').write_text('goal_id,result,start_s,end_s\na,failed,0,12\n')
+            trace = folder/'trace.csv'
+            trace.write_bytes(b't_s,goal_id,recovery_state\r\n11.8,a,goal_cannot_fit\r\n')
+            raw = trace.read_bytes()
+            with patch('g1_nav.evaluation.recording.gzip.open', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    compress_trace(folder)
+            self.assertEqual(trace.read_bytes(), raw)
+            compress_trace(folder)
+            zipped = folder/'trace.csv.gz'
+            self.assertEqual(gzip.decompress(zipped.read_bytes()), raw)
+            self.assertFalse(trace.exists())
+            page = build_report(folder, dict(mode='hardware', finished_at='2026-11-17',
+                                             wireless_session='test')).read_text()
+            self.assertIn('PC2 无线', page)
+            self.assertIn('href="trace.csv.gz"', page)
+            self.assertIn('安全站位', page)
+            self.assertEqual(gzip.decompress(zipped.read_bytes()), raw)
 
     def test_logs_are_clues_and_unrelated_warnings_are_not_causes(self):
         goals=[dict(goal_id='a',result='failed',start_s='0',end_s='10'),

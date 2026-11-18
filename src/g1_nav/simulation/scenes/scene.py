@@ -66,7 +66,7 @@ def add_objects(world, entries, assets):
             BUILDERS[kind](world, **parameters)
 
 
-def add_lab(world, scene=None, moving=True, include_people=True, assets=None, backend='gazebo'):
+def add_lab(world, scene=None, include_people=True, assets=None):
     scene = get_scene() if scene is None else scene
     layout = load_layout(scene['name'])
     if scene['name'] == '305':
@@ -80,4 +80,4 @@ def add_lab(world, scene=None, moving=True, include_people=True, assets=None, ba
             objects._marking(world, f'workstation_{i}', x, y, .45, .035, (.18, .48, .58, 1.))
     if include_people:
         for person in scene['people']:
-            objects._person(world, person, moving)
+            objects._person(world, person)

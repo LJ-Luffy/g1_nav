@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -5,6 +6,7 @@ import signal
 import shlex
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -114,7 +116,10 @@ class WirelessTests(unittest.TestCase):
                 self.assertNotIn('navigation_session', str(record.call_args.args[1]))
                 self.assertEqual(wireless.latest_session(), 'navigation_session')
                 wireless.view()
-                self.assertEqual(record.call_args.args[1], logs / 'navigation_session/computer/rviz')
+                first_view = record.call_args.args[1]
+                self.assertEqual(first_view.parent, logs / 'navigation_session/computer/rviz')
+                wireless.view()
+                self.assertNotEqual(record.call_args.args[1], first_view)
 
     def test_profile_contains_local_and_remote_discovery_without_robot_ethernet(self):
         root = ET.fromstring(wireless.profile('192.168.1.22', '192.168.1.20'))
@@ -143,8 +148,14 @@ class WirelessTests(unittest.TestCase):
             root = Path(folder); (root / 'config').mkdir()
             (root / 'config/hardware.yaml').write_text('dds: {navigation: cyclonedds}\n')
             (root / 'config/camera.yaml').write_text('enable_depth: false\n')
+            def emit_logs(command, directory, env):
+                (directory/'console.log').write_bytes(b'remote console\r\n')
+                ros = Path(env['ROS_LOG_DIR'])
+                ros.mkdir()
+                (ros/'test.log').write_bytes(b'ROS logging record\n')
+                return 0
             with patch.object(wireless, 'ROOT', root), patch.object(wireless, 'LOGS', root / 'logs/wireless'), \
-                    patch.object(wireless, 'record_process', return_value=0) as record:
+                    patch.object(wireless, 'record_process', side_effect=emit_logs) as record:
                 wireless.remote_record('session', ['enable_motion:=true', 'evaluation:=false', 'camera:=true'])
                 command, directory, env = record.call_args.args
                 self.assertIn('navigation', command)
@@ -155,6 +166,31 @@ class WirelessTests(unittest.TestCase):
                 self.assertTrue((directory / 'hardware.yaml').is_file())
                 self.assertEqual(json.loads((directory / 'session.json').read_text())['returncode'], 0)
                 self.assertEqual(env['ROS_LOG_DIR'], str(directory / 'ros'))
+                self.assertEqual(env['G1_WIRELESS_SESSION'], 'session')
+                with tarfile.open(directory/'diagnostics.tar.gz', 'r:gz') as archive:
+                    self.assertEqual(archive.extractfile('console.log').read(), b'remote console\r\n')
+                    self.assertEqual(archive.extractfile('ros/test.log').read(), b'ROS logging record\n')
+                self.assertFalse((directory/'console.log').exists())
+                self.assertFalse((directory/'ros').exists())
+
+    def test_local_start_records_ssh_errors_without_duplicating_remote_stdout(self):
+        with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:
+            root = Path(folder)
+            settings = root/'wireless.yaml'
+            settings.write_text('pc2: unitree@192.168.1.20\n')
+            config = dict(pc2='unitree@192.168.1.20', project='/home/unitree/g1_nav', container='g1-nav')
+            error = b'initial diagnostics\n' * 5000 + b'Connection to PC2 closed.\n'
+            with patch.object(wireless, 'SETTINGS', settings), patch.object(wireless, 'LOGS', root/'logs'), \
+                    patch.object(wireless.subprocess, 'Popen') as popen, patch.object(wireless, 'fetch', return_value=0), \
+                    patch.object(wireless.sys, 'stderr', io.TextIOWrapper(io.BytesIO())):
+                popen.return_value.stderr = io.BytesIO(error)
+                popen.return_value.wait.return_value = 0
+                self.assertEqual(wireless.start(config, []), 0)
+                self.assertEqual(popen.call_args.kwargs, {'stderr': subprocess.PIPE})
+                local = wireless.session_directory(wireless.latest_session())/'computer'
+                self.assertEqual((local/'ssh.log').read_bytes(), error[-wireless.SSH_LOG_LIMIT:])
+                self.assertFalse((local/'console.log').exists())
+                self.assertEqual(json.loads((local/'session.json').read_text())['returncode'], 0)
 
     def test_interrupt_leaves_time_for_child_report_and_flushes_console(self):
         with tempfile.TemporaryDirectory(dir=wireless.ROOT / 'logs/development') as folder:

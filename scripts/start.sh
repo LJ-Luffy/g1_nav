@@ -14,9 +14,9 @@ g1_usage() {
   mapping      启动建图；可加 rviz:=false
   save         导出地图；可加 --offline 或 --from-pcd
   navigation   启动导航；实机运动需加 enable_motion:=true
-  simulation   Gazebo/MuJoCo仿真；scene:=normal 普通120㎡，scene:=complex 复杂384㎡
-               MuJoCo先运行 simulation setup；启动加 backend:=mujoco，三维窗口加 gui:=true
-               默认加载传感器SLAM地图；首次用 task:=mapping 建图，再 simulation save
+  simulation   MuJoCo仿真；scene:=normal 普通120㎡，scene:=complex 复杂384㎡
+               首次运行 simulation setup；三维窗口加 gui:=true
+               默认加载保存的共享仿真图；首次用 task:=mapping 建图，再 simulation save
                simulation assets 安装化学仪器模型；simulation scan 导出305实扫导航地图
                scene:=305 使用305实测布局；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
@@ -65,7 +65,7 @@ case "$G1_START_MODE" in
     # 与实机域 42 隔离，不启动雷达、PC2 或宇树 SDK；仅允许本机通信。
     export ROS_DOMAIN_ID=84 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
     unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
-    # cgroup limits apply to the whole process tree, including Gazebo's render
+    # cgroup limits apply to the whole process tree, including the render
     # worker. Reserve at least 2 GiB of currently available RAM for the desktop.
     # A separate export is capped at 2 GiB, simulation at 5 GiB. OOM kills only
     # that scope; CPUQuota leaves cores available for the user's applications.
@@ -135,18 +135,8 @@ PY
     mkdir -p "$HOME/.cache/g1_nav/simulation"
     exec 9>"$HOME/.cache/g1_nav/simulation/instance.lock"
     flock -n 9 || { echo '仿真已经运行，请先关闭上一套。' >&2; exit 1; }
-    # Gazebo's sensor rendering and ROS processes can use separate cores.
-    # MuJoCo physics, sensing, localization and Nav2 also run independently;
-    # four pinned cores bottleneck the detailed lab. Use up to six cores.
-    # These are ceilings, not reservations.
-    g1_simulation_cpu_quota=800
-    for g1_simulation_arg in "$@"; do
-      case "$g1_simulation_arg" in
-        backend:=gazebo) g1_simulation_cpu_quota=800 ;;
-        backend:=mujoco) g1_simulation_cpu_quota=600 ;;
-      esac
-    done
-    g1_simulation_limited_exec 5120 "$g1_simulation_cpu_quota" /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;
+    # MuJoCo physics, rendering, localization and Nav2 share up to six cores.
+    g1_simulation_limited_exec 5120 600 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch "$G1_START_ROOT/src/g1_nav/bringup/simulation.launch.py" "$@" ;;
   camera)
     # 独立相机入口：PC2 服务与导航分开管理，退出导航不等于停止 PC2 相机。
     source /opt/ros/humble/setup.bash

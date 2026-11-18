@@ -82,6 +82,14 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
                      'release_time': 0.2},
  'navigation': {'global_planner': 'smac_2d',
                 'local_planner': 'mppi',
+                'smac_2d': {'max_planning_time': 0.20, 'cost_travel_multiplier': 2.0},
+                'navfn': {'use_astar': False},
+                'mppi': {'time_steps': 35, 'batch_size': 1000,
+                         'obstacle_weight': 3.81, 'path_align_weight': 10.0,
+                         'path_follow_weight': 5.0, 'goal_weight': 5.0,
+                         'goal_angle_weight': 3.0},
+                'rpp': {'lookahead_time': 1.5, 'min_lookahead_dist': 0.30,
+                        'max_lookahead_dist': 0.90},
                 'controller_frequency': 10.0,
                 'xy_goal_tolerance': 0.1,
                 'yaw_goal_tolerance': 0.15,
@@ -282,6 +290,40 @@ def saved_map_resolution(root, config):
     return float(value)
 
 
+def validate_planner_settings(navigation):
+    """Validate the small public tuning surface before writing any node parameters."""
+    for section in ('smac_2d', 'navfn', 'mppi', 'rpp'):
+        settings = navigation[section]
+        if not isinstance(settings, dict):
+            raise ValueError(f'navigation.{section} 必须是 YAML 字典')
+        unknown = settings.keys() - DEFAULT_HARDWARE['navigation'][section].keys()
+        if unknown:
+            raise ValueError(f'navigation.{section} 包含不支持的参数：' + ', '.join(sorted(map(str, unknown))))
+
+    def positive(section, key):
+        value = navigation[section][key]
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                not math.isfinite(value) or value <= 0):
+            raise ValueError(f'navigation.{section}.{key} 必须是正数')
+
+    for key in ('max_planning_time', 'cost_travel_multiplier'):
+        positive('smac_2d', key)
+    if not isinstance(navigation['navfn']['use_astar'], bool):
+        raise ValueError('navigation.navfn.use_astar 必须是 true 或 false')
+    for key, minimum in (('time_steps', 2), ('batch_size', 1)):
+        value = navigation['mppi'][key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f'navigation.mppi.{key} 必须是至少为 {minimum} 的整数')
+    for key in ('obstacle_weight', 'path_align_weight', 'path_follow_weight',
+                'goal_weight', 'goal_angle_weight'):
+        positive('mppi', key)
+    for key in ('lookahead_time', 'min_lookahead_dist', 'max_lookahead_dist'):
+        positive('rpp', key)
+    rpp = navigation['rpp']
+    if rpp['min_lookahead_dist'] > rpp['max_lookahead_dist']:
+        raise ValueError('navigation.rpp.max_lookahead_dist 须不小于 min_lookahead_dist')
+
+
 def validate_config(c, require_verified=False):
     if not isinstance(c, dict) or not isinstance(c.get('hardware_verified'), bool):
         raise ValueError('hardware_verified 必须是 true 或 false')
@@ -295,6 +337,7 @@ def validate_config(c, require_verified=False):
         raise ValueError('navigation.global_planner 只能是 navfn 或 smac_2d')
     if navigation['local_planner'] not in ('mppi', 'rpp'):
         raise ValueError('navigation.local_planner 只能是 mppi 或 rpp')
+    validate_planner_settings(navigation)
     dds_settings(c)
     evaluation = c.get('evaluation', {})
     if not isinstance(evaluation, dict) or not isinstance(evaluation.get('enabled', True), bool):

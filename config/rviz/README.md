@@ -5,7 +5,7 @@
 | [mapping.rviz](mapping.rviz) | 建图点云、地图、机器人模型和TF |
 | [navigation.rviz](navigation.rviz) | 相机、地图、定位、当前路线与代价图 |
 
-建图/导航入口自动加载对应文件，Fixed Frame为 `map`。导航左侧为相机、右侧为地图，拖动分隔线调整大小；Ctrl+S保存。可通过 **File → Open Config** 重载，关闭的面板在 **Panels** 中打开。
+在**显示所在电脑、项目根目录**通过建图/导航入口自动加载对应文件，Fixed Frame为 `map`。PC2远程显示使用 `wireless view` 或 `wireless view --mapping`，完整步骤见 [用户指南](../../docs/G1_PC2用户使用.md)。导航左侧为相机、右侧为地图，拖动分隔线调整大小；Ctrl+S保存当前显示配置。布局文件只改变界面，不改变导航参数。可通过 **File → Open Config** 重载，关闭的面板在 **Panels** 中打开。
 
 ## 显示与工具
 
@@ -29,6 +29,8 @@
 - 只有收到导航成功才显示绿色 **ARRIVED**；**CANCELLED** 为取消，**NOT REACHED** 为未完成。
 - 模型缺失先看Global Status、定位及TF。相机No Image时执行 `camera status`、`camera logs`，并检查 `/g1_camera/status`。
 - 没有Mark Station时，[编译g1_navigation](../../docs/build.md#编译)，重新启动并加载工作空间。
+
+退出完整导航请在启动导航的终端Ctrl+C；无线view的Ctrl+C只关闭本机查看窗口，PC2导航继续运行。
 
 实机操作见[主README](../../README.md#4-实机导航)，显示话题的模块来源见[设计原理](../../设计原理.md#8-标定点与显示)。
 

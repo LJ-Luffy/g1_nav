@@ -1,23 +1,22 @@
 # Python功能模块
 
-由 [scripts/start.sh](../../scripts/start.sh) 与ROS launch调用。常用操作使用[统一命令](../../scripts/README.md)，不需要进入各模块目录运行脚本。
+本包负责配置和运行编排，由 [scripts/start.sh](../../scripts/start.sh) 和ROS launch调用。日常使用 [统一命令](../../scripts/README.md)，不需要进入模块目录单独运行脚本。
 
-| 目录 / 文件 | 职责 |
+| 目录 / 文件 | 输入 → 主要输出 |
 |---|---|
-| [configuration/](configuration/README.md) | 读取hardware、校验配置、生成节点参数 |
-| [bringup/](bringup/README.md) | 实机建图、实机导航和仿真启动编排 |
-| [robot/](robot/README.md) | 宇树速度出口、运动保护与只读关节反馈 |
-| [localization/](localization/README.md) | 里程计与导航坐标适配 |
-| [mapping/](mapping/README.md) | 保存与重导三维、二维地图 |
-| [camera/](camera/README.md) | PC2相机服务管理及本机图像转发 |
-| [stations/](stations/README.md) | 地图绑定点位、顺序导航和任务显示 |
-| [evaluation/](evaluation/README.md) | 只读记录、统计计算与报告生成 |
-| [simulation/](simulation/README.md) | 共用场景及Gazebo/MuJoCo后端 |
-| [tests/](tests/README.md) | Python离线回归检查 |
-| [paths.py](paths.py) | 项目资源与构建缓存路径的统一入口 |
+| [configuration/](configuration/README.md) | hardware及模板 → config/generated运行参数 |
+| [bringup/](bringup/README.md) | 配置、启动选项 → 实机建图、导航或仿真进程 |
+| [robot/](robot/README.md) | 速度、定位和障碍证据 → 受保护速度；只读关节反馈 → JointState |
+| [localization/](localization/README.md) | FAST-LIO及关节姿态 → 导航里程计、TF |
+| [mapping/](mapping/README.md) | 在线建图、数据库或原始扫描 → 定位与规划地图 |
+| [camera/](camera/README.md) | 相机配置、远端图像 → PC2服务和本机转发话题 |
+| [stations/](stations/README.md) | 当前位置或地图坐标 → 点位文件、Nav2顺序目标和显示 |
+| [evaluation/](evaluation/README.md) | 导航状态、位姿和可用真值 → CSV、HTML报告 |
+| [simulation/](simulation/README.md) | 场景、地图和安全速度 → MuJoCo 仿真 |
+| [tests/](tests/README.md) | 本地数据、模拟对象 → 离线回归结果 |
+| [wireless.py](wireless.py) | 两端连接配置 → SSH启动、RViz显示和日志取回 |
+| [paths.py](paths.py) | 当前项目路径 → 配置、地图、模板和构建缓存路径 |
 
-节点读取的配置由根目录 `config/hardware.yaml` 生成，地图与结果写入根目录 `maps/`、`logs/`。不在源码目录保存运行数据。构建会安装名为 `g1_nav` 的ROS包；启动入口优先使用当前检出的源码。开发时通过 `source scripts/env.sh` 加载依赖与模块路径，完整说明见[构建文档](../../docs/build.md)。
+在项目根目录通过统一入口启动；开发终端用 `source scripts/env.sh` 加载环境，修改C++依赖后按 [构建文档](../../docs/build.md)重新编译。ROS包名为g1_nav，Python导入统一使用 `g1_nav.*`；资源仍依赖当前仓库，不作为脱离仓库的独立安装包使用。
 
-修改模块时保持公开命令及ROS接口兼容；算法、安全、恢复和评价口径见[设计原理](../../设计原理.md)。
-
-[wireless.py](wireless.py)复用现有导航入口，通过SSH启动PC2、打开本机RViz并保存/取回会话记录；不实现新的速度控制。配置、启动和停止见[无线用户指南](../../docs/G1_PC2用户使用.md)。
+配置、地图和记录分别写入根目录 `config/`、`maps/`、`logs/`。开发复测使用 `evaluation_dir:=logs/development`。无线入口复用已有导航和速度接口，操作见 [PC2指南](../../docs/G1_PC2用户使用.md)，完整数据流见 [设计原理](../../设计原理.md)。

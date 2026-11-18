@@ -4,19 +4,39 @@ import argparse
 from collections import deque
 import csv
 from datetime import datetime
+import gzip
 import json
 import math
 import os
 from pathlib import Path
 import queue
+import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import yaml
 from g1_nav.evaluation.schema import (OUTPUT, MODE_NAMES, GOAL_FIELDS, TRACE_FIELDS)
 from g1_nav.evaluation.metrics import (navigation_setup, session_name, GroundTruthSamples, number, command_snapshot, stamp_seconds, heading, digest, ObservationFreshness, Metrics, session_sort_key)
 from g1_nav.evaluation.report import (basic_report, build_report)
+
+
+def compress_trace(directory):
+    """Finalize a closed trace losslessly. Keep the CSV if compression fails."""
+    source = Path(directory) / 'trace.csv'
+    if not source.is_file():
+        return
+    target = source.with_suffix('.csv.gz')
+    if target.exists():
+        return
+    with tempfile.TemporaryDirectory(prefix='.trace-', dir=source.parent) as folder:
+        compressed = Path(folder) / target.name
+        with source.open('rb') as input_stream, gzip.open(compressed, 'wb', compresslevel=5) as output:
+            shutil.copyfileobj(input_stream, output)
+        compressed.replace(target)
+    source.unlink()
+
 
 class SessionWriter:
     """Bounded, asynchronous CSV writer. Disk failure disables recording only."""
@@ -145,10 +165,15 @@ def session_context(config, mode, started, config_path, map_yaml=None, nav_confi
     except (OSError, yaml.YAMLError):
         nav = {}
     context['navigation_setup'] = navigation_setup(config, nav)
-    if mode in ('gazebo','mujoco'):
+    wireless_session = os.environ.get('G1_WIRELESS_SESSION')
+    if wireless_session and mode in ('hardware', 'dry_run'):
+        context['wireless_session'] = wireless_session
+    if mode == 'mujoco':
         source = config.get('simulation', {}).get('localization', 'ground_truth')
         context['localization_source'] = source
         context['map_source'] = config.get('simulation', {}).get('map_source', 'scene')
+        construction=config.get('simulation',{}).get('map_construction')
+        context['map_construction']=construction
         context['truth_reference']=dict(topic='/simulation/odometry',frame='world',reference='base_footprint',
             time_association='interpolate_at_estimated_pose_stamp_without_extrapolation',
             map_alignment=('scene_identity' if context['map_source']=='scene' else
@@ -157,6 +182,8 @@ def session_context(config, mode, started, config_path, map_yaml=None, nav_confi
         if source == 'lio':
             map_description = ('仿真传感器经实机建图链导出的地图' if context['map_source'] == 'slam'
                                else '场景几何先验地图')
+            if (construction or {}).get('method')=='measured_keyframes_registered_to_static_scene':
+                map_description='经静态场景几何约束校准的传感器地图（不用于评价纯SLAM建图精度）'
             gait = ('关节来自公开策略和MuJoCo接触动力学，不是实机SDK步态' if mode == 'mujoco'
                     else '关节为运动显示动画，不是双足动力学')
             context['warnings'].append(MODE_NAMES[mode]+'使用模拟雷达/IMU与 FAST-LIO + GICP，使用'+map_description+
@@ -179,7 +206,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
     choice = dds_settings(config)['navigation']
     require_dds(choice)
     environment = dds_environment(choice, domain=config['ros_domain_id'],
-        cyclone_uri=os.environ.get('CYCLONEDDS_URI') if mode in ('gazebo','mujoco') else None)
+        cyclone_uri=os.environ.get('CYCLONEDDS_URI') if mode == 'mujoco' else None)
     os.environ.clear()
     os.environ.update(environment)
     os.nice(10)
@@ -233,7 +260,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.create_subscription(TFMessage, '/tf', lambda msg: self.on_tf(msg, False), best)
             self.create_subscription(TFMessage, '/tf_static', lambda msg: self.on_tf(msg, True), static_tf_qos)
             self.odom = None
-            self.observation_freshness=ObservationFreshness(mode in ('gazebo','mujoco') and use_sim_time)
+            self.observation_freshness=ObservationFreshness(mode == 'mujoco' and use_sim_time)
             self.loc = None
             self.command = None
             self.recovery = None
@@ -247,7 +274,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.truth_samples=GroundTruthSamples()
             self.truth_received=-math.inf
             self.truth_stamp=-math.inf
-            self.truth_transform=simulation_alignment(config) if mode in ('gazebo','mujoco') else None
+            self.truth_transform=simulation_alignment(config) if mode == 'mujoco' else None
             self.truth_aligned=self.truth_transform is not None
             self.events = deque(maxlen=32)
             self.warnings = deque(maxlen=100)
@@ -259,7 +286,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.gauge = LoadGauge()
             self.last_disk_warning = None
             self.create_subscription(Odometry, '/odom', self.on_odom, best)
-            if mode in ('gazebo','mujoco'):
+            if mode == 'mujoco':
                 self.create_subscription(Odometry,'/simulation/odometry',self.on_truth,best)
             self.create_subscription(PoseWithCovarianceStamped, '/localization_pose', self.on_localization, best)
             self.create_subscription(PoseStamped, '/goal_pose', self.on_target, best)
@@ -275,7 +302,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             self.create_subscription(String, '/g1_navigation/controller_timing', self.on_controller_timing, best)
             self.create_subscription(String, '/g1_navigation/obstacle_status', self.on_obstacle_status, best)
             self.create_subscription(String, '/localization_status', self.on_quality, best)
-            if mode in ('gazebo','mujoco'):
+            if mode == 'mujoco':
                 self.create_subscription(String, '/simulation/locomotion_status',self.on_simulation,
                     QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             self.create_subscription(Log, '/rosout', self.on_log, best)
@@ -523,7 +550,7 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             pose, odom = self.pose(now), self.fresh_odom(now)
             row = dict(self.gauge.read(now))
             truth=self.truth_snapshot(now)
-            if mode in ('gazebo','mujoco'):
+            if mode == 'mujoco':
                 row['truth_pose_valid']=int(truth.get('pose') is not None)
             if truth.get('velocity') is not None:
                 vx,vy,wz=truth['velocity']
@@ -605,26 +632,33 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
             context['warnings'].append('写入受限：'+writer.error)
         if writer.dropped:
             context['warnings'].append(f'{writer.dropped} 条记录未保存，统计可能不完整。')
+        if context.get('wireless_session') and not writer.thread.is_alive():
+            try:
+                compress_trace(directory)
+            except OSError as error:
+                context['warnings'].append('过程记录压缩失败，CSV 已保留。'+str(error))
         if context.get('unmatched_goal_pose_requests'):
             context['warnings'].append(f"有 {context['unmatched_goal_pose_requests']} 次目标话题请求未关联到已接受任务，"
                                        '可能未被导航接受或相关消息缺失。')
-        if mode in ('gazebo','mujoco'):
+        if mode == 'mujoco':
             trial=Path(config_path).resolve().parent.parent/'scenario_results.json'
             if trial.is_file() and trial.stat().st_size<=1024*1024:
                 try:
                     value=json.loads(trial.read_text())
                     if isinstance(value,dict) and value.get('backend')==mode:context['simulation_test']=value
                 except (OSError,ValueError):context['warnings'].append('固定目标测试摘要读取失败；目标CSV仍是原始记录。')
-        print('正在生成导航评价报告……', flush=True)
-        basic_report(directory, context, '记录已结束，图表正在生成；CSV 已保存。')
-        path = build_report(directory, context)
+        try:
+            path = build_report(directory, context)
+        except (OSError, ValueError, csv.Error, EOFError):
+            basic_report(directory, context, '记录已保存。报告生成失败，可用 report 命令重试。')
+            raise
         print(f'导航评价报告：{path}', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description='只读记录导航评价，或从 CSV 重新生成离线报告')
     parser.add_argument('--config', type=Path, default=ROOT / 'config/hardware.yaml')
-    parser.add_argument('--mode', choices=list(MODE_NAMES), default='dry_run')
+    parser.add_argument('--mode', choices=('hardware', 'dry_run', 'simulation', 'mujoco'), default='dry_run')
     parser.add_argument('--output-dir', type=Path, default=OUTPUT)
     parser.add_argument('--use-sim-time', action='store_true', help='使用仿真时钟；实机不使用')
     parser.add_argument('--map-yaml', type=Path, help='本次测试地图；默认读取当前地图配置')

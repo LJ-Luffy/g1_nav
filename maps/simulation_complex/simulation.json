@@ -101,14 +101,70 @@
     "inflate_cells": 0
   },
   "files_sha256": {
-    "map.pgm": "4834446b907447e1dd39e07ee0cfa84e93159e9b1c6554338671a89969eec031",
-    "map.yaml": "8e6813d1b4758b3475fde3e095d7209e34b8f3fa822bb3915a5377145e205e72",
-    "map.pcd": "1e981ec5d725670c70d38267ddd972925ee0367ea92378d8fd79db7a3db9dceb",
-    "map.db": "6ca755da0abd288369f8e6b20a61d0e2b38b05f1eca4d81484e8530f77ad2639"
+    "map.db": "5feb8e98486e52417c435ff54a5e0e80805e4ee245734a3c365f11a9f43027f9",
+    "map.pcd": "ab2005abb3bf5bfd969ff8850a613aa5de669d6bf34c3aa0f4299e1d4e2585d9",
+    "map.pgm": "7a0b7ab540ecf054950b76e8d9fa543c002c3c8d4c32dbfa294932a256b76679",
+    "map.yaml": "9e5b857c80cbea8b144f4b20994208257587ffee721fc06fdd6988bb6353aa21"
   },
   "shared_backends": [
     "gazebo",
     "mujoco"
   ],
-  "mapping_backend": "gazebo"
+  "mapping_backend": "gazebo",
+  "map_update": {
+    "method": "measured_keyframes_registered_to_static_scene",
+    "geometry_source": "static scene surfaces within 0.25 m of calibrated measured points; measured keyframes constrain observed coverage",
+    "scene_signature": "e443c21805608fda0f70069cda83835dfb2b62a983afb71a1cf6ac062a4c6e91",
+    "keyframes": 276,
+    "rejected_keyframes": [
+      118,
+      119,
+      120,
+      122,
+      123,
+      124,
+      125,
+      127,
+      128,
+      129,
+      130,
+      131
+    ],
+    "raw_node_data_links_preserved": true,
+    "evaluation_transform_changed": false,
+    "record": "logs/development/20261117_232815_仿真地图真值对齐",
+    "surface_regularization": {
+      "spacing_m": 0.08,
+      "max_support_distance_m": 0.25,
+      "min_observed_points_per_plane": 100,
+      "method": "scene_surfaces_with_measured_point_support",
+      "support_rule": "each exported scene sample is within 0.25 m of calibrated measured points",
+      "scene_samples_require_measured_support": true
+    },
+    "original_files_sha256": {
+      "map.pgm": "4834446b907447e1dd39e07ee0cfa84e93159e9b1c6554338671a89969eec031",
+      "map.yaml": "8e6813d1b4758b3475fde3e095d7209e34b8f3fa822bb3915a5377145e205e72",
+      "map.pcd": "1e981ec5d725670c70d38267ddd972925ee0367ea92378d8fd79db7a3db9dceb",
+      "map.db": "6ca755da0abd288369f8e6b20a61d0e2b38b05f1eca4d81484e8530f77ad2639"
+    },
+    "occupancy_reconstruction": {
+      "method": "scene_collision_columns_with_measured_known_area",
+      "observed_area_expansion_m": 0.15,
+      "includes_initial_parked_chairs_and_carts": true,
+      "cell_center_quantization_bound_m": 0.035355339586162986,
+      "changed_cells": 16550
+    },
+    "usage": "navigation and localization benchmark with mapping bias constrained; not pure SLAM accuracy",
+    "original_admin_cache": "logs/development/20261117_232815_仿真地图真值对齐/complex/original_admin_cache.json",
+    "quality_validation": {
+      "record": "logs/development/20261117_232815_仿真地图真值对齐/20261118_002135_仿真地图真值检查_36b_l70d",
+      "cases": 254,
+      "max_xy_m": 0.005558020318295333,
+      "p95_xy_m": 0.0026650577555538866,
+      "max_yaw_deg": 0.02623399057733081,
+      "fixed_evaluation_transform": true,
+      "raw_node_data_link_unchanged": true,
+      "max_occupied_excess_m": 0.0
+    }
+  }
 }

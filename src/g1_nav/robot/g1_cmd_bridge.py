@@ -93,7 +93,7 @@ class CommandBridge(Node):
         self.escape_intent = None
         self.escape_received = -math.inf
         self.status_publisher = self.create_publisher(String, '/g1_cmd_status', 10)
-        # Gazebo consumes only approved output; this topic never invokes the SDK.
+        # The simulator consumes only approved output from this topic.
         self.safe_command_publisher = self.create_publisher(TwistStamped, '/cmd_vel_safe', 1)
         # 避碰用的标记点云是感知时效依据；清障丢帧只会保留旧障碍。
         self.create_subscription(Twist, '/cmd_vel', self.on_command, 1)

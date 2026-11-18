@@ -54,6 +54,27 @@ navigation:
   global_planner: smac_2d     # 找到去目标的路线。可选：smac_2d、navfn。
   # 两种全局规划器都会复核矩形能否沿行进路段通过，不合适时搜索绕路。
   local_planner: mppi         # 沿路线行走并处理附近障碍。可选：mppi、rpp。
+
+  # 只需调整所选规划器对应的一组；以下默认值沿用项目当前设置。
+  smac_2d:
+    max_planning_time: 0.20   # 单次原生搜索的时间预算（秒），不是重规划周期。
+    cost_travel_multiplier: 2.0  # 越大越偏向低代价、离障碍更远的路线，可能增加绕行。
+  navfn:
+    use_astar: false         # false使用Dijkstra，true使用A*搜索。
+
+  mppi:
+    time_steps: 35           # 每步固定0.1秒；35步预测3.5秒，增大后看得更远但计算更多。
+    batch_size: 1000         # 每周期采样的候选轨迹数，增大通常增加CPU开销。
+    obstacle_weight: 3.81    # 障碍代价权重，越大越重视离障碍的余量。
+    path_align_weight: 10.0  # 路线对齐权重，越大越偏向贴合规划路线。
+    path_follow_weight: 5.0  # 路线进展权重，越大越重视沿路线接近目标。
+    goal_weight: 5.0         # 目标位置吸引权重，不改变下面的到达位置容差。
+    goal_angle_weight: 3.0   # 最终朝向评分权重，不改变下面的朝向容差。
+  rpp:
+    lookahead_time: 1.5      # 按当前速度换算前瞻距离的时间（秒）。
+    min_lookahead_dist: 0.30 # 前瞻距离下限（米）。
+    max_lookahead_dist: 0.90 # 前瞻距离上限（米），须不小于下限。
+
   # 位置按机器人脚下的导航中心点计算；朝向按目标箭头判断。
   # 两项都满足且站稳 0.8 秒才算到达。这是定位估计误差，不是真实测量精度。
   xy_goal_tolerance: 0.05     # 距目标不超过 5 cm。

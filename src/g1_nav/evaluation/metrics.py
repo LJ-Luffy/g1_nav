@@ -4,6 +4,7 @@ import bisect
 from collections import Counter, deque
 import csv
 from datetime import datetime
+import gzip
 import hashlib
 import json
 import math
@@ -135,7 +136,11 @@ def report_setup(context):
 
 def add_failure_evidence(goals, directory, context):
     """Read full CSV for causes; chart downsampling must not erase an error."""
-    by_id = {g['goal_id']: g for g in goals}
+    if not any(g.get('result') == 'interrupted' or (g.get('result') == 'failed' and
+               (not g.get('failure_reason') or g.get('failure_source') in ('unknown', 'log_clue')))
+               for g in goals):
+        return
+    by_id = {g['goal_id']: g for g in goals if g.get('goal_id')}
     ordered = sorted(goals, key=lambda g: number(g.get('start_s')) or 0)
     starts = [number(g.get('start_s')) or 0 for g in ordered]
     def goal_at(t, goal_id=''):
@@ -161,13 +166,10 @@ def add_failure_evidence(goals, directory, context):
         clue = log_failure_clue(event)
         if clue:
             goal['_log_clue'] = clue
-    path = Path(directory)/'trace.csv'
-    if path.is_file():
-        with path.open(encoding='utf-8-sig', errors='replace', newline='') as stream:
-            for row in csv.DictReader(stream):
-                t = number(row.get('t_s'))
-                if t is not None:
-                    observe(goal_at(t, row.get('goal_id')), t, row.get('recovery_state'), row.get('event') or '')
+    for row in csv_rows(trace_file(directory)):
+        t = number(row.get('t_s'))
+        if t is not None:
+            observe(goal_at(t, row.get('goal_id')), t, row.get('recovery_state'), row.get('event') or '')
     for entry in context.get('navigation_warnings', []):
         t = number(entry.get('t_s'))
         if t is not None:
@@ -636,7 +638,7 @@ class Metrics:
         if g['result'] in ('failed', 'inconsistent_success'):
             g['failure_reason'], g['failure_source'] = goal_end_reason(g, self.config)
         g['mean_speed_mps'] = g['velocity_distance_m']/max(g['_end_ros']-g['_start_ros'], 1e-6)
-        if self.mode in ('gazebo','mujoco'):
+        if self.mode == 'mujoco':
             g['sim_duration_s']=max(0.,g['_end_ros']-g['_start_ros'])
         if g['_camera_fps_count']:
             g['camera_mean_receive_fps'] = g['_camera_fps_sum']/g['_camera_fps_count']
@@ -753,7 +755,7 @@ class Metrics:
         for ended in self.goals.values():
             if not ended['_ended'] or ended['_written']:
                 continue
-            simulated=self.mode in ('gazebo','mujoco')
+            simulated=self.mode == 'mujoco'
             elapsed = ros_now-ended['_end_ros'] if simulated else now-ended['_end_mono']
             if ended['result'] in ('failed', 'replaced'):
                 if self.replaced(ended):
@@ -788,17 +790,38 @@ class Metrics:
                 self.write_goal(g, fallback, 'terminal_snapshot' if fallback else 'missing_pose',g.get('_terminal_truth'))
 
 
-def load_csv(path, limit=None):
-    if not Path(path).is_file():
-        return []
-    rows = []
-    with Path(path).open(encoding='utf-8-sig', errors='replace', newline='') as stream:
+def trace_file(directory):
+    """Resolve live/legacy CSV and the finalized wireless archive."""
+    plain = Path(directory) / 'trace.csv'
+    compressed = plain.with_suffix('.csv.gz')
+    return compressed if compressed.is_file() else plain
+
+
+def csv_rows(path):
+    path = Path(path)
+    if not path.is_file():
+        return
+    opener = gzip.open if path.suffix == '.gz' else open
+    with opener(path, 'rt', encoding='utf-8-sig', errors='replace', newline='') as stream:
         for row in csv.DictReader(stream):
-            if None in row or None in row.values():
-                continue
+            if None not in row and None not in row.values():
+                yield row
+
+
+def load_csv(path, limit=None):
+    rows, stride = [], 1
+    for index, row in enumerate(csv_rows(path)):
+        if index % stride == 0:
             rows.append(row)
-            if limit and len(rows) > limit*2:
+            if limit and len(rows) > limit:
+                stride *= 2
                 rows = rows[::2]
+    # The last sample belongs to the session even when it falls between strides.
+    if rows and rows[-1] is not row and limit != 1:
+        if limit and len(rows) == limit:
+            rows[-1] = row
+        else:
+            rows.append(row)
     return rows
 
 

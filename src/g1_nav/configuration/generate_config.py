@@ -135,6 +135,7 @@ def generate(root, nav_template, source_root=None):
     # 行为树使用本项目裁剪后的 XML，并统一导航坐标系和里程计话题。
     bt = nav['bt_navigator']['ros__parameters']
     navigation = hardware['navigation']
+    smac, mppi, rpp = (navigation[name] for name in ('smac_2d', 'mppi', 'rpp'))
     bt.update(global_frame='map', robot_base_frame='base_footprint', odom_topic='/odom',
               # 控制器周期为 100 ms，取消动作不能仅等模板默认的 20 ms。
               default_server_timeout=500,
@@ -197,7 +198,7 @@ def generate(root, nav_template, source_root=None):
     controller['FollowPath'] = {
         'plugin': ('g1_navigation::G1HeadingController' if natural
                    else 'nav2_mppi_controller::MPPIController'),
-        'time_steps': 35, 'model_dt': 0.10, 'batch_size': 1000,
+        'time_steps': mppi['time_steps'], 'model_dt': 0.10, 'batch_size': mppi['batch_size'],
         # Retain the measured smoother exploration widths. Upstream's larger
         # defaults increased terminal wandering in the same G1 regression.
         # Its default batch count adds candidate diversity without wider jumps.
@@ -205,8 +206,8 @@ def generate(root, nav_template, source_root=None):
         'vx_max': max_x, 'vx_min': -min(max_x, 0.25),
         'vy_max': max_y, 'wz_max': max_yaw,
         # Humble/Nav2 1.1 的 MPPI 不读取 ax/ay/az 参数；加速度由下游平滑器约束。
-        # Retain enough path for the full 3.5 s prediction at the speed limit.
-        'iteration_count': 1, 'prune_distance': max(1.5, max_x*35*.10+.25),
+        # Retain enough path for the configured prediction horizon at the speed limit.
+        'iteration_count': 1, 'prune_distance': max(1.5, max_x*mppi['time_steps']*.10+.25),
         # One additional native soft-reset batch stays inside the same control
         # calculation. It may find a valid corner trajectory without emitting
         # a stop pulse; exhausted searches still fail and stop normally.
@@ -222,25 +223,25 @@ def generate(root, nav_template, source_root=None):
         # rank clearance by centre cost while collision-checking the rectangle.
         # A footprint edge entering the inscribed band must not flatten all
         # nearby trajectory scores to the same inferred distance.
-        'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.81,
+        'CostCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['obstacle_weight']),
                        'critical_cost': 300.0, 'consider_footprint': True,
                        'collision_cost': 1000000.0, 'near_goal_distance': .5},
-        # Retain native goal weights so final-goal attraction does not
+        # Default to native goal weights so final-goal attraction does not
         # overwhelm path/clearance scoring before a bench corner. Precision
         # closing and the goal checker own the actual arrival tolerances.
-        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+        'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['goal_weight']),
                        'threshold_to_consider': 1.4},
-        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 3.0,
+        'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['goal_angle_weight']),
                             # Open goals keep their route approach; final yaw
                             # joins coupled pose closing in the last 15 cm.
                             # Constrained goals can turn earlier via the
                             # controller's existing rotation-space check.
                             'threshold_to_consider': 0.15},
-        'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 10.0,
+        'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['path_align_weight']),
                             'max_path_occupancy_ratio': 0.05,
                             'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
                             'offset_from_furthest': 12},
-        'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 5.0,
+        'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['path_follow_weight']),
                              # Keep following the detour until the precision
                              # region. Euclidean distance <1.4 m does not mean
                              # the remaining route is a clear straight line.
@@ -276,8 +277,10 @@ def generate(root, nav_template, source_root=None):
         controller['FollowPath'] = {
             'plugin': 'g1_navigation::G1HeadingController',
             'primary_controller': 'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController',
-            'desired_linear_vel': max_x, 'lookahead_dist': .6, 'min_lookahead_dist': .3,
-            'max_lookahead_dist': .9, 'lookahead_time': 1.5,
+            'desired_linear_vel': max_x, 'lookahead_dist': .6,
+            'min_lookahead_dist': float(rpp['min_lookahead_dist']),
+            'max_lookahead_dist': float(rpp['max_lookahead_dist']),
+            'lookahead_time': float(rpp['lookahead_time']),
             'use_velocity_scaled_lookahead_dist': True, 'transform_tolerance': .3,
             'min_approach_linear_velocity': min(.12, max_x), 'approach_velocity_scaling_dist': .6,
             'use_collision_detection': True, 'max_allowed_time_to_collision_up_to_carrot': 2.0,
@@ -353,22 +356,21 @@ def generate(root, nav_template, source_root=None):
         'plugin': 'nav2_smac_planner/SmacPlanner2D', 'tolerance': xy_tolerance,
         'downsample_costmap': False, 'allow_unknown': False,
         'max_iterations': 250000, 'max_on_approach_iterations': 1000,
-        'max_planning_time': 2.0, 'cost_travel_multiplier': 2.0}
+        'max_planning_time': float(smac['max_planning_time']),
+        'cost_travel_multiplier': float(smac['cost_travel_multiplier'])}
     nav['planner_server']['ros__parameters']['expected_planner_frequency'] = 1.0
     if navigation['global_planner'] == 'navfn':
         nav['planner_server']['ros__parameters']['GridBased'] = {
             'plugin': 'nav2_navfn_planner/NavfnPlanner', 'tolerance': xy_tolerance,
-            'allow_unknown': False, 'use_astar': False}
+            'allow_unknown': False, 'use_astar': navigation['navfn']['use_astar']}
 
     # 2D搜索只检查内切圆。复核矩形在行进路段能否通过，失败则重新搜索绕路；
     # 搜索用的临时排除格在返回前恢复，不写入静态/实时地图，不修改目标。
     route = nav['planner_server']['ros__parameters']['GridBased']
     route['primary_planner'] = route['plugin']
     route['plugin'] = 'g1_navigation::G1RoutePlanner'
-    # One native search must not monopolize the global costmap while auditing
-    # alternatives. Ordinary 2D searches are typically a few milliseconds.
-    if navigation['global_planner'] == 'smac_2d':
-        route['max_planning_time'] = .20
+    # Smac's per-search time budget comes from hardware.yaml; the route
+    # wrapper retains its own bounded transit audit and detour checks.
 
     # 速度平滑器位于局部规划之后，按硬件上限约束最终输出速度和加速度。
     nav['velocity_smoother']['ros__parameters'].update(

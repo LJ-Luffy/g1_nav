@@ -1,6 +1,6 @@
 # 305真实化学实验室
 
-此目录同时保存扫描原件、**实机导航地图**；仿真实测布局在[config/scenes/305.yaml](../../config/scenes/305.yaml)。仿真的传感器SLAM地图在 [../simulation_305/](../simulation_305/README.md)，两者坐标不同，不能互换标定点。
+此目录保存扫描原件和**实机导航地图**；仿真实测布局在[config/scenes/305.yaml](../../config/scenes/305.yaml)。仿真的传感器SLAM地图在 [../simulation_305/](../simulation_305/README.md)，两者坐标不同，不能互换标定点。
 
 | 文件 | 用途 |
 |---|---|
@@ -41,15 +41,14 @@
 在本项目根目录执行，每次只开一条，Ctrl+C退出：
 
 ```bash
-bash scripts/start.sh simulation backend:=mujoco scene:=305 gui:=true
-bash scripts/start.sh simulation backend:=gazebo scene:=305 gui:=true
+bash scripts/start.sh simulation scene:=305 gui:=true
 ```
 
-MuJoCo运行真实29关节步态，Gazebo运行底座导航；两者共用家具布局及 `maps/simulation_305/`。MuJoCo按F跟随、O俯瞰；走廊外墙仅观察窗口透明，雷达与碰撞仍保留实体墙。首次换电脑先按[仿真说明](../../src/g1_nav/simulation/README.md)安装引擎、步态和可选仪器资产；无需复制原始PCD即可使用已保存地图。
+MuJoCo 使用29关节策略，加载 `maps/simulation_305/`。MuJoCo按F跟随、O俯瞰；走廊外墙仅观察窗口透明，雷达与碰撞仍保留实体墙。首次换电脑先按[仿真说明](../../src/g1_nav/simulation/README.md)安装引擎、步态和可选仪器资产；无需复制原始PCD即可使用已保存地图。
 
 ## 实机305导航
 
-只准备数据不会驱动实机，本次没有修改hardware里的当前地图。部署时：
+切换地图需在运行导航的机器上修改hardware，单独复制地图不会改变当前选择。按以下顺序操作，前两步只准备配置：
 
 1. 在 `config/hardware.yaml` 设置 `map_name: "305"`，保留本机网卡、雷达与机器人配置。
 2. 执行 `bash scripts/start.sh config`。
@@ -76,14 +75,16 @@ bash scripts/start.sh simulation scan
 
 `config/scenes/305.yaml` 中 `bounds: [xmin, ymin, xmax, ymax]` 单位为米。X沿三扇门的墙，Y从走廊指向后墙；`completed: true` 表示缺扫补建。仪器具体型号、缺扫表面与走廊端部为补建，位置尺寸依据见[设计原理](../../设计原理.md#实测305场景与地图)。
 
-修改家具/墙体后，在项目根目录重新建图；Gazebo或MuJoCo任选一个：
+修改家具或墙体后，在项目根目录重新建图。
 
 ```bash
-bash scripts/start.sh simulation backend:=gazebo scene:=305 task:=mapping gui:=true
+bash scripts/start.sh simulation scene:=305 task:=mapping gui:=true evaluation_dir:=logs/development
 # 另一终端：例如短时前进；没有自主避障，先观察前方空间
 bash scripts/start.sh simulation drive 0.2 0 0 4
 # 保持建图运行，机器人停稳后保存
 bash scripts/start.sh simulation save
 ```
 
-完整手动移动步骤见[仿真说明](../../src/g1_nav/simulation/README.md)。保存更新 `maps/simulation_305/`，以后两个后端都使用这一份；不会覆盖本目录的实机地图。
+布局修改后的截图、重建记录和临时备份统一放logs/development；更新成功并校验后清理旧图备份和重复大文件，保留原始扫描、当前地图和测试记录。
+
+保存更新 `maps/simulation_305/`。该目录提供 305 的 MuJoCo 导航地图，本目录保存实机地图。完整手动移动步骤见 [仿真说明](../../src/g1_nav/simulation/README.md)。

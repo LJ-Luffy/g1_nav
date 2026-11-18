@@ -1,17 +1,15 @@
-"""独立 Gazebo/MuJoCo 仿真入口：不启动实机驱动、PC2 服务或宇树 SDK。"""
+"""独立 MuJoCo 仿真入口。"""
 from g1_nav.paths import ROOT, APP
 import os
 import json
 import math
 from pathlib import Path
-import shutil
-import sys
 import yaml
 
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
                             RegisterEventHandler, SetEnvironmentVariable, UnsetEnvironmentVariable, EmitEvent, TimerAction)
-from launch.event_handlers import OnProcessExit, OnShutdown
+from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -19,8 +17,9 @@ from launch_ros.actions import Node
 from g1_nav.simulation.prepare import prepare
 from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.simulation.scenes.scene import get_scene
-from g1_nav.simulation.bridge import PARTITION, DDS_URI
-from g1_nav.simulation.rendering.graphics import rendering_environment, gazebo_gui_environment
+from g1_nav.simulation.bridge import DDS_URI
+from g1_nav.simulation.rendering.graphics import rendering_environment
+from g1_nav.simulation.backends.locomotion import ASSETS
 from g1_nav.configuration.common import DDS_PROFILE_VARIABLES
 from g1_nav.bringup.launch_common import cloud_converter_parameters
 
@@ -32,35 +31,12 @@ def boolean(context, name):
     return value == 'true'
 
 
-def stop_gazebo(_context):
-    # Stop the server before ROS disconnects its sensor subscribers. Sending
-    # only SIGINT sometimes stalls Fortress's rendering teardown under load.
-    import subprocess
-    try:
-        subprocess.run(['ign', 'service', '-s', '/server_control',
-            '--reqtype', 'ignition.msgs.ServerControl', '--reptype', 'ignition.msgs.Boolean',
-            '--timeout', '1500', '--req', 'stop: true'],
-            env={**os.environ, 'IGN_PARTITION': PARTITION},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
-    except subprocess.TimeoutExpired:
-        pass  # The ordinary process shutdown also handles an unready server.
-    return []
-
-
 def setup(context):
     from ament_index_python.packages import get_package_prefix
-    backend = LaunchConfiguration('backend').perform(context)
-    if backend not in ('gazebo','mujoco'):
-        raise ValueError('backend 只能为 gazebo/mujoco')
     try:
-        if backend == 'gazebo': get_package_prefix('ros_gz_bridge')
         get_package_prefix('g1_navigation')
     except LookupError as error:
-        raise RuntimeError('请先安装 Gazebo 依赖并编译项目，参见主 README 的仿真章节') from error
-    if backend == 'gazebo' and not shutil.which('ign'):
-        raise RuntimeError('未安装 Gazebo Fortress；参见主 README 的仿真章节')
-    if backend == 'gazebo' and not (Path(get_package_prefix('g1_navigation'))/'lib/libg1_sim_visuals.so').is_file():
-        raise RuntimeError('缺少 Gazebo 外观插件，请按 README 重新编译 g1_navigation')
+        raise RuntimeError('请先编译项目，参见主 README 的仿真章节') from error
     duration = float(LaunchConfiguration('duration').perform(context))
     if not math.isfinite(duration) or not 0 <= duration <= 86400:
         raise ValueError('duration 必须为0～86400秒；0表示不自动结束')
@@ -89,7 +65,11 @@ def setup(context):
     if test_case not in ('none',*CASES):raise ValueError('test 只能为 none/basic/workstations/patrol')
     if test_case!='none' and (task!='navigation' or map_source!='scene'):
         raise ValueError('几何坐标测试模板仅用于显式 map_source:=scene 对照；SLAM地图使用 points --simulation go')
-    cache, hardware, profile, urdf, geometry = prepare(scene['name'], moving_people, localization, task, map_source, backend, pedestrian_behavior,assets,test_case,viewer=boolean(context,'gui'),doors=doors,door_seed=door_seed)
+    show_gui = boolean(context, 'gui')
+    cache, hardware, profile, urdf, geometry = prepare(
+        scene_name=scene['name'], pedestrians=moving_people, localization=localization,
+        task=task, map_source=map_source, pedestrian_behavior=pedestrian_behavior,
+        assets=assets, test_case=test_case, viewer=show_gui, doors=doors, door_seed=door_seed)
     metadata = json.loads((cache/'simulation.json').read_text())
     metadata['pedestrian_seed']=pedestrian_seed
     metadata['pedestrian_model']='primitive_person_and_mobile_robot' if scene['name']=='305' else 'primitive_lab_worker'
@@ -101,31 +81,13 @@ def setup(context):
     config = cache/'config/hardware.yaml'
     params = str(cache/'config/generated/nav2.yaml')
     graphics_env=rendering_environment()
-    if backend == 'mujoco':
-        from g1_nav.simulation.backends.locomotion import ASSETS
-        server = ExecuteProcess(cmd=[str(ASSETS/'venv/bin/python3'),str(APP / 'simulation/backends/mujoco_bridge.py'),
-            '--cache',str(cache),*(['--gui'] if boolean(context,'gui') else []),
-            '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8',
-            additional_env=graphics_env)
-    else:
-        server = ExecuteProcess(cmd=['ign','gazebo','-s','-r','-v','2', str(cache/'lab.sdf')],
-                                output='screen', sigterm_timeout='8',additional_env=graphics_env)
-    transport = Node(package='ros_gz_bridge', executable='parameter_bridge', name='gazebo_transport',
-        arguments=['/clock@rosgraph_msgs/msg/Clock[ignition.msgs.Clock',
-                   '/simulation/contacts@ros_gz_interfaces/msg/Contacts[ignition.msgs.Contacts',
-                   '/simulation/odometry@nav_msgs/msg/Odometry[ignition.msgs.Odometry',
-                   '/simulation/lidar/points@sensor_msgs/msg/PointCloud2[ignition.msgs.PointCloudPacked',
-                   '/simulation/imu@sensor_msgs/msg/Imu[ignition.msgs.IMU',
-                   '/simulation/drive@geometry_msgs/msg/Twist]ignition.msgs.Twist',
-                   '/simulation/body_visual_poses@geometry_msgs/msg/PoseArray]ignition.msgs.Pose_V',
-                   *[topic for person in scene['people'] for topic in (
-                       f"/simulation/{person['name']}/cmd_vel@geometry_msgs/msg/Twist]ignition.msgs.Twist",
-                       f"/simulation/{person['name']}/odometry@nav_msgs/msg/Odometry[ignition.msgs.Odometry")
-                     if moving_people]],
-        output='screen', parameters=[{'use_sim_time': True}]) if backend == 'gazebo' else None
+    server = ExecuteProcess(cmd=[str(ASSETS/'venv/bin/python3'),str(APP / 'simulation/backends/mujoco_bridge.py'),
+        '--cache',str(cache),*(['--gui'] if show_gui else []),
+        '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8',
+        additional_env=graphics_env)
     adapter = ExecuteProcess(cmd=['/usr/bin/python3', str(APP / 'simulation/bridge.py'),
         '--ros-args','-p','use_sim_time:=true', '-p', 'hardware_config:='+str(config),
-        '-p','localization:='+localization, '-p','task:='+task, '-p','backend:='+backend,
+        '-p','localization:='+localization, '-p','task:='+task,
         '-p','spawn_pose:='+str(metadata['initial_pose'])], output='screen')
     safety = ExecuteProcess(cmd=['/usr/bin/python3', str(APP / 'robot/g1_cmd_bridge.py'),
         '--config',str(config),'--ros-args','-p','use_sim_time:=true', '-p','dry_run:=true'], output='screen')
@@ -182,24 +144,18 @@ def setup(context):
         SetEnvironmentVariable('ROS_DOMAIN_ID','84'), SetEnvironmentVariable('ROS_LOCALHOST_ONLY','1'),
         SetEnvironmentVariable('RMW_IMPLEMENTATION','rmw_cyclonedds_cpp'),
         SetEnvironmentVariable('CYCLONEDDS_URI',DDS_URI),
-        SetEnvironmentVariable('IGN_PARTITION',PARTITION),
-        SetEnvironmentVariable('IGN_GAZEBO_SYSTEM_PLUGIN_PATH',
-            str(Path(get_package_prefix('g1_navigation'))/'lib')+':'+os.getenv('IGN_GAZEBO_SYSTEM_PLUGIN_PATH', '')),
         SetEnvironmentVariable('OPENBLAS_NUM_THREADS','1'),
         SetEnvironmentVariable('OMP_NUM_THREADS','1'),
         SetEnvironmentVariable('MKL_NUM_THREADS','1'),
-        LogInfo(msg=f"{backend} {scene['label']} {size_label}；"
+        LogInfo(msg=f"MuJoCo {scene['label']} {size_label}；"
                     f"任务 {task}；定位 {localization}；地图 {map_source}；仪器模型 {metadata['assets']}；"
                     f"通信域 84，仅本机；缓存 {cache}；不连接实体机器人"),
         *([LogInfo(msg='305门初始状态：'+', '.join(
             {'west_entry':'西门','middle_entry':'中门','east_entry':'东门'}[name]+('开启' if state=='open' else '关闭')
             for name,state in metadata['doors']['states'].items())+f"；door_seed={metadata['doors']['seed']}")]
           if metadata.get('doors') else []),
-        server,*([transport] if transport is not None else []),adapter,
+        server,adapter,
         *([safety] if task == 'navigation' else []),converter,model,*estimation,*nodes]
-    if backend == 'gazebo':
-        actions.insert(0, RegisterEventHandler(OnShutdown(
-            on_shutdown=[OpaqueFunction(function=stop_gazebo)], handle_once=True)))
     if task == 'navigation':
         # Losing a display must not tear down sensors or the navigation stack.
         # The point dispatcher monitors this session and cancels its own goal.
@@ -209,30 +165,11 @@ def setup(context):
     if moving_people:
         actions.extend([pedestrians, RegisterEventHandler(OnProcessExit(target_action=pedestrians,
             on_exit=[EmitEvent(event=Shutdown(reason='仿真行人控制进程退出'))]))])
-    # A lost drive bridge / safety / adapter must not leave Gazebo holding a
-    # velocity command. Shut down the whole simulation if a core process exits.
-    for process in [server,*([transport] if transport is not None else []),adapter,converter,*estimation,*nodes,
+    # Shut down the isolated world when a core process exits.
+    for process in [server,adapter,converter,*estimation,*nodes,
                     *([safety] if task == 'navigation' else [])]:
         actions.append(RegisterEventHandler(OnProcessExit(target_action=process,
             on_exit=[EmitEvent(event=Shutdown(reason='仿真核心进程退出'))])))
-    if backend == 'gazebo' and boolean(context,'gui'):
-        gui = ExecuteProcess(cmd=['ign','gazebo','-g','--gui-config',str(cache/'gui.config')],
-                             output='screen',additional_env=gazebo_gui_environment())
-        # Use the installed default plugin set, with the camera centered on our lab.
-        default_gui = Path('/usr/share/ignition/ignition-gazebo6/gui/gui.config').read_text()
-        default_gui = default_gui.replace('<camera_pose>-6 0 6 0 0.5 0</camera_pose>',
-                                         '<camera_pose>-4 -8 18 0 0.65 0.72</camera_pose>')
-        if scene['name']=='305':
-            default_gui=default_gui.replace('<camera_pose>-4 -8 18 0 0.65 0.72</camera_pose>',
-                '<camera_pose>11 -8 21 0 0.9 1.57</camera_pose>')
-        default_gui = default_gui.replace('name="quick_start" show_again="true"',
-                                         'name="quick_start" show_again="false"')
-        (cache/'gui.config').write_text(default_gui)
-        actions.extend([gui,RegisterEventHandler(OnProcessExit(target_action=gui,
-            on_exit=[EmitEvent(event=Shutdown(reason='Gazebo 窗口关闭'))]))])
-        if scene['name']=='305':
-            actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'simulation/rendering/display.py'),
-                '--gazebo-cutaway'],output='screen'))
     if boolean(context,'rviz'):
         viewer = Node(package='rviz2',executable='rviz2',name='rviz2',
             parameters=[{'use_sim_time':True}],arguments=['-d',str(cache/'navigation.rviz')],
@@ -243,7 +180,7 @@ def setup(context):
         evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
         if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'evaluation/navigation_metrics.py'),
-            '--config',str(config),'--mode',backend,'--use-sim-time',
+            '--config',str(config),'--mode','mujoco','--use-sim-time',
             '--output-dir',str(evaluation_dir),
             '--map-yaml',str(cache/'maps'/hardware['map_name']/'map.yaml'),'--nav-config',params],
             output='screen',sigterm_timeout='20'))
@@ -259,13 +196,14 @@ def setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('backend',default_value='gazebo',description='gazebo 导航仿真；mujoco 真实关节策略'),
+        DeclareLaunchArgument('backend',default_value='mujoco',choices=['mujoco'],
+                             description='MuJoCo 仿真，可省略此选项'),
         DeclareLaunchArgument('scene',default_value='normal',
                              description='normal 普通120㎡；complex 复杂384㎡；305 实扫化学实验室'),
         DeclareLaunchArgument('task',default_value='navigation',description='navigation 导航；mapping 建图；walking 仅测试MuJoCo步态'),
-        DeclareLaunchArgument('map_source',default_value='slam',description='默认slam：实机同源建图；scene仅用于显式几何先验对照'),
+        DeclareLaunchArgument('map_source',default_value='slam',description='默认slam：保存的传感器图/几何校准图；scene仅用于显式几何先验对照'),
         DeclareLaunchArgument('duration',default_value='0',description='墙钟秒数后自动结束；0不限时，短测建议60～120'),
-        DeclareLaunchArgument('gui',default_value='false',description='打开所选后端的三维场景窗口，增加渲染负载'),
+        DeclareLaunchArgument('gui',default_value='false',description='打开 MuJoCo 三维场景窗口'),
         DeclareLaunchArgument('rviz',default_value='true',description='打开 RViz 导航窗口'),
         DeclareLaunchArgument('evaluation',default_value='true',description='保存仿真导航评价'),
         DeclareLaunchArgument('evaluation_dir',default_value='logs/evaluation',description='报告保存位置，相对项目根目录；开发验证使用 logs/development'),

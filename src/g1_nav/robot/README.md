@@ -1,17 +1,22 @@
 # 实机接口与运动保护
 
-| 文件 | 输入与输出 |
+本目录负责最终速度准入、宇树高层接口和只读关节反馈。实机与仿真复用同一运动保护；仿真输出到仿真执行器。
+
+| 文件 | 输入 → 输出 |
 |---|---|
-| [g1_cmd_bridge.py](g1_cmd_bridge.py) | 接收ROS速度、定位与保护状态，检查当前FSM后通过宇树SDK输出速度 |
-| [motion_safety.py](motion_safety.py) | 处理点云补偿、机器人轮廓及刹停扫掠检查，供实机和仿真共用 |
-| [unitree_joint_state_bridge.py](unitree_joint_state_bridge.py) | 只读关节反馈并发布JointState，供显示及自身回波过滤使用 |
+| [g1_cmd_bridge.py](g1_cmd_bridge.py) | 平滑速度、里程计、定位和障碍证据 → SDK速度或拟输出速度，以及保护状态 |
+| [motion_safety.py](motion_safety.py) | 原测量点、实测运动、轮廓和候选速度 → 刹停与退出几何的准入结果 |
+| [unitree_joint_state_bridge.py](unitree_joint_state_bridge.py) | 宇树LowState → JointState及真实/静态来源状态 |
 
-普通零速经速度平滑器减速，传感器失效和碰撞保护直接停车。SDK线程停车后，恢复指令从零限加速度，不沿用停车前的速度；已经停止的零指令不额外触发一次碰撞拦截。近点记忆与安全检查恢复后直接衔接，近障减速最低检查请求速度的12.5%，再在安全与拒绝档位间细化；实测速度刹停不通过仍立即停车。脱困的净空与步态容许规则见[设计原理](../../../设计原理.md#5-停车等待与脱困)。
+由 [launch](../bringup/README.md)启动，常用入口在**运行导航的电脑、项目根目录**执行：
 
-点云进入名义轮廓时，可执行不加深已有重叠、避开新障碍并恢复净空的退出；预检使用最新位姿和实测速度，不要求机器人绝对静止。短暂保护停车保留当前动作，持续阻挡后重新检查方向。
+```bash
+bash scripts/start.sh navigation                       # 默认只检查，不发实机速度
+bash scripts/start.sh navigation enable_motion:=true   # 允许实机行走，二选一运行
+```
 
-脱困平滑过渡中的合成速度超限先按比例限幅，再进行完整扫掠检查；真实碰撞风险仍停车。脱困成功后直接交回原目标规划，沿用同一速度输出链。
+实机运动需网络、定位、模型、关节反馈及当前运控状态就绪。启动终端Ctrl+C结束并等待报告；模式检查不自动切换宇树运控。SDK来源见 [third_party](../../../third_party/README.md)。
 
-转换器在逐点运动补偿后，用同一帧已取得的实测参考位姿发布 `odom` 坐标的 `/livox/obstacle_marking_points`，保留原测量时间。速度桥直接接收，不再重复等待该时刻的雷达TF；平面保护在 `base_footprint` 中计算。关节状态使用接收时间，保持姿态不伪造新测量时间。
+最终保护接收 `odom` 坐标、原测量时间的 `/livox/obstacle_marking_points`，输出 `/cmd_vel_safe` 和 `/g1_cmd_status`。普通速度经同一平滑和刹停检查，数据异常或保护触发时停车。脱困、数据时效、SDK看门狗、低速退出和诊断字段统一见 [停车、等待与脱困](../../../设计原理.md#5-停车等待与脱困)。
 
-由[启动编排](../bringup/README.md)调用。项目不主动切换宇树运控模式；`navigation` 默认不发送实机运动速度，明确使用 `enable_motion:=true` 才开启速度输出。操作命令见[实机导航](../../../README.md#4-实机导航)，SDK位于 [third_party/](../../../third_party/README.md)。保护、等待与脱困关系见[设计原理](../../../设计原理.md#5-停车等待与脱困)。
+日常记录由独立评价模块保存；开发复测追加 `evaluation_dir:=logs/development`。不要另启并行速度发送进程。

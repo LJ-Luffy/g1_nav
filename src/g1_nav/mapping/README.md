@@ -1,9 +1,12 @@
-# 地图导出
+# 地图导出与扫描导入
 
-[export_map.py](export_map.py) 保存定位PCD、二维占据栅格和地图元数据，也支持退出建图后从RTAB-Map数据库重导二维地图。
+把建图记录或外部扫描整理为三维定位图和二维规划图。保存不驱动机器人，会替换所选目录的地图文件；先核对map_name。
 
-三维导出分批合并优化关键帧，并保留体素内的累计点数，使逐批合并与一次合并得到相同的质心；算法依据与地图精度的验证边界见[设计原理](../../../设计原理.md#1-建图与地图导出)。
+| 文件 | 输入 → 输出 |
+|---|---|
+| [export_map.py](export_map.py) | 在线RTAB-Map、已关闭的数据库或PCD → map.pcd、map.pgm、map.yaml |
+| [import_scan.py](import_scan.py) | 305原始扫描及config/scenes/305.yaml → maps/305导出图和校验元数据 |
 
-在导航电脑的项目根目录使用 `bash scripts/start.sh save`；输入为当前建图数据或已有数据库，输出位于 `maps/<map_name>/`。保存不会驱动机器人，但可能覆盖当前地图，先核对hardware中的地图名。实机步骤、离线选项及点位失效规则见[地图说明](../../../maps/README.md)。仿真使用 `bash scripts/start.sh simulation save`，见[仿真建图](../simulation/README.md#建图与保存)。
+在**运行建图的电脑、项目根目录**使用 `bash scripts/start.sh save`；保持建图运行、机器人停稳，保存成功后才退出建图。离线二维重导用save --offline，仿真使用simulation save。完整模式、前置条件、输出与地图绑定见 [地图README](../../../maps/README.md)。
 
-[import_scan.py](import_scan.py)整理扫描器PCD的坐标和显式清理范围；305布局及测量依据在[config/scenes/305.yaml](../../../config/scenes/305.yaml)。
+导出先暂存、核对再替换，原始数据库和扫描需保留。多帧占据证据、逐批点云加权及质量边界见 [建图与地图导出](../../../设计原理.md#1-建图与地图导出)。修改地图后重新标定点位，开发重建记录放logs/development。

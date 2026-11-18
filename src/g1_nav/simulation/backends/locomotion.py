@@ -113,7 +113,6 @@ def prepare_model(cache, with_viewer=False):
     ET.SubElement(asset,'material',name='lab_floor_material',texture='lab_floor_texture',
                   texrepeat='1 1',texuniform='true',reflectance='0')
     for item in scene.findall('model'):
-        if item.get('name') == 'g1': continue
         name = item.get('name');transform = pose_matrix(item.findtext('pose'))
         quat = Rotation.from_matrix(transform[:3, :3]).as_quat()
         attrs = dict(name=name, pos=' '.join(map(str, transform[:3, 3])), quat=' '.join(map(str, [quat[3], *quat[:3]])))

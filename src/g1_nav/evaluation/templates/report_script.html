@@ -1,18 +1,39 @@
 <script>
-(function(){
-  const filterbar=document.querySelector('.filterbar');
-  if(filterbar){filterbar.hidden=false;filterbar.addEventListener('click',function(e){
-    const button=e.target.closest('button[data-filter]');if(!button)return;
-    const key=button.dataset.filter;let shown=0;
-    document.querySelectorAll('#goal-results tbody tr').forEach(function(row){row.hidden=key!=='all'&&row.dataset.result!==key;if(!row.hidden)shown++;});
-    filterbar.querySelectorAll('button').forEach(function(b){b.setAttribute('aria-pressed',String(b===button));});
-    document.getElementById('filter-empty').hidden=shown>0;
-  });}
-  function reveal(){const id=decodeURIComponent(location.hash.slice(1));const target=document.getElementById(id);if(!target)return;
-    let node=target;while(node){if(node.tagName==='DETAILS')node.open=true;node=node.parentElement;}
-    target.scrollIntoView({block:'start'});
+(() => {
+  const rows = [...document.querySelectorAll('.goals tbody tr[data-result]')].map(row => {
+    const toggle = row.querySelector('.detail-toggle');
+    const detail = toggle && document.getElementById(toggle.getAttribute('aria-controls'));
+    const update = () => {
+      if (detail) {
+        detail.hidden = row.hidden || toggle.getAttribute('aria-expanded') !== 'true';
+      }
+    };
+    if (toggle && detail) {
+      toggle.hidden = false;
+      toggle.addEventListener('click', () => {
+        const expanded = toggle.getAttribute('aria-expanded') === 'true';
+        toggle.setAttribute('aria-expanded', String(!expanded));
+        toggle.textContent = expanded ? '展开' : '收起';
+        toggle.setAttribute('aria-label', toggle.getAttribute('aria-label').replace(/^(展开|收起)/, toggle.textContent));
+        update();
+      });
+    }
+    return {row, update};
+  });
+  const filters = document.querySelector('.filterbar');
+  if (!filters) return;
+  const buttons = [...filters.querySelectorAll('button')];
+  filters.hidden = false;
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const {row, update} of rows) {
+        row.hidden = button.dataset.filter !== 'all' && row.dataset.result !== button.dataset.filter;
+        update();
+      }
+      for (const item of buttons) {
+        item.setAttribute('aria-pressed', String(item === button));
+      }
+    });
   }
-  window.addEventListener('hashchange',reveal);if(location.hash)reveal();
-  document.addEventListener('click',function(e){if(e.target.closest('a[href^="#"]'))setTimeout(reveal,0);});
 })();
 </script>

@@ -96,7 +96,7 @@ install(TARGETS g1_goal_planner LIBRARY DESTINATION lib)
 
 add_library(g1_obstacle_layer SHARED src/g1_obstacle_layer.cpp)
 target_compile_features(g1_obstacle_layer PRIVATE cxx_std_17)
-# Dense real scans do much more ray/height work than the ideal Gazebo lidar.
+# Dense real scans do much more ray/height work than the simulated lidar.
 # Keep IEEE checks, but optimize this loop as we do the controller plugins.
 target_compile_options(g1_obstacle_layer PRIVATE -O3)
 ament_target_dependencies(g1_obstacle_layer nav2_costmap_2d pluginlib std_msgs tf2_geometry_msgs)
@@ -150,20 +150,4 @@ endif()
 
 install(TARGETS livox_cloud_converter gicp_localizer DESTINATION lib/${PROJECT_NAME})
 
-# Optional simulation display helper. Hardware builds do not require Gazebo.
-find_path(G1_GAZEBO_INCLUDE_DIR ignition/gazebo/System.hh PATH_SUFFIXES ignition/gazebo6)
-find_library(G1_GAZEBO_LIBRARY ignition-gazebo6)
-if(G1_GAZEBO_INCLUDE_DIR AND G1_GAZEBO_LIBRARY)
-  # Only the system API is needed, not Gazebo's GUI/rendering/fuel dependency
-  # graph (which also conflicts with Humble PCL's JsonCpp imported targets).
-  find_package(ignition-transport11 REQUIRED)
-  find_package(ignition-plugin1 REQUIRED COMPONENTS register)
-  find_package(ignition-common4 REQUIRED COMPONENTS profiler)
-  find_package(sdformat12 REQUIRED)
-  add_library(g1_sim_visuals SHARED src/simulation/gazebo_visuals.cpp)
-  target_compile_features(g1_sim_visuals PRIVATE cxx_std_17)
-  target_include_directories(g1_sim_visuals PRIVATE ${G1_GAZEBO_INCLUDE_DIR})
-  target_link_libraries(g1_sim_visuals ${G1_GAZEBO_LIBRARY} ignition-transport11::core ignition-plugin1::register ignition-common4::core ignition-common4::profiler sdformat12::sdformat12)
-  install(TARGETS g1_sim_visuals LIBRARY DESTINATION lib)
-endif()
 ament_package()

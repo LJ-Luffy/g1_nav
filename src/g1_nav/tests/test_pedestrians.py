@@ -150,7 +150,6 @@ class PedestrianTests(unittest.TestCase):
             self.assertEqual(ET.tostring(visual.find('geometry')),ET.tostring(collision.find('geometry')))
             self.assertEqual(visual.findtext('pose'),collision.findtext('pose'))
             self.assertEqual(model.findtext('static'),'false')
-            self.assertFalse(any(p.get('filename')=='libg1_sim_visuals.so' for p in model.findall('plugin')))
             self.assertFalse(model.findall('.//mesh'))
 
 

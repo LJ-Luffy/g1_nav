@@ -735,7 +735,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
         self_source_sub_ = create_subscription<std_msgs::msg::String>(
             "/robot_state_source", rclcpp::QoS(1).reliable().transient_local(),
             [this](std_msgs::msg::String::ConstSharedPtr msg) {
-              // Gazebo's explicit simulated source is valid only with a
+              // The explicit simulated source is valid only with a
               // simulation clock. The physical-robot requirement is unchanged.
               real_joint_source_ = msg->data.rfind("REAL:", 0) == 0 ||
                   (get_parameter("use_sim_time").as_bool() && msg->data.rfind("SIMULATED:", 0) == 0);
@@ -766,7 +766,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
       if (!std::isfinite(max_cloud_age_) || max_cloud_age_ <= 0) {
         throw std::runtime_error("max_navigation_cloud_age must be positive");
       }
-      // Dense Gazebo scans are fragmented over localhost UDP. Reliable delivery
+      // Dense simulated scans are fragmented over localhost UDP. Reliable delivery
       // prevents whole-scan drops at the final simulated safety reader; real
       // hardware retains its existing latest-scan SensorDataQoS contract.
       auto output_qos = rclcpp::QoS(rclcpp::SensorDataQoS());

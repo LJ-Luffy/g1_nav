@@ -28,11 +28,14 @@ from std_msgs.msg import String
 from scipy.spatial.transform import Rotation
 import yaml
 
-from g1_nav.simulation.backends.locomotion import JointPolicy, ROOT
+from g1_nav.simulation.backends.locomotion import JointPolicy
 from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.simulation.scenes.scene import get_scene
-from g1_nav.simulation.bridge import TrialFailure
 from g1_nav.robot.unitree_joint_state_bridge import load_profile
+
+
+class TrialFailure(RuntimeError):
+    """An observed physical failure that ends the simulation."""
 
 
 def stamp(seconds):

@@ -1,10 +1,29 @@
-# 无线导航记录
+# 无线会话记录
 
-通过 `bash scripts/start.sh wireless start` 启动的每轮导航，以时间和唯一后缀建立目录。
+在自己的电脑、项目根目录使用 `bash scripts/start.sh wireless start`。在启动终端按 **Ctrl+C**，等待 PC2 结束导航并取回记录，打开终端给出的本机 `report.html` 路径。两端使用同一个会话目录名。
 
-- PC2：`本轮目录/pc2/` 包含控制台、ROS日志、运行配置快照和 `evaluation/` 下的CSV、HTML报告。
-- 操作电脑：`本轮目录/computer/` 保存连接参数、控制台和使用 `wireless view` 产生的RViz日志；正常结束后，PC2的 `pc2/` 原样复制到同一轮目录。
-- `latest.json` 指向最近一轮。断网后原记录保留，恢复后执行 `bash scripts/start.sh wireless fetch` 补取；较早记录可在后面指定目录名。
-- `wireless view --mapping` 的独立显示日志保存在 `mapping_view_<时间>_<后缀>/computer/`，不修改导航会话的 `latest.json`。单独运行 `wireless view` 且没有导航会话时，同样创建独立显示记录。
+```text
+logs/wireless/<会话>/
+├── computer/
+│   ├── session.json            # 连接参数、开始时间和退出状态
+│   ├── ssh.log                 # 有连接诊断时保留最近 64 KiB
+│   └── rviz/<本次显示>/        # 可选，本机显示诊断
+└── pc2/
+    ├── diagnostics.tar.gz      # 控制台和 ROS 日志
+    └── evaluation/<本轮>/
+        ├── report.html
+        ├── goals.csv
+        └── trace.csv.gz        # 完整过程 CSV 的无损压缩
+```
 
-不会自动录制高带宽相机或原始点云bag。开发复测仍使用 `logs/development/`，日常本机导航仍使用 `logs/evaluation/`。操作步骤见[无线用户指南](../../docs/G1_PC2用户使用.md)。
+PC2 保留本轮配置、退出状态和归档，操作电脑自动取回。若中途断网，回到本机项目根目录补取最近一轮，或在命令后加会话名。
+
+```bash
+bash scripts/start.sh wireless fetch
+```
+
+报告内可直接下载对应数据。排查时在文件所在目录用 `gzip -dc trace.csv.gz | less` 查看完整过程，用 `tar -tzf diagnostics.tar.gz` 列出诊断文件。压缩未完成时可读取该轮保存的原始过程 CSV、控制台和 ROS 文件。旧会话沿用其原始目录结构。
+
+`wireless view --mapping` 使用独立的 `mapping_view` 会话。退出显示后，控制台和 ROS 日志也归入一个 `diagnostics.tar.gz`。通过 SSH 手动启动导航时，报告位置由启动命令的 `evaluation_dir` 指定。
+
+建图、相机和记录取回见[用户指南](../../docs/G1_PC2用户使用.md)。报告解读见[评价说明](../evaluation/README.md)。开发复测见[开发记录约定](../development/README.md)。

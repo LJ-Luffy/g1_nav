@@ -1,4 +1,4 @@
-"""Checks for evaluation registration; no simulator or robot is launched."""
+"""Checks for evaluation registration and map provenance; no simulator or robot is launched."""
 import json
 from pathlib import Path
 import sqlite3
@@ -82,6 +82,28 @@ class TruthRegistrationTests(unittest.TestCase):
         self.assertIsNone(checked_transform(None))
         m=np.eye(4);m[0,0]=-1
         self.assertIsNone(checked_transform(dict(method='synchronized_mapping_keyframe',map_from_world=m.tolist())))
+
+    def test_scene_calibrated_map_is_identified_in_evaluation_context(self):
+        from copy import deepcopy
+        from datetime import datetime
+        from unittest.mock import patch
+        from g1_nav.configuration.common import DEFAULT_HARDWARE
+        from g1_nav.evaluation.recording import session_context
+        from g1_nav.paths import ROOT
+
+        config=deepcopy(DEFAULT_HARDWARE)
+        construction=dict(method='measured_keyframes_registered_to_static_scene',
+                          evaluation_transform_changed=False)
+        config['simulation']=dict(localization='lio',map_source='slam',map_construction=construction)
+        with tempfile.TemporaryDirectory(dir=ROOT/'logs/development') as temporary:
+            folder=Path(temporary);(folder/'nav.yaml').write_text('{}')
+            with patch('g1_nav.evaluation.recording.digest',return_value='hash'), \
+                    patch('g1_nav.evaluation.recording.navigation_setup',return_value={}):
+                context=session_context(config,'mujoco',datetime.now(),folder/'hardware.yaml',
+                                        folder/'no-map.yaml',folder/'nav.yaml')
+        self.assertEqual(context['map_construction'],construction)
+        self.assertIn('静态场景几何约束校准',' '.join(context['warnings']))
+        self.assertIn('不用于评价纯SLAM建图精度',' '.join(context['warnings']))
 
 
 if __name__=='__main__':unittest.main()

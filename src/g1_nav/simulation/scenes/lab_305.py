@@ -187,7 +187,7 @@ def _observation_window(world,item,height):
     _part(link,'viewing_ledge',(0,-.13,z0-.025),(width,.45,.05),(.31,.39,.35,1.))
 
 def add_scene(world,data,assets=None):
-    """Surveyed architecture and equipment; one model for physics and both engines."""
+    """Surveyed architecture and equipment for simulation and map export."""
     from g1_nav.simulation.scenes.objects import _box,_assembly,_part,_cabinet,WHITE,METAL
     room=data['scene']['room'];height=data['scene']['wall_height']
     partition=data['scene'].get('front_partition_height',height)

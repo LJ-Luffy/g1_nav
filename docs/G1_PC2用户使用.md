@@ -2,9 +2,29 @@
 
 PC2运行建图和导航，自己的电脑负责操作和显示。以下项目目录均为 `~/g1_nav`，示例无线IP为 **PC2：192.168.1.20，自己电脑：192.168.1.22**，使用时换成现场地址。PC2安装步骤见[部署说明](G1_PC2无线导航部署.md)。
 
+## 执行命令前
+
+本指南会用到三个环境，按每段标注执行：
+
+| 环境 | 如何进入 | 执行什么 |
+|---|---|---|
+| 自己的电脑 | 打开本机终端，`cd ~/g1_nav` | wireless、camera、RViz、取回地图和记录 |
+| PC2宿主机 | `ssh unitree@PC2无线IP`，然后 `cd ~/g1_nav` | 配网、docker start、docker exec |
+| PC2容器 | 在PC2执行 `docker exec -it -w /home/unitree/g1_nav g1-nav bash` | 直接运行项目命令，例如points |
+
+PC2宿主机的 `~/g1_nav` 已绑定到容器的 `/home/unitree/g1_nav`，因此容器生成的地图和日志也在PC2宿主机上。两端的项目目录是各自保存的，需要rsync同步。
+
+常见容器命令的含义：
+
+- `docker start g1-nav`：启动已经安装好的Humble环境，此时不启动建图或导航。
+- `docker exec -it -w /home/unitree/g1_nav g1-nav <命令>`：在容器项目目录执行命令，`-it`保留交互终端。
+- `-e ROS_LOG_DIR=...`：指定该进程的ROS日志目录；地图仍由map_name决定，评价报告由evaluation_dir决定。
+
+下面需要持续运行的建图、导航命令应保留其终端；停止方式见对应步骤。安装尚未完成时，先按 [部署指南](G1_PC2无线导航部署.md)准备环境。
+
 ## 1. 准备自己的电脑（首次使用）
 
-取得项目后，在**自己电脑**安装操作工具：`openssh-client`用于SSH登录PC2，`rsync`用于复制地图和日志，`python3-yaml`供脚本读取配置。已安装可跳过。
+尚无源码时先按[主README](../README.md#1-首次部署)下载项目及子模块；以下假定已有 `~/g1_nav`。在**自己电脑**安装操作工具：`openssh-client`用于SSH登录PC2，`rsync`用于复制地图和日志，`python3-yaml`供脚本读取配置。已安装可跳过。
 
 ```bash
 sudo apt update
@@ -93,7 +113,7 @@ bash scripts/start.sh wireless configure
 bash scripts/start.sh wireless start enable_motion:=true
 ```
 
-这会通过SSH启动PC2导航，收到目标后机器人会行走。PC2后台运行，默认不开相机，并保存两端记录。终端A保持运行。
+这会通过SSH启动PC2导航，收到目标后机器人会行走。导航进程在PC2容器内运行，默认不开相机和PC2端RViz，并保存两端记录。终端A保持连接。
 
 只检查雷达、定位和规划时，用 `bash scripts/start.sh wireless start`，默认 `enable_motion:=false`，不发送实机行走速度。
 
@@ -113,8 +133,12 @@ bash scripts/start.sh wireless view
 
 ```bash
 ssh unitree@192.168.1.20
+# 登录PC2后执行
+cd ~/g1_nav
 docker start g1-nav
-docker exec -it -w /home/unitree/g1_nav g1-nav \
+mkdir -p logs/wireless/ssh
+docker exec -it -e ROS_LOG_DIR=/home/unitree/g1_nav/logs/wireless/ssh/ros \
+  -w /home/unitree/g1_nav g1-nav \
   bash scripts/start.sh navigation enable_motion:=true rviz:=false camera:=false \
   evaluation:=true evaluation_dir:=logs/wireless/ssh
 ```
@@ -130,7 +154,7 @@ rviz2 -d config/rviz/navigation.rviz
 
 ### 结束导航
 
-在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
+在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。无线断开或关闭RViz不等于取消目标，PC2可能继续执行；需要停止导航时使用其启动终端。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
 
 ## 4. 保存和执行标定点
 
@@ -143,7 +167,7 @@ docker exec -it -w /home/unitree/g1_nav g1-nav bash
 
 ### 保存点位
 
-导航和定位保持运行，用遥控器把机器人带到实验站位，停稳后保存位置和朝向：
+导航和定位保持运行，确认没有活动导航目标后，用遥控器把机器人带到实验站位，停稳后保存位置和朝向：
 
 ```bash
 bash scripts/start.sh points capture bench_a
@@ -174,7 +198,7 @@ bash scripts/start.sh points go bench_a
 bash scripts/start.sh points go bench_a bench_b --repeat 10 --pause 2
 ```
 
-需要把点位复制到**自己电脑**时，在本机项目目录执行：
+需要把点位复制到**自己电脑**时，本机应已有PC2同一次导出的地图文件；尚未同步时先按[第5节](#5-建图和切换地图)取回地图。然后在本机项目目录执行：
 
 ```bash
 rsync -av unitree@192.168.1.20:~/g1_nav/maps/room_01/stations.yaml maps/room_01/
@@ -196,14 +220,22 @@ nano config/hardware.yaml
 修改 `map_name: lab_305_new`，然后执行：
 
 ```bash
+# 在PC2宿主机、~/g1_nav执行；这是建图终端A
+# 1. 启动已有Humble容器
 docker start g1-nav
+# 2. 按刚设置的map_name生成参数
 docker exec -it -w /home/unitree/g1_nav g1-nav bash scripts/start.sh config
+# 3. 准备PC2建图日志目录
 mkdir -p logs/wireless/mapping
+# 4. 启动雷达、FAST-LIO和RTAB-Map；保留终端A
 docker exec -it -e ROS_LOG_DIR=/home/unitree/g1_nav/logs/wireless/mapping/ros \
-  -w /home/unitree/g1_nav g1-nav bash scripts/start.sh mapping rviz:=false
+  -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh mapping rviz:=false sigterm_timeout:=60
 ```
 
-程序开始采集雷达并建图；用厂家遥控器带机器人缓慢覆盖房间和过道，再返回扫描过的区域形成回环。试建新地图时使用新名称，保留已有地图。
+前两步只准备软件环境和参数，第4步才开始采集雷达并建图。`rviz:=false`让PC2不打开显示窗口，`sigterm_timeout:=60`为退出时留出数据库收尾时间。
+
+建图程序不发送行走速度；用厂家遥控器带机器人缓慢覆盖房间和过道，再返回扫描过的区域形成回环。终端A保持运行，试建新地图使用新名称。
 
 需要实时看图时，在**自己电脑、项目目录**执行：
 
@@ -226,13 +258,14 @@ ros2 topic echo /rtabmap/map --once --no-daemon --qos-durability transient_local
 
 ### 保存地图并复制到自己电脑
 
-机器人停稳后，保持建图运行，在**另一个PC2终端、项目目录**保存：
+机器人停稳后，保持终端A的建图运行。另开SSH登录PC2，在**PC2宿主机终端B、`~/g1_nav`**保存：
 
 ```bash
+cd ~/g1_nav
 docker exec -it -w /home/unitree/g1_nav g1-nav bash scripts/start.sh save
 ```
 
-看到“导出完成”后，回到建图终端按Ctrl+C退出。PC2的 `maps/lab_305_new/` 中包含：`map.db`建图数据库、`map.pcd`定位点云、`map.pgm`二维图和 `map.yaml`地图配置。
+看到“导出完成”后，回到终端A按一次Ctrl+C，等待数据库保存、进程完全退出，再复制地图。PC2的 `maps/lab_305_new/` 中包含：`map.db`建图数据库、`map.pcd`定位点云、`map.pgm`二维图和 `map.yaml`地图配置。
 
 在**自己电脑、项目目录**取回地图和建图记录：
 
@@ -243,7 +276,7 @@ rsync -av unitree@192.168.1.20:~/g1_nav/logs/wireless/mapping/ logs/wireless/map
 xdg-open maps/lab_305_new/map.pgm
 ```
 
-两端保留同一套地图文件，RViz显示PC2发布的地图。
+两端保留同一次导出的地图文件，RViz显示PC2发布的地图。同步完成后核对 `map.pcd`、`map.pgm`、`map.yaml`，保留原始数据库；不要用另一张地图的同名文件补配。
 
 使用新地图或切回 `305`、`room_01`时，在PC2修改 `map_name`、执行 `config`，再启动导航。重新建图后重新保存标定点。地图重导等操作见[地图说明](../maps/README.md#保存与重新导出)。
 
@@ -314,7 +347,7 @@ Ctrl+C结束。bag保存在执行录制的电脑上；导航记录默认只保�
 
 ## 7. 查看记录
 
-使用 `wireless start`结束后，两端记录保存在 `logs/wireless/本轮目录/`：本机有 `computer/`操作记录和取回的 `pc2/`记录，PC2保留原始 `pc2/`记录。打开其中 `evaluation/测试目录/report.html`查看报告，旁边是 `goals.csv`和 `trace.csv`。
+`wireless start` 结束并取回记录后，直接打开终端给出的本机 `report.html` 路径。报告及 `goals.csv`、`trace.csv.gz` 在 `logs/wireless/本轮目录/pc2/evaluation/测试目录/`，控制台和 ROS 日志集中在该会话的 `pc2/diagnostics.tar.gz`。两端项目同步更新后，新会话采用此归档方式。文件和补取说明见[无线会话记录](../logs/wireless/README.md)。
 
 记录没有取回时，在**自己电脑、项目目录**补取：
 

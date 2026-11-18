@@ -36,8 +36,8 @@ def active_simulation(marker=None,require_scene_map=True):
     marker=Path(marker) if marker is not None else Path.home()/'.cache/g1_nav/simulation/active.json'
     if not marker.is_file():raise ValueError('先启动 simulation 导航，再运行 simulation route')
     state=json.loads(marker.read_text());pid=int(state['pid'])
-    if state.get('task')!='navigation' or state.get('backend') not in ('gazebo','mujoco'):
-        raise ValueError('请先启动 Gazebo/MuJoCo 导航')
+    if state.get('task')!='navigation' or state.get('backend') != 'mujoco':
+        raise ValueError('请先启动 MuJoCo 导航')
     if require_scene_map and state.get('map_source')!='scene':
         raise ValueError('几何坐标模板只用于显式 map_source:=scene 对照；SLAM地图请用 points --simulation go 执行已标定点')
     try:

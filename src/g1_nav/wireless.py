@@ -12,6 +12,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import uuid
 
@@ -21,6 +23,7 @@ from g1_nav.paths import ROOT
 
 SETTINGS = ROOT / 'config/wireless.yaml'
 LOGS = ROOT / 'logs/wireless'
+SSH_LOG_LIMIT = 64 * 1024
 
 
 def load_settings():
@@ -176,6 +179,34 @@ def record_process(command, directory, env=None, *, shutdown_timeout=40.):
         for s, handler in previous.items(): signal.signal(s, handler)
 
 
+def archive_process_logs(directory):
+    """Bundle the console and ROS files of a finished, owned process."""
+    sources = [path for path in (directory / 'console.log', directory / 'ros') if path.exists()]
+    if not sources:
+        return
+    target = directory / 'diagnostics.tar.gz'
+    if target.exists():
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix='.diagnostics-', dir=directory) as folder:
+            archive_path = Path(folder) / target.name
+            with tarfile.open(archive_path, 'w:gz', compresslevel=5) as archive:
+                for path in sources:
+                    archive.add(path, arcname=path.name)
+            archive_path.replace(target)
+    except (OSError, tarfile.TarError) as error:
+        print(f'日志打包失败，原日志已保留于 {directory}（{error}）', file=sys.stderr)
+        return
+    for path in sources:
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError as error:
+            print(f'日志已打包，临时文件清理失败（{error}）', file=sys.stderr)
+
+
 def remote_record(session, arguments):
     config = yaml.safe_load((ROOT / 'config/hardware.yaml').read_text())
     if config.get('dds', {}).get('navigation') != 'cyclonedds':
@@ -185,13 +216,14 @@ def remote_record(session, arguments):
     save_latest(session)
     for name in ('hardware.yaml', 'camera.yaml'):
         shutil.copy2(ROOT / 'config' / name, directory / name)
-    env = dict(os.environ, ROS_LOG_DIR=str(directory / 'ros'))
+    env = dict(os.environ, ROS_LOG_DIR=str(directory / 'ros'), G1_WIRELESS_SESSION=session)
     # This entry always records and has no camera/RViz workload on PC2.
     arguments = [a for a in arguments if not a.startswith(
         ('rviz:=', 'camera:=', 'evaluation:=', 'evaluation_dir:='))]
     code = record_process(['bash', str(ROOT / 'scripts/start.sh'), 'navigation', *arguments,
         'rviz:=false', 'camera:=false', 'evaluation:=true',
         'evaluation_dir:=' + str(directory / 'evaluation')], directory, env)
+    archive_process_logs(directory)
     (directory / 'session.json').write_text(json.dumps(dict(session=session, returncode=code,
         ended_at=datetime.now().astimezone().isoformat(), command_arguments=arguments), ensure_ascii=False, indent=2))
     return code
@@ -201,10 +233,14 @@ def fetch(config, session):
     directory = session_directory(session)
     directory.mkdir(parents=True, exist_ok=True)
     source = config['pc2'] + ':' + config['project'] + '/logs/wireless/' + session + '/pc2/'
-    code = subprocess.run(['rsync', '-a', '--timeout=15', '-e', 'ssh -o ConnectTimeout=8',
+    code = subprocess.run(['rsync', '-az', '--timeout=15', '-e', 'ssh -o ConnectTimeout=8',
                            source, str(directory / 'pc2') + '/']).returncode
-    print('两端记录已保留：' + str(directory) if code == 0 else
-          '日志取回未完成。PC2原记录保留，恢复网络后执行 wireless fetch ' + session)
+    if code == 0:
+        print('两端记录已保留：' + str(directory))
+        for report in sorted((directory / 'pc2' / 'evaluation').glob('*/report.html')):
+            print('本机导航报告 ' + str(report))
+    else:
+        print('日志取回未完成。PC2原记录保留，恢复网络后执行 wireless fetch ' + session)
     return code
 
 
@@ -214,8 +250,10 @@ def start(config, arguments):
     directory.mkdir(parents=True)
     save_latest(session)
     shutil.copy2(SETTINGS, directory / 'wireless.yaml')
-    (directory / 'session.json').write_text(json.dumps(dict(session=session, pc2=config['pc2'],
-        started_at=datetime.now().astimezone().isoformat(), arguments=arguments), ensure_ascii=False, indent=2))
+    metadata = dict(session=session, pc2=config['pc2'],
+                    started_at=datetime.now().astimezone().isoformat(), arguments=arguments)
+    session_file = directory / 'session.json'
+    session_file.write_text(json.dumps(metadata, ensure_ascii=False, indent=2))
     remote = 'docker start ' + shlex.quote(config['container']) + ' >/dev/null && ' + shlex.join([
         'docker', 'exec', '-it', '-w', config['project'], config['container'],
         'bash', 'scripts/start.sh', 'wireless', '_record', session, *arguments])
@@ -223,25 +261,36 @@ def start(config, arguments):
     # SSH owns the terminal so Ctrl+C reaches the container PTY and the recorder.
     command = ['ssh', '-tt', '-o', 'ConnectTimeout=8', config['pc2'], remote]
     code = 255
+    ssh_log = bytearray()
     try:
-        with (directory / 'console.log').open('ab') as log:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Remote PTY output goes directly to this terminal. PC2 already records
+        # it, while the separate SSH stderr contains local connection messages.
+        process = subprocess.Popen(command, stderr=subprocess.PIPE)
+        try:
+            for block in iter(lambda: process.stderr.read1(65536), b''):
+                sys.stderr.buffer.write(block)
+                sys.stderr.buffer.flush()
+                ssh_log.extend(block)
+                del ssh_log[:-SSH_LOG_LIMIT]
+            code = process.wait()
+        except KeyboardInterrupt:
+            # Normally handled by the remote PTY; allow the recorder to close.
             try:
-                for block in iter(lambda: process.stdout.read1(65536), b''):
-                    log.write(block); log.flush()
-                    sys.stdout.buffer.write(block); sys.stdout.buffer.flush()
-                code = process.wait()
-            except KeyboardInterrupt:
-                # Normally handled by the remote PTY; retain local evidence if SSH exits.
-                try:
-                    process.wait(timeout=45)
-                except subprocess.TimeoutExpired:
-                    process.terminate(); process.wait(timeout=5)
-                code = process.returncode
-            finally:
-                process.stdout.close()
+                process.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                process.wait(timeout=5)
+            code = process.returncode
+        finally:
+            process.stderr.close()
     finally:
-        (directory / 'ended_at.txt').write_text(datetime.now().astimezone().isoformat())
+        metadata.update(ended_at=datetime.now().astimezone().isoformat(), returncode=code)
+        try:
+            session_file.write_text(json.dumps(metadata, ensure_ascii=False, indent=2))
+            if ssh_log:
+                (directory / 'ssh.log').write_bytes(ssh_log)
+        except OSError as error:
+            print(f'本机连接记录写入失败（{error}）', file=sys.stderr)
         copied = fetch(config, session)
     return code if code else copied
 
@@ -255,19 +304,19 @@ def view(camera=False, mapping=False):
         # SSH-started mapping has no wireless navigation session to attach to.
         kind = 'mapping_view' if mapping else 'navigation_view'
         session = kind + '_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S') + '_' + uuid.uuid4().hex[:6]
-    directory = session_directory(session) / 'computer'
+    directory = session_directory(session) / 'computer' / 'rviz' / uuid.uuid4().hex[:8]
     from g1_nav.configuration.common import dds_environment
     if not (ROOT / 'config/generated/cyclonedds_wireless.xml').is_file():
         raise ValueError('无线XML缺失，请先运行 bash scripts/start.sh wireless configure')
     hardware = yaml.safe_load((ROOT / 'config/hardware.yaml').read_text())
     env = dds_environment('cyclonedds', domain=hardware['ros_domain_id'], local_only=False)
-    env['ROS_LOG_DIR'] = str(directory / 'rviz_ros')
+    env['ROS_LOG_DIR'] = str(directory / 'ros')
     relay = subprocess.Popen(['/usr/bin/python3', '-m', 'g1_nav.camera.camera_relay'],
                              env=env, start_new_session=True) if camera else None
     try:
         layout = 'mapping.rviz' if mapping else 'navigation.rviz'
         return record_process(['rviz2', '-d', str(ROOT / 'config/rviz' / layout)],
-                              directory / 'rviz', env, shutdown_timeout=3.)
+                              directory, env, shutdown_timeout=3.)
     finally:
         if relay:
             relay.send_signal(signal.SIGINT)
@@ -276,6 +325,7 @@ def view(camera=False, mapping=False):
             except subprocess.TimeoutExpired:
                 os.killpg(relay.pid, signal.SIGKILL)
                 relay.wait()
+        archive_process_logs(directory)
 
 
 def main():

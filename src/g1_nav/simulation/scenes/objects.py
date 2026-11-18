@@ -181,7 +181,7 @@ def _cart(world,x,y):
             _part(link,f'post_{i}_{j}',(x,y,.44),(.018,.64),METAL,'cylinder')
             _part(link,f'wheel_{i}_{j}',(x,y,.07),(.05,.045),(.12,.13,.14,1.),'cylinder',rpy=(math.pi/2,0,0))
 
-def _person(world, person, moving=True):
+def _person(world, person):
     name=person['name'];x,y=person['start']
     model,link=_assembly(world,name,x,y,static=False)
     if person.get('primitive'):
@@ -197,14 +197,5 @@ def _person(world, person, moving=True):
         _part(link,'head',(0,0,1.54),(.16,),(.82,.68,.58,1.),'sphere')
         _part(link,'badge',(.155,-.08,1.24),(.012,.085,.08),person['color'],collision=False)
         _part(link,'goggles',(.145,0,1.57),(.03,.22,.055),(.22,.46,.55,1.),collision=False)
-    if moving:
-        velocity=_child(model,'plugin',filename='ignition-gazebo-velocity-control-system',
-                        name='gz::sim::systems::VelocityControl')
-        _child(velocity,'topic',f'/simulation/{name}/cmd_vel')
-        odometry=_child(model,'plugin',filename='ignition-gazebo-odometry-publisher-system',
-                        name='gz::sim::systems::OdometryPublisher')
-        for key,value in dict(odom_topic=f'/simulation/{name}/odometry',odom_frame='world',
-                              robot_base_frame=name,dimensions=3,odom_publish_frequency=10).items():
-            _child(odometry,key,value)
     return model
 

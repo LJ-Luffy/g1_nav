@@ -70,16 +70,14 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(a[1::2],b[1::2])
         self.assertTrue(left['completed'] and right['completed'])
 
-    def test_same_model_for_both_engines_and_no_voxel_geometry(self):
-        a,b=ET.Element('world'),ET.Element('world');scene=get_scene('305')
-        add_lab(a,scene,include_people=False,backend='gazebo')
-        add_lab(b,scene,include_people=False,backend='mujoco')
-        self.assertEqual(scene_signature(a),scene_signature(b))
-        self.assertLess(len(a.findall('.//collision')),2000)
-        self.assertIsNone(a.find("model[@name='scan305']"))
-        self.assertIsNone(a.find("model[@name='hexagonal_lab_lighting']"))
+    def test_scene_uses_compact_collision_geometry_and_keeps_door_openings(self):
+        world=ET.Element('world')
+        add_lab(world,get_scene('305'),include_people=False)
+        self.assertLess(len(world.findall('.//collision')),2000)
+        self.assertIsNone(world.find("model[@name='scan305']"))
+        self.assertIsNone(world.find("model[@name='hexagonal_lab_lighting']"))
         for door in load_layout('305')['doors']:
-            for model in a.findall('model'):
+            for model in world.findall('model'):
                 if not model.get('name').startswith('south_wall_'):continue
                 pose=np.fromstring(model.findtext('pose'),sep=' ')
                 size=np.fromstring(model.findtext('.//collision/geometry/box/size'),sep=' ')
