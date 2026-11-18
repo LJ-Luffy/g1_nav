@@ -199,10 +199,37 @@ TEST_F(ObstacleEvidence, ExplicitOdomRayOriginsTransformIntoTheGlobalMap) {
 
 TEST_F(ObstacleEvidence, NearbyUnsupportedHistoryHasLongerBoundedHold) {
   frame(100., {{.5f,.1f,.7f,1.f}});
+  frame(100.1, {{.5f,.1f,.7f,1.f}});
   frame(102., {{3.f,2.f,0.f,0.f}});
   EXPECT_EQ(cost(*confirmed,.5,.1), LETHAL_OBSTACLE);
-  frame(103.1, {{3.f,2.f,0.f,0.f}});
+  frame(103.2, {{3.f,2.f,0.f,0.f}});
   EXPECT_EQ(cost(*confirmed,.5,.1), FREE_SPACE);
+}
+
+TEST_F(ObstacleEvidence, SingleScanDoorEdgeUsesShortHoldEvenWhenNearby) {
+  nearFootprint();
+  const std::vector<Point> door{{.525f,.025f,.7f,1.f}};
+  auto first = door;
+  first.insert(first.end(), 5, Point{.425f,.025f,1.2f,1.f});
+  frame(100., first);
+  EXPECT_EQ(cost(*confirmed,.425f,.025f), LETHAL_OBSTACLE);
+  frame(100.1, door);
+  frame(100.7, door);
+  EXPECT_EQ(cost(*confirmed,.425f,.025f), LETHAL_OBSTACLE);
+  frame(100.9, door);
+  EXPECT_EQ(cost(*confirmed,.425f,.025f), FREE_SPACE);
+  EXPECT_EQ(cost(*confirmed,.525f,.025f), LETHAL_OBSTACLE);
+}
+
+TEST_F(ObstacleEvidence, NewPendingHeightDoesNotProlongAnOldConfirmedHeight) {
+  nearFootprint();
+  frame(100., {{.275f,.025f,1.2f,1.f}});
+  frame(100.1, {{.275f,.025f,1.2f,1.f}});
+  frame(102.9, {{.275f,.025f,.6f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f), LETHAL_OBSTACLE);
+  frame(103., {{3.f,2.f,0.f,0.f}});
+  frame(103.2, {{.275f,.025f,.6f,1.f}});
+  EXPECT_EQ(cost(*confirmed,.275f,.025f), FREE_SPACE);
 }
 
 TEST_F(ObstacleEvidence, RepeatedFreshFurnitureHitsNeverAgeOut) {
@@ -241,7 +268,8 @@ TEST_F(ObstacleEvidence, ReplayedOrStaleFreeRaysCannotEraseHistory) {
 
 TEST_F(ObstacleEvidence, AHighRayDoesNotImmediatelyEraseALowObject) {
   frame(100., {{.5f,.1f,.3f,1.f}});
-  for (int i=1;i<=10;++i) frame(100.+i*.1, {{2.f,.4f,2.f,0.f}});
+  frame(100.1, {{.5f,.1f,.3f,1.f}});
+  for (int i=2;i<=10;++i) frame(100.+i*.1, {{2.f,.4f,2.f,0.f}});
   EXPECT_EQ(cost(*confirmed,.5,.1), LETHAL_OBSTACLE);
 }
 

@@ -229,7 +229,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     expireUnobserved(observation, stamp,origins);
     for (const size_t index : active_columns_) {
       auto& column = columns_[index];
-      const bool occupied = std::any_of(column.begin(),column.end(),[](const Band& b){return b.hits>=2;});
+      const bool occupied = std::any_of(column.begin(), column.end(), [](const Band& b) { return b.marked; });
       for (auto& band : column) {
         if (band.first_free_stamp && (stamp - band.first_free_stamp) * 1e-9 > clearing_window_) {
           band.count = 0;
@@ -251,7 +251,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
             if (band.expired) { ++expired_bands_; return true; }
             return false;
           }), column.end());
-      if (occupied && std::none_of(column.begin(),column.end(),[](const Band& b){return b.hits>=2;})) {
+      if (occupied && std::none_of(column.begin(), column.end(), [](const Band& b) { return b.marked; })) {
         // The 2-D Bresenham pass can miss a cell crossed near a corner. Clear
         // the confirmed cell explicitly, including its old inflation bounds.
         costmap_[index] = nav2_costmap_2d::FREE_SPACE;
@@ -278,7 +278,8 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     int count = 0;
     int64_t occluded_stamp = 0;
     bool expired = false;
-    unsigned hits = 1;
+    bool marked = false;
+    bool repeated = false;
   };
   using Column = std::vector<Band>;
   static constexpr double height_resolution_ = 0.05;
@@ -287,6 +288,10 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     double x, y;
     mapToWorld(index % getSizeInCellsX(), index / getSizeInCellsX(), x, y);
     return std::hypot(x-robot_x_, y-robot_y_) <= near_hold_distance_+getResolution();
+  }
+
+  double holdTime(const Band& band, bool nearby) const {
+    return nearby && band.repeated ? memory_time_ : far_memory_time_;
   }
 
   void clearEvidence() {
@@ -353,16 +358,18 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
           [height](const Band& band) { return band.height == height; });
       if (found == column.end()) {
         Band band{height,stamp};
-        if(std::hypot(*x-robot_x_,*y-robot_y_)>confirmation_radius_)band.hits=2;
+        band.marked = std::hypot(*x - robot_x_, *y - robot_y_) > confirmation_radius_;
         column.push_back(band);
       } else {
         // Do not flash a whole inflation field for one near-body scan.
         // Require consecutive observed scans: intermittent speckles inside
         // the age window must not confirm one another after a missed hit.
         // The raw velocity guard still acts on its separate first-scan branch.
-        if(stamp>found->hit_stamp && found->hits<2)
-          found->hits=found->hit_stamp==last_marking_stamp_ &&
-              (stamp-found->hit_stamp)*1e-9<=max_age_?2:1;
+        if (stamp > found->hit_stamp && (stamp - found->hit_stamp) * 1e-9 <= max_age_ &&
+            (found->marked || found->hit_stamp == last_marking_stamp_)) {
+          found->marked = true;
+          found->repeated = true;
+        }
         found->hit_stamp = stamp; found->count = 0; found->first_free_stamp = 0;
       }
     }
@@ -383,17 +390,13 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
                        const std::vector<geometry_msgs::msg::Point>& origins) {
     // Most cells are empty or freshly seen. Build an angular index only when
     // old evidence actually needs a decision, keeping the normal update cheap.
-    bool old = false;
-    for (const size_t index : active_columns_) {
+    const bool old = std::any_of(active_columns_.begin(), active_columns_.end(), [&](size_t index) {
+      const bool nearby = protectedCell(index);
       const auto& column = columns_[index];
-      if (column.empty()) continue;
-      int64_t latest = 0;
-      for (const auto& band : column) latest = std::max(latest, band.hit_stamp);
-      const double hold = protectedCell(index) ? memory_time_ : far_memory_time_;
-      if ((stamp - latest) * 1e-9 > hold) {
-        old = true; break;
-      }
-    }
+      return std::any_of(column.begin(), column.end(), [&](const Band& band) {
+        return (stamp - band.hit_stamp) * 1e-9 > holdTime(band, nearby);
+      });
+    });
     if (!old) return;
     constexpr double angle_step = 0.008726646259971648;  // Half a degree.
     constexpr int azimuth_bins = 720, elevation_bins = 361;
@@ -436,15 +439,18 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
     for (const size_t index : active_columns_) {
       auto& column = columns_[index];
       if (column.empty()) continue;
-      // Match the final gate: retain nearby evidence longer, but do not drag
-      // a pedestrian's far-field trail behind them for three seconds.
-      const double hold = protectedCell(index) ? memory_time_ : far_memory_time_;
-      int64_t latest = 0;
-      for (const auto& band : column) latest = std::max(latest, band.hit_stamp);
-      if ((stamp - latest) * 1e-9 <= hold) continue;
+      const bool nearby = protectedCell(index);
       double cx, cy;
       mapToWorld(index % getSizeInCellsX(), index / getSizeInCellsX(), cx, cy);
       for (auto& band : column) {
+        // A fresh hit at one height must not renew another height's memory.
+        const double hold = holdTime(band, nearby);
+        if ((stamp - band.hit_stamp) * 1e-9 <= hold) continue;
+        if (!band.marked) {
+          band.expired = true;
+          ++expired;
+          continue;
+        }
         if (confirmations_ == 1 && band.free_stamp == stamp) continue;
         const double bottom = band.height * height_resolution_;
         const double dx = cx - origin.x, dy = cy - origin.y;
@@ -581,7 +587,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
   void restoreOccupied(double* min_x, double* min_y, double* max_x, double* max_y) {
     for (const size_t index : active_columns_) {
       if (std::none_of(columns_[index].begin(),columns_[index].end(),
-          [](const Band& band){return band.hits>=2;}) ||
+          [](const Band& band) { return band.marked; }) ||
           costmap_[index] == nav2_costmap_2d::LETHAL_OBSTACLE) continue;
       costmap_[index] = nav2_costmap_2d::LETHAL_OBSTACLE;
       double x, y;
@@ -606,8 +612,8 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
         if (!protectedCell(index) || costmap_[index]!=nav2_costmap_2d::LETHAL_OBSTACLE) continue;
         double x,y;mapToWorld(index%getSizeInCellsX(),index/getSizeInCellsX(),x,y);
         nearest.emplace_back(std::hypot(x-robot_x_,y-robot_y_),index);
-        if (std::any_of(columns_[index].begin(), columns_[index].end(), [this, stamp](const Band& band) {
-            return (stamp-band.hit_stamp)*1e-9 > max_age_;
+        if (std::none_of(columns_[index].begin(), columns_[index].end(), [this, stamp](const Band& band) {
+            return band.marked && (stamp - band.hit_stamp) * 1e-9 <= max_age_;
         })) ++retained;
       }
       const size_t count=std::min(size_t(8),nearest.size());
@@ -618,7 +624,7 @@ class ConfirmedObstacleLayer : public nav2_costmap_2d::ObstacleLayer {
         mapToWorld(index%getSizeInCellsX(),index/getSizeInCellsX(),x,y);
         int low=std::numeric_limits<int>::max(),high=std::numeric_limits<int>::lowest();int64_t latest=0;
         for(const auto& band:columns_[index]) {
-          if(band.hits<2)continue;
+          if (!band.marked) continue;
           low=std::min(low,band.height);high=std::max(high,band.height);latest=std::max(latest,band.hit_stamp);
         }
         if(i)cells+=",";

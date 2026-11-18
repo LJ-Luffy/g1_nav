@@ -42,6 +42,7 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
   }
   nav2_behaviors::Status onRun(const std::shared_ptr<const nav2_msgs::action::BackUp::Goal> goal) override {
     stopRobot();clearRequest();grid_={};last_speed_=0.;raw_approved_=false;progress_={};pose_interruption_={};
+    endpoint_blocked_since_.reset();
     outcome_sent_=false;goal_id_=recovery::escapeGoalId(action_server_->get_current_goal_id());
     if(!std::isfinite(goal->target.x+goal->target.y+goal->speed)||goal->target.z!=0||
         goal->speed<=0||goal->speed>recovery::escapeMaxSpeed+1e-6)return fail("脱困请求参数无效",false);
@@ -113,10 +114,24 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
       return fail("脱困4秒未向出口接近1厘米，停止并有界重试本方向");
     std::string rejection;
     if(!recovery::escapePathFree(grid_,body_,padded_,x,y,yaw,dx,dy,0.,&rejection,true)) {
+      // An update may add a padded overlap at the endpoint. Stop and check
+      // fresh geometry before counting this temporary change as a failure.
+      if(rejection=="padded_endpoint") {
+        const double wall=steady();
+        if(!endpoint_blocked_since_) {
+          endpoint_blocked_since_=wall;
+          RCLCPP_INFO(logger_,"短移出口边距暂时受阻，停车复核当前出口");
+        }
+        if(wall-*endpoint_blocked_since_<.6) {
+          if(!future_)request();
+          return waitForData(now);
+        }
+      }
       RCLCPP_WARN(logger_,"Escape grid rejection=%s, pose=(%.4f,%.4f,%.4f), target=(%.4f,%.4f), map_age=%.3f",
           rejection.c_str(),x,y,yaw,target_x_,target_y_,now-map_stamp_);
       return fail("脱困扫掠出现障碍或重叠未减少");
     }
+    endpoint_blocked_since_.reset();
     const double dt=std::clamp(now-last_cycle_,0.,.15);last_cycle_=now;
     last_speed_=std::min({speed_,last_speed_+.5*dt,std::sqrt(2*.5*remaining)});
     auto command=std::make_unique<geometry_msgs::msg::Twist>();
@@ -171,6 +186,7 @@ class G1Escape final : public nav2_behaviors::TimedBehavior<nav2_msgs::action::B
   bool raw_approved_=false;
   recovery::EscapeProgress progress_;
   recovery::SensorInterruption pose_interruption_;
+  std::optional<double> endpoint_blocked_since_;
   double raw_requested_at_=0.;
   double target_x_=0,target_y_=0,initial_yaw_=0,speed_=0,end_=0,last_cycle_=0,last_speed_=0,map_stamp_=-1e9,requested_at_=0;
 };

@@ -16,6 +16,14 @@
                 <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
                 <IsPathValid path="{validation_path}"/>
               </Sequence>
+              <Sequence name="KeepCheckedLocalRoute">
+                <BlackboardCheckBool value_A="{g1_route_found}" value_B="true" return_on_mismatch="FAILURE">
+                  <AlwaysSuccess/>
+                </BlackboardCheckBool>
+                <TruncatePathLocal input_path="{path}" output_path="{local_validation_path}"
+                                   distance_forward="1.5" distance_backward="0.05" robot_frame="base_footprint"/>
+                <IsPathValid path="{local_validation_path}"/>
+              </Sequence>
               <Sequence name="FinishExistingApproach">
                 <BlackboardCheckBool value_A="{g1_route_found}" value_B="true" return_on_mismatch="FAILURE">
                   <AlwaysSuccess/>

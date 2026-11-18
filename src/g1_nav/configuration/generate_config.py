@@ -145,7 +145,8 @@ def generate(root, nav_template, source_root=None):
         'nav2_compute_path_to_pose_action_bt_node', 'nav2_compute_path_through_poses_action_bt_node',
         'nav2_remove_passed_goals_action_bt_node',
         'nav2_is_path_valid_condition_bt_node', 'nav2_globally_updated_goal_condition_bt_node',
-        'nav2_truncate_path_action_bt_node', 'nav2_goal_reached_condition_bt_node',
+        'nav2_truncate_path_action_bt_node', 'nav2_truncate_path_local_action_bt_node',
+        'nav2_goal_reached_condition_bt_node',
         'nav2_recovery_node_bt_node', 'nav2_clear_costmap_service_bt_node',
         'nav2_follow_path_action_bt_node', 'nav2_rate_controller_bt_node', 'nav2_pipeline_sequence_bt_node',
         'nav2_back_up_action_bt_node', 'g1_navigation_bt']
@@ -232,10 +233,8 @@ def generate(root, nav_template, source_root=None):
         'GoalCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['goal_weight']),
                        'threshold_to_consider': 1.4},
         'GoalAngleCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['goal_angle_weight']),
-                            # Open goals keep their route approach; final yaw
-                            # joins coupled pose closing in the last 15 cm.
-                            # Constrained goals can turn earlier via the
-                            # controller's existing rotation-space check.
+                            # Native yaw scoring starts in the last 15 cm.
+                            # The wrapper can start checked pose feedback earlier.
                             'threshold_to_consider': 0.15},
         'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['path_align_weight']),
                             'max_path_occupancy_ratio': 0.05,
@@ -338,7 +337,7 @@ def generate(root, nav_template, source_root=None):
                 'observation_persistence': hardware['sensor_timeout'],
                 'expected_update_rate': hardware['sensor_timeout']}}
         if name == 'local_costmap':
-            cost.update(global_frame='odom', width=8, height=8,
+            cost.update(global_frame='odom', width=8, height=8, publish_frequency=5.0,
                         plugins=['static_layer', 'obstacle_layer', 'inflation_layer'])
             # Fixed furniture must remain visible while it enters the lidar's
             # close-range/FOV blind area. Ray clearing only changes live obstacles.

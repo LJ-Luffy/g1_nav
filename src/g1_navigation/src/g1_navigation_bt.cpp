@@ -272,10 +272,11 @@ class NavigationSupervisor final : public BT::ControlNode {
       phase_=Phase::Recovery;recovery_started_=wall;
     }
     if(phase_==Phase::Recovery) {
-      // The final gate has already stopped unsafe motion. Do not repeatedly
-      // pulse a backup against that stop: cancel this one attempt and wait.
+      // The final gate stops immediately. Keep the same checked exit through
+      // a short stance change; cancel the attempt if the stop persists.
+      constexpr double escape_guard_hold_seconds=.60;
       bool active_escape=false;config().blackboard->get("g1_escape_used",active_escape);
-      if(active_escape&&guard_at_>=0.&&wall-std::max(guard_at_,recovery_started_)>=.25&&
+      if(active_escape&&guard_at_>=0.&&wall-std::max(guard_at_,recovery_started_)>=escape_guard_hold_seconds&&
           children_nodes_[1]->status()==BT::NodeStatus::RUNNING) {
         config().blackboard->set("g1_escape_protected_stop",true);
         haltChild(1);config().blackboard->set("g1_escape_allowed",false);
@@ -291,10 +292,22 @@ class NavigationSupervisor final : public BT::ControlNode {
       }
       haltChild(1);config().blackboard->set("g1_escape_allowed",false);
       if(result==BT::NodeStatus::SUCCESS) {
-        phase_=Phase::Following;announce("following","脱困已完成，恢复原目标规划与跟踪");
+        phase_=Phase::RecoveryHandoff;handoff_started_=wall;
+        announce("waiting_route","短移结束，等待新的里程计停稳反馈");
         return BT::NodeStatus::RUNNING;
       }
       phase_=Phase::Waiting;retry_at_=now+2.;
+    }
+    if(phase_==Phase::RecoveryHandoff) {
+      // The result can arrive while the last step is carrying the body
+      // sideways. Observe a stopped sample after the escape has ended.
+      if(stopped_&&status_at_>handoff_started_) {
+        phase_=Phase::Following;announce("following","短移已停稳，恢复原目标规划与跟踪");
+      }else if(wall-handoff_started_>=2.) {
+        phase_=Phase::Waiting;retry_at_=now;
+        announce("waiting_route","短移后停稳反馈超时，重新检查原目标与通路");
+      }
+      return BT::NodeStatus::RUNNING;
     }
     if(phase_==Phase::Waiting) {
       std::string denied;config().blackboard->get("g1_escape_reason",denied);
@@ -312,7 +325,7 @@ class NavigationSupervisor final : public BT::ControlNode {
     if(!terminal_)announce("inactive","导航已取消、切换或结束");
   }
  private:
-  enum class Phase {Sensors,Following,Settling,Recovery,Waiting};
+  enum class Phase {Sensors,Following,Settling,Recovery,RecoveryHandoff,Waiting};
   BT::NodeStatus fail(const std::string& state,const std::string& reason) {
     terminal_=true;
     haltChildren();config().blackboard->set("g1_escape_allowed",false);announce(state,reason,true);
@@ -363,6 +376,7 @@ class NavigationSupervisor final : public BT::ControlNode {
   Phase phase_=Phase::Sensors;bool initialized_=false,map_checked_=false,healthy_=false,stopped_=false,sdk_error_=false,escape_used_=false,terminal_=false;
   double tolerance_=.1,wait_timeout_=0.,last_time_=0.,status_at_=-1e9,stable_since_=-1.,blocked_since_=-1.,
       settle_started_=0.,retry_at_=0.,last_publish_=-1e9,guard_at_=-1e9,recovery_started_=0.,progress_timeout_=6.;
+  double handoff_started_=0.;
   unsigned attempts_=0;
 };
 

@@ -44,16 +44,16 @@ struct ArrivalWindow {
   }
 };
 
-// One optimizer reseed per stationary episode. A normal replan must not keep
-// postponing it, nor may repeated reseeds replace the existing progress timeout.
+// Report one stall per stationary episode. A normal replan keeps the window.
 struct IneffectiveCommandWindow {
   ArrivalWindow window;
   std::array<double,3> anchor{};
   bool have_anchor=false,used=false;
   void reset() {window.reset();have_anchor=used=false;}
   bool update(double now,const std::array<double,3>& pose,
-      const std::array<double,3>& requested,const std::array<double,3>& measured,bool transit) {
-    if(!transit||!std::isfinite(now)) {reset();return false;}
+      const std::array<double,3>& requested,const std::array<double,3>& measured,
+      bool tracking,bool near_goal=false) {
+    if(!tracking||!std::isfinite(now)) {reset();return false;}
     for(const auto& values:{pose,requested,measured})
       for(double v:values)if(!std::isfinite(v)){reset();return false;}
     if(std::isfinite(window.previous)&&(now<window.previous||now-window.previous>.25))reset();
@@ -63,7 +63,9 @@ struct IneffectiveCommandWindow {
       reset();anchor=pose;have_anchor=true;
     }
     const double speed=std::hypot(requested[0],requested[1]);
-    const bool ineffective=speed<=.06&&std::abs(requested[2])<=.08&&
+    // Two weak lateral/forward components can add up to more than .06 m/s
+    // at a goal without producing a step. Trust the measured response here.
+    const bool ineffective=(near_goal||(speed<=.06&&std::abs(requested[2])<=.08))&&
         (speed>.005||std::abs(requested[2])>.01)&&
         std::hypot(measured[0],measured[1])<.02&&std::abs(measured[2])<.05;
     if(window.update(ineffective,now,2.)&&!used){used=true;return true;}

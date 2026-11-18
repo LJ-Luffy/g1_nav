@@ -28,7 +28,7 @@ TEST(ScanReference, UnsupportedTailCannotMarkClearOrSupportAnotherPoint) {
   auto scan=livox_ros_driver2::msg::CustomMsg();scan.header.stamp.sec=10;
   for(uint32_t offset:{90000000u,97719000u,99000000u,100000000u}) {
     livox_ros_driver2::msg::CustomPoint p;p.x=.35;p.y=float(offset)*1e-10;p.z=.2;
-    p.offset_time=offset;p.reflectivity=5;scan.points.push_back(p);
+    p.offset_time=offset;p.reflectivity=6;scan.points.push_back(p);
   }
   auto f=nearFilter(10.097719);f.scan_duration_ns=100000000;
   f.valid_returns=navigation_return_mask(scan,.2,12.,97719000);
@@ -98,10 +98,20 @@ TEST(NearFieldSupport, IsolatedTagZeroWeakReturnNeitherMarksNorInventsFreeSpace)
   EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u); // Mapping input is independent.
 }
 TEST(NearFieldSupport, BrightThinObjectAndMoreDistantDarkObjectAreImmediate) {
-  auto scan=darkPoint(.35,0,0,5);scan.points.push_back(darkPoint(.6).points.front());
+  auto scan=darkPoint(.35,0,0,6);scan.points.push_back(darkPoint(.6).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).candidates,0u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1}));
+}
+TEST(NearFieldSupport, RecordedWeakPairCannotEstablishANearBodyObstacle) {
+  // Two sampled returns at 1795006965.944 are only 3.3 cm apart. Signal 5
+  // previously counted as an independent bright neighbour for signal 2.
+  auto scan=darkPoint(.019,.336,.273,2);
+  scan.points.push_back(darkPoint(-.009,.351,.281,5).points.front());
+  auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,2u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
 }
 TEST(NearFieldSupport, IsolatedSignalFourNeedsIndependentSupportWithoutChangingMapping) {
   auto scan=darkPoint(.35,0.,.2,4);NearFieldSupport support;
@@ -123,7 +133,7 @@ TEST(NearFieldSupport, SignalFourSurfaceAndStrongerThinReturnsRemainImmediate) {
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
   // A thin normal-strength return, its dark boundary, and a distant dark
   // return do not acquire an extra delay from the one-level adjustment.
-  scan=darkPoint(.35,0.,0.,5);
+  scan=darkPoint(.35,0.,0.,6);
   scan.points.push_back(darkPoint(.35,.02,0.,4).points.front());
   scan.points.push_back(darkPoint(.6,0.,0.,4).points.front());
   f=nearFilter(31.);validMask(scan,f);NearFieldSupport edge;
@@ -182,7 +192,7 @@ TEST(NearFieldSupport, SpatiallySupportedDarkSurfaceNeedsNoExtraFrame) {
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
 TEST(NearFieldSupport, AStrongNeighbourPreservesAWeakBoundaryPointImmediately) {
-  auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02,0,5).points.front());
+  auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02,0,6).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).spatial,1u);EXPECT_EQ(f.valid_returns[0],1);
 }
@@ -204,7 +214,7 @@ TEST(NearFieldSupport, RecordedDoorClusterCannotUseAnUnconfirmedWeakPointAsItsRe
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
   // The same geometry backed by a normal-strength real surface remains an
   // immediate obstacle, including its weak boundary returns.
-  scan.points.front().reflectivity=5;validMask(scan,f);NearFieldSupport genuine;
+  scan.points.front().reflectivity=6;validMask(scan,f);NearFieldSupport genuine;
   f.motion.stamp=rclcpp::Time(int64_t(10.1e9));genuine.apply(scan,f,.5);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }

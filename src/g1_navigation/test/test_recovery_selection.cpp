@@ -1,10 +1,13 @@
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <thread>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <behaviortree_cpp_v3/bt_factory.h>
+#include <behaviortree_cpp_v3/utils/shared_library.h>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav2_msgs/srv/get_costmap.hpp>
@@ -32,23 +35,38 @@ class ScriptedTrack : public BT::ActionNodeBase {
 };
 
 TEST(RecoverySelection, PeriodicReplanningUpdatesAValidDetourWhenTheShortcutReopens) {
+  if(!rclcpp::ok())rclcpp::init(0,nullptr);
   for(const auto* name:{"navigate.xml","navigate_through_poses.xml"}) {
     std::ifstream file(std::string(G1_BT_DIR)+"/"+name);std::ostringstream text;text<<file.rdbuf();
     const auto xml=text.str();const auto first=xml.find("<Fallback>"),end=xml.find("</Fallback>",first);
     ASSERT_NE(first,std::string::npos);ASSERT_NE(end,std::string::npos);
     auto board=BT::Blackboard::create();board->set("g1_route_found",true);
+    auto node=std::make_shared<rclcpp::Node>("checked_route_fixture");
+    auto buffer=std::make_shared<tf2_ros::Buffer>(node->get_clock());
+    geometry_msgs::msg::TransformStamped robot;
+    robot.header.stamp=node->now();robot.header.frame_id="route_test_map";
+    robot.child_frame_id="base_footprint";robot.transform.translation.x=.5;robot.transform.rotation.w=1.;
+    ASSERT_TRUE(buffer->setTransform(robot,"test",true));
+    board->set("node",node);board->set("tf_buffer",buffer);
     geometry_msgs::msg::PoseStamped goal;board->set("goal",goal);board->set("g1_final_goal",goal);
     board->set("remaining_goals",std::vector<geometry_msgs::msg::PoseStamped>{goal});
     nav_msgs::msg::Path path;path.poses.resize(4);
     path.poses[1].pose.position.y=3.;path.poses[2].pose.position.x=4.;path.poses[2].pose.position.y=3.;
     path.poses.back().pose.position.x=4.;board->set("path",path);
-    bool valid=true,plan_ok=true;unsigned plans=0,validations=0;BT::BehaviorTreeFactory factory;
+    bool valid=true,plan_ok=true;unsigned plans=0,validations=0;
+    double obstacle_x=std::numeric_limits<double>::infinity();
+    BT::BehaviorTreeFactory factory;
+    factory.registerFromPlugin(BT::SharedLibrary::getOSName("nav2_truncate_path_local_action_bt_node"));
     factory.registerSimpleAction("TruncatePath",[](BT::TreeNode& n){
       nav_msgs::msg::Path path;n.getInput("input_path",path);n.setOutput("output_path",path);return BT::NodeStatus::SUCCESS;
     },{BT::InputPort<double>("distance"),BT::InputPort<nav_msgs::msg::Path>("input_path"),BT::OutputPort<nav_msgs::msg::Path>("output_path")});
     factory.registerSimpleCondition("IsPathValid",[&](BT::TreeNode& n){
       ++validations;
-      nav_msgs::msg::Path path;n.getInput("path",path);return valid&&!path.poses.empty()?BT::NodeStatus::SUCCESS:BT::NodeStatus::FAILURE;
+      nav_msgs::msg::Path path;n.getInput("path",path);
+      const bool clear=std::none_of(path.poses.begin(),path.poses.end(),[&](const auto& pose){
+        return pose.pose.position.x>=obstacle_x;
+      });
+      return valid&&clear&&!path.poses.empty()?BT::NodeStatus::SUCCESS:BT::NodeStatus::FAILURE;
     },{BT::InputPort<nav_msgs::msg::Path>("path")});
     for(const auto* compute:{"ComputePathToPose","ComputePathThroughPoses"})factory.registerSimpleAction(compute,[&](BT::TreeNode& n){
       ++plans;
@@ -75,6 +93,28 @@ TEST(RecoverySelection, PeriodicReplanningUpdatesAValidDetourWhenTheShortcutReop
     board->set("path",nav_msgs::msg::Path());board->set("g1_route_found",false);valid=true;
     EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE); // A new task cannot reuse the old goal's path.
     plan_ok=true;EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::SUCCESS);EXPECT_EQ(plans,9u);
+
+    nav_msgs::msg::Path tracked;
+    tracked.header.frame_id=robot.header.frame_id;
+    for(int i=0;i<=16;++i){
+      geometry_msgs::msg::PoseStamped pose;pose.header=tracked.header;
+      pose.pose.position.x=.25*i;pose.pose.orientation.w=1.;tracked.poses.push_back(pose);
+    }
+    board->set("path",tracked);board->set("g1_route_found",true);plan_ok=false;
+    obstacle_x=3.;
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::SUCCESS);
+    const auto local=board->get<nav_msgs::msg::Path>("local_validation_path");
+    ASSERT_FALSE(local.poses.empty());
+    EXPECT_DOUBLE_EQ(local.poses.front().pose.position.x,.5);
+    EXPECT_GE(local.poses.back().pose.position.x,1.75);
+    EXPECT_LT(local.poses.back().pose.position.x,obstacle_x);
+    EXPECT_EQ(board->get<nav_msgs::msg::Path>("path"),tracked); // FollowPath still gets the real endpoint.
+    obstacle_x=1.;
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE);
+    obstacle_x=3.;board->set("g1_route_found",false);
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE);
+    board->set("g1_route_found",true);board->set("path",nav_msgs::msg::Path());
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE); // The previous prefix cannot rescue an empty route.
   }
 }
 
@@ -353,13 +393,17 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
   tf2_ros::TransformListener listener(*buffer);tf2_ros::TransformBroadcaster broadcaster(fixture);
   auto maps=fixture->create_publisher<nav_msgs::msg::OccupancyGrid>("/map",rclcpp::QoS(1).transient_local());
   auto states=fixture->create_publisher<std_msgs::msg::String>("/g1_cmd_status",2);
+  std::atomic_bool moving_after_escape{false};
   const auto began=std::chrono::steady_clock::now();
   const auto elapsed=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();};
   auto timer=fixture->create_wall_timer(std::chrono::milliseconds(25),[&] {
     geometry_msgs::msg::TransformStamped t;t.header.stamp=fixture->now();t.header.frame_id="map";t.child_frame_id="odom";t.transform.rotation.w=1.;
     broadcaster.sendTransform(t);t.header.frame_id="odom";t.child_frame_id="base_footprint";
     t.transform.translation.x=elapsed()<3.?2.:2.06;t.transform.translation.y=2.;broadcaster.sendTransform(t);
-    std_msgs::msg::String state;state.data=R"({"blocked":[],"sdk_return_code":0,"measured_velocity":[0,0,0]})";states->publish(state);
+    std_msgs::msg::String state;
+    state.data=moving_after_escape ? R"({"blocked":[],"sdk_return_code":0,"measured_velocity":[0,0.1,0]})" :
+        R"({"blocked":[],"sdk_return_code":0,"measured_velocity":[0,0,0]})";
+    states->publish(state);
   });
   nav_msgs::msg::OccupancyGrid map;map.header.frame_id="map";map.info.width=map.info.height=100;
   map.info.resolution=.05;map.info.origin.orientation.w=1.;map.data.assign(10000,0);maps->publish(map);
@@ -374,7 +418,9 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
   int failures=0,escapes=0;
   BT::BehaviorTreeFactory factory;factory.registerFromPlugin(G1BT_PLUGIN_PATH);
   factory.registerSimpleAction("FailedController",[&](BT::TreeNode&){++failures;return BT::NodeStatus::FAILURE;});
-  factory.registerSimpleAction("EscapeAttempt",[&](BT::TreeNode&){++escapes;return BT::NodeStatus::SUCCESS;});
+  factory.registerSimpleAction("EscapeAttempt",[&](BT::TreeNode&){
+    ++escapes;moving_after_escape=true;return BT::NodeStatus::SUCCESS;
+  });
   auto tree=factory.createTreeFromText("<root main_tree_to_execute='Test'><BehaviorTree ID='Test'><G1NavigationSupervisor><FailedController/><EscapeAttempt/></G1NavigationSupervisor></BehaviorTree></root>",board);
   while(elapsed()<10.8&&escapes==0) {
     EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
@@ -384,9 +430,20 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   EXPECT_GE(failures,2);EXPECT_EQ(escapes,1);
-  const unsigned before_resume=failures;
-  EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
-  EXPECT_GT(failures,before_resume); // Successful recovery has no fixed wait.
+  const int before_resume=failures;
+  const double escape_finished=elapsed();
+  while(elapsed()-escape_finished<.3) {
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
+    EXPECT_EQ(failures,before_resume);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  moving_after_escape=false;
+  const double stopped_at=elapsed();
+  while(elapsed()-stopped_at<.5&&failures==before_resume) {
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_GT(failures,before_resume); // Resume on new measured rest, not a fixed delay.
   tree.haltTree();
   // The real run attempted a 20 cm escape with only 8 cm left to the goal.
   // A new nearby target must keep retrying final-pose control, even after a

@@ -900,6 +900,17 @@ class GeometryTests(unittest.TestCase):
         out,reason,_=safety.limit((0.,-.04,0.),measured,1.1,2.,escape=intent)
         self.assertEqual(out,(0.,0.,0.));self.assertEqual(reason,'collision_stopping_distance')
 
+    def test_checked_escape_tolerates_brief_sway_across_the_padding_boundary(self):
+        safety=self.safety();safety.points=np.array([[0.,-.287,.8]])
+        intent=dict(start=[0.,0.,0.],target=[0.,.2])
+        command=(0.,.10,0.);measured=(0.,-.06,0.)
+        self.assertEqual(safety.limit(command,measured,1.1,1.,escape=intent)[:2],(command,None))
+        stopped=((0.,0.,0.),'collision_stopping_distance')
+        self.assertEqual(safety.limit(command,measured,1.1,1.)[:2],stopped)
+        self.assertEqual(safety.limit(command,(0.,-.12,0.),1.1,1.,escape=intent)[:2],stopped)
+        intent['target']=[-.2,0.]
+        self.assertEqual(safety.limit((-.10,0.,0.),measured,1.1,1.,escape=intent)[:2],stopped)
+
     def test_escape_rotation_cannot_deepen_a_near_contact(self):
         safety=self.safety();safety.points=np.array([[.11,.20,.8]])
         intent=dict(start=[0.,0.,0.],target=[-.2,0.])
@@ -1062,6 +1073,33 @@ class WaitingMetricsTests(unittest.TestCase):
 
     def test_following_still_reports_command_timeouts(self):
         self.assertTrue(navigation_fault(dict(state='blocked', blocked='cmd', recovery_state='following'), 'cmd'))
+
+    def test_near_goal_waits_do_not_hide_behind_precision_adjustment(self):
+        for reason, recovery, state, blocked in (
+            ('waiting_route', 'waiting_route', 'blocked', 'cmd|controller'),
+            ('escaping', 'escaping', 'commanding_motion', ''),
+            ('collision_stopping_distance', 'following', 'blocked', 'collision_stopping_distance'),
+            (None, 'following', 'commanding_motion', ''),
+        ):
+            with self.subTest(reason=reason):
+                writer = SimpleNamespace(put=lambda *args: None)
+                metrics = Metrics(expand_config({}), 'hardware', 0., writer, start_mono=100.)
+                metrics.target((1., 0., 0.), 0.)
+                metrics.status('navigate_to_pose', [('goal', 0., 2)], 100., 0.)
+                metrics.sample({}, 100., (.7, 0., 0.),
+                               dict(velocity=(.12, 0., 0.), x=.7, y=0., stamp=0.))
+                for i in range(1, 9):
+                    t = .2*i
+                    metrics.sample(dict(state=state, recovery_state=recovery, blocked=blocked), 100.+t,
+                                   (.85, 0., .4), dict(velocity=(.005, 0., 0.), x=.85, y=0., stamp=t))
+                for i in range(9, 17):
+                    t = .2*i
+                    metrics.sample(dict(state='nav2_zero_command', recovery_state='following'), 100.+t,
+                                   (1., 0., 0.), dict(velocity=(0., 0., 0.), x=1., y=0., stamp=t))
+                g = metrics.goals['goal']
+                self.assertEqual(g['pause_count'], int(reason is not None))
+                self.assertAlmostEqual(g['pause_time_s'], 1.8 if reason else 0.)
+                self.assertEqual(dict(g['_pause_reasons']), {reason: 1} if reason else {})
 
 
 class ClockTests(unittest.TestCase):

@@ -21,6 +21,17 @@
               <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
               <IsPathValid path="{validation_path}"/>
             </Sequence>
+            <!-- A far blockage can invalidate the full route while the
+                 nearest segment is still safe. Validate it without changing
+                 the path or the arrival goal given to FollowPath. -->
+            <Sequence name="KeepCheckedLocalRoute">
+              <BlackboardCheckBool value_A="{g1_route_found}" value_B="true" return_on_mismatch="FAILURE">
+                <AlwaysSuccess/>
+              </BlackboardCheckBool>
+              <TruncatePathLocal input_path="{path}" output_path="{local_validation_path}"
+                                 distance_forward="1.5" distance_backward="0.05" robot_frame="base_footprint"/>
+              <IsPathValid path="{local_validation_path}"/>
+            </Sequence>
             <!-- Replanning must not interrupt an already-running controller's
                  final turn or stopped confirmation inside the XY tolerance. -->
             <Sequence name="FinishExistingApproach">

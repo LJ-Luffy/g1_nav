@@ -710,13 +710,17 @@ class Metrics:
                 g['_previous_odom'] = odom
                 near_goal = (pose is not None and g['target_source'] and
                              math.hypot(pose[0]-g['target_x_m'], pose[1]-g['target_y_m']) <= 0.3)
-                if not moving and g['first_motion_s'] != '' and not near_goal:
+                recovery = row.get('recovery_state') or ''
+                recovery_pause = recovery.startswith('waiting_') or recovery in ('escaping', 'retrying')
+                reasons = [r for r in row.get('blocked', '').split('|') if r and navigation_fault(row, r)]
+                # Normal precision work uses the near-goal exemption.
+                # A blocked or recovering robot can also stall inside that region.
+                if not moving and g['first_motion_s'] != '' and (not near_goal or recovery_pause or reasons):
                     if g['_pause_start'] is None:
                         g['_pause_start'] = now-dt
-                    reasons = [r for r in row.get('blocked', '').split('|') if r and navigation_fault(row, r)]
                     g['_pause_why'].update(reasons)
-                    if row.get('recovery_state', '').startswith('waiting_'):
-                        g['_pause_why'].add(row['recovery_state'])
+                    if recovery_pause:
+                        g['_pause_why'].add(recovery)
                     elif not reasons:
                         g['_pause_why'].add(row.get('state') or 'unknown')
                 else:

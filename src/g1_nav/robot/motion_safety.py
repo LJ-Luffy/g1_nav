@@ -18,6 +18,7 @@ ESCAPE_MIN_DISTANCE = .10
 ESCAPE_MAX_DISTANCE = .50
 ESCAPE_MAX_TIME = 8.
 ESCAPE_MAX_SPEED = .15
+ESCAPE_SWAY_ALLOWANCE = .01
 
 
 def validate_navigation_fsm(code, fsm):
@@ -328,13 +329,12 @@ class MotionSafety:
         return bool(np.all(endpoint[overlap]>=current[overlap]-1e-5) and
                     np.any(endpoint[overlap]>current[overlap]+1e-4))
 
-    def _exit_clearance_floor(self, points):
+    def _exit_clearance_floor(self, current):
         """Keep new margins clear; leave existing contact without deepening it.
 
         Within an existing margin overlap, allow stance sway down to the
         existing quantization budget. Actual contact may only be relieved.
         """
-        current=polygon_clearance(points,self.footprint)
         return np.where(current>=self.padding,self.padding,
                         np.minimum(current,COLLISION_QUANTIZATION_MARGIN))
 
@@ -348,16 +348,33 @@ class MotionSafety:
         return np.einsum('ij,ij->i',delta,delta)<=padding*padding
 
     def _sweep_is_free(self, points, velocity, reaction, initial_velocity=None, padding=None,
-                       margin_exit=False, record=False):
+                       margin_exit=False, record=False, escape_target=None):
         if not len(points):
             return True
         padding = self.padding + COLLISION_QUANTIZATION_MARGIN if padding is None else padding
         if margin_exit:
-            floor=self._exit_clearance_floor(points)
-            hull=self._motion_hull(velocity,reaction,initial_velocity)
-            if hull is None:return False
+            current=polygon_clearance(points,self.footprint)
+            floor=self._exit_clearance_floor(current)
+            prediction=self._motion_hull(velocity,reaction,initial_velocity,with_endpoint=True)
+            if prediction is None:return False
+            hull,stop=prediction
             clearance=polygon_clearance(points,hull)
             hit=clearance<floor-1e-5
+            if escape_target is not None and initial_velocity is not None and hit.any():
+                # Allow a small measured dip into padding while stepping away.
+                # The commanded sweep must keep clearing the same returns,
+                # and even the measured stop must recover full padding.
+                allowance=min(ESCAPE_SWAY_ALLOWANCE,.25*self.padding)
+                sway=hit&(current>=self.padding)&(clearance>=self.padding-allowance)
+                if sway.any():
+                    commanded=self._motion_hull(velocity,reaction,with_endpoint=True)
+                    if commanded is not None:
+                        nearby=points[sway];base=current[sway]
+                        receding=(polygon_clearance(nearby-escape_target,self.footprint)>base+1e-4)
+                        receding&=polygon_clearance(nearby,commanded[0])>=base-1e-5
+                        receding&=polygon_clearance(nearby,commanded[1])>base+1e-4
+                        receding&=polygon_clearance(nearby,stop)>=self.padding-1e-5
+                        hit[sway]=~receding
             if hit.any() and record:
                 at=int(np.flatnonzero(hit)[0]);self.observation.update(
                     blocking_point_xy=points[at].round(4).tolist(),blocking_stage='escape_braking_envelope',
@@ -430,7 +447,7 @@ class MotionSafety:
         reach=np.linalg.norm(self.footprint,axis=1).max()+max(remaining,ESCAPE_MAX_DISTANCE)+self.padding
         points=points[np.linalg.norm(points,axis=1)<=reach]
         if not len(points):return vector
-        floor=self._exit_clearance_floor(points)
+        floor=self._exit_clearance_floor(polygon_clearance(points,self.footprint))
         def contact(stage, mask, clearance):
             if record and np.any(mask):
                 at=int(np.flatnonzero(mask)[0])
@@ -467,7 +484,7 @@ class MotionSafety:
         points=points[np.linalg.norm(points,axis=1)<=radius]
         command=(*(.025*vector/np.linalg.norm(vector)),0.)
         return self._sweep_is_free(points,command,reaction,
-                                   initial_velocity=measured,padding=self.padding,margin_exit=True)
+                                   initial_velocity=measured,margin_exit=True,escape_target=vector)
 
     def limit(self, command, measured, ros_now, monotonic_now, escape=None):
         self.observation = {}
@@ -548,7 +565,7 @@ class MotionSafety:
                 # No voxel shell can authorize this exception: validate the
                 # actual measured points, including measured stopping motion.
                 return self._sweep_is_free(exact_points,velocity,reaction,initial_velocity,
-                                           padding=self.padding,margin_exit=True,record=True)
+                                           margin_exit=True,record=True,escape_target=vector)
             if self._sweep_is_free(points, velocity, reaction, initial_velocity):
                 return True
             # Voxel centres + their displacement margin prove a sweep FREE,

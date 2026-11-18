@@ -28,9 +28,9 @@
 #include <tf2_ros/transform_listener.h>
 
 namespace {
-// A one-level extension of near-field confirmation. Supported dark surfaces
-// still pass immediately; this is not a range crop or an unconditional veto.
-constexpr uint8_t near_field_weak_signal=4;
+// A signal-five return in the recorded near-body pair needed confirmation
+// too. Supported dark surfaces still pass immediately.
+constexpr uint8_t near_field_weak_signal=5;
 // Keep genuine obstacles outside the configured standing footprint.
 bool inside_footprint(double x, double y, const std::vector<double>& polygon) {
   bool inside = false;
@@ -223,7 +223,7 @@ std::vector<uint8_t> navigation_return_mask(
       if (size_t(j) == at || !external[j]) continue;
       const auto& p = input.points[originals[j]];
       if ((p.tag & 0x3f) == 0) {
-        // Near-field signal 0--4 still needs independent confirmation below.
+        // Near-field weak signals still need independent confirmation below.
         // It cannot first authorize ambiguous neighbours which then authorize
         // that same weak point. This is not an additional rejection of Tag=0.
         const double squared=double(p.x)*p.x+double(p.y)*p.y+double(p.z)*p.z;
@@ -247,10 +247,7 @@ std::vector<uint8_t> navigation_return_mask(
 }
 
 // Tag=0 alone does not establish a reliable surface. In the recorded chair
-// cases, isolated reflectivity=1--3 points created near-body obstacles. Signal
-// 4 receives the same bounded confirmation to modestly strengthen rejection.
-// The
-// doorway case at 1794564504 had a Tag=0, signal=2 return with no 5 cm neighbour.
+// cases, isolated weak points and low-signal pairs created near-body obstacles.
 // Apply the PCL radius-neighbour principle only to these very weak returns
 // inside the existing tracking crop. Real supported dark surfaces pass in
 // this scan; a new isolated dark point needs three consecutive observations.
@@ -478,7 +475,7 @@ bool fit_ground(const sensor_msgs::msg::PointCloud2& cloud, NavigationFilter& fi
 sensor_msgs::msg::PointCloud2::UniquePtr make_cloud(
     const livox_ros_driver2::msg::CustomMsg& input, double min_range, double max_range,
     const NavigationFilter* filter = nullptr, NavigationCloud kind = NavigationCloud::All,
-    size_t* self_removed = nullptr) {
+    size_t* self_removed = nullptr, size_t* retained_near_body = nullptr) {
   auto output = std::make_unique<sensor_msgs::msg::PointCloud2>();
   output->header = input.header;  // Preserve sensor time for measurement-time TF.
   output->header.frame_id = "livox_frame";
@@ -550,6 +547,8 @@ sensor_msgs::msg::PointCloud2::UniquePtr make_cloud(
         // manufacture free space from an absent return.
       }
       obstacle = !own && height >= filter->obstacle_min_height && height <= filter->obstacle_max_height;
+      if (retained_near_body && *retained_near_body == input.points.size() && obstacle &&
+          inside_footprint(base.x(),base.y(),filter->footprint)) *retained_near_body=index;
       if (kind == NavigationCloud::Marking) {
         if (!obstacle) continue;
       }
@@ -1011,21 +1010,28 @@ class LivoxCloudConverter final : public rclcpp::Node {
         last_near_evidence_=diagnostic_time;
       }
       size_t self_removed = 0;
+      size_t retained=input.points.size();
+      const bool log_retained=diagnostic_time<last_retained_near_ || diagnostic_time-last_retained_near_>=3.;
       auto clearing = make_cloud(input, navigation_min_range_, max_range_, &filter_, NavigationCloud::Clearing,
-                                  &self_removed);
+                                  &self_removed,log_retained?&retained:nullptr);
       auto marking = marking_cloud(*clearing,filter_.motion.end_in_odom);
-      sensor_msgs::PointCloud2ConstIterator<float> mx(*clearing, "x"), my(*clearing, "y"), mz(*clearing, "z"),
-          obstacle(*clearing,"obstacle");
-      for (; mx != mx.end(); ++mx, ++my, ++mz,++obstacle) {
-        if(*obstacle!=1.f)continue;
-        const auto body = filter_.sensor_to_base*tf2::Vector3(*mx,*my,*mz);
-        if (!inside_footprint(body.x(),body.y(),filter_.footprint)) continue;
-        // Keep the return and stop if unsafe; log its actual height so a
-        // projected floor-cell alone cannot be mistaken for a foot return.
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
-            "Retained near-body obstacle: base=(%.3f,%.3f,%.3f) m, sensor=(%.3f,%.3f,%.3f) m; not assumed free",
-            body.x(),body.y(),body.z(),*mx,*my,*mz);
-        break;
+      if (retained<input.points.size()) {
+        const auto& point=input.points[retained];
+        const tf2::Vector3 sensor(point.x,point.y,point.z);
+        const double fraction=filter_.scan_duration_ns?double(point.offset_time)/filter_.scan_duration_ns:0.;
+        const auto body=filter_.sensor_to_base*(filter_.motion.at(fraction)*sensor);
+        const char* link="unavailable";
+        double gap=std::numeric_limits<double>::infinity();
+        for (const auto& shape:filter_.self_shapes) {
+          const double distance=shape.gap(sensor,fraction,filter_.self_padding);
+          if(distance<gap){gap=distance;link=shape.link.c_str();}
+        }
+        const auto& stamp=filter_.motion.stamp;
+        RCLCPP_WARN(get_logger(),
+            "Retained near-body obstacle: base=(%.3f,%.3f,%.3f) m, raw_sensor=(%.3f,%.3f,%.3f) m, scan=%d.%09u, offset_ns=%u, tag=%d, reflectivity=%d, self_link=%s, self_gap_m=%.3f",
+            body.x(),body.y(),body.z(),sensor.x(),sensor.y(),sensor.z(),stamp.sec,stamp.nanosec,
+            point.offset_time,int(point.tag),int(point.reflectivity),link,gap);
+        last_retained_near_=diagnostic_time;
       }
       ++published_scans_;
       const double processing_ms = std::chrono::duration<double, std::milli>(
@@ -1067,6 +1073,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
   std::string self_sensor_frame_;
   int self_joint_count_ = 29;
   double last_near_evidence_ = -std::numeric_limits<double>::infinity();
+  double last_retained_near_ = -std::numeric_limits<double>::infinity();
   bool real_joint_source_ = false, continuous_joints_ = false;
   rclcpp::Time self_source_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_joint_time_{0, 0, RCL_ROS_TIME};

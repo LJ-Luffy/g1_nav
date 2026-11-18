@@ -27,6 +27,20 @@ TEST(IneffectiveCommand, RotationClosingAndMissingSamplesDoNotTriggerReseeding) 
   }
 }
 
+TEST(IneffectiveCommand, NearGoalDetectsRecordedDiagonalRequestBeforeProgressTimeout) {
+  g1_navigation::IneffectiveCommandWindow w;
+  double stalled_at=-1.;
+  for(int i=0;i<50;++i) {
+    const std::array<double,3> pose{.114+.004*std::sin(i),-5.027,-.383};
+    if (w.update(i*.1,pose,{.067,.078,.071},{.005,0.,.001},true,true)) {
+      EXPECT_LT(stalled_at,0.);
+      stalled_at=i*.1;
+    }
+  }
+  EXPECT_GE(stalled_at,2.);
+  EXPECT_LT(stalled_at,2.3);
+}
+
 TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection) {
   EscapeAttempts budget;
   EXPECT_TRUE(budget.available(2,10.));
