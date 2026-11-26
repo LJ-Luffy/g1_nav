@@ -34,6 +34,13 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     // This is the actual local planner footprint, including planning padding.
     for(const auto& p:map_->getRobotFootprint())body_.emplace_back(p.x,p.y);
     if(body_.size()<3)throw std::runtime_error("G1 route footprint is missing");
+    nav2_util::declare_parameter_if_not_declared(node,"escape_body_footprint",rclcpp::ParameterValue(std::string{}));
+    std::vector<geometry_msgs::msg::Point> physical;
+    const auto footprint=node->get_parameter("escape_body_footprint").as_string();
+    if(footprint.empty())physical=map_->getRobotFootprint();
+    else if(!nav2_costmap_2d::makeFootprintFromString(footprint,physical))
+      throw std::runtime_error("Invalid shared body footprint");
+    for(const auto& p:physical)physical_.emplace_back(p.x,p.y);
     loader_=std::make_unique<pluginlib::ClassLoader<nav2_core::GlobalPlanner>>("nav2_core","nav2_core::GlobalPlanner");
     primary_=loader_->createUniqueInstance(type);primary_->configure(parent,name,tf,map);
     RCLCPP_INFO(logger_,"G1 rectangular transit check with native %s; at most four detour searches",type.c_str());
@@ -56,9 +63,30 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     grid.cells.assign(map->getCharMap(),map->getCharMap()+size_t(grid.width)*grid.height);
     nav_msgs::msg::Path empty;empty.header=goal.header;
     if(!grid.valid())return empty;
+    auto search_start=start;
+    std::vector<geometry_msgs::msg::PoseStamped> prefix;
+    // Include the checked translation out of a planning-margin overlap
+    // before A* starts. Preview and navigation then use the same route.
+    const double start_yaw=tf2::getYaw(start.pose.orientation);
+    if(!recovery::poseFree(grid,body_,start.pose.position.x,start.pose.position.y,start_yaw)) {
+      const auto stand=recovery::departureStand(grid,physical_,body_,start.pose.position.x,
+          start.pose.position.y,start_yaw,std::atan2(goal.pose.position.y-start.pose.position.y,
+                                                   goal.pose.position.x-start.pose.position.x));
+      const double dx=stand.first-start.pose.position.x,dy=stand.second-start.pose.position.y;
+      const double distance=std::hypot(dx,dy);
+      if(distance>1e-6) {
+        search_start.pose.position.x=stand.first;search_start.pose.position.y=stand.second;
+        for(int i=0,n=int(std::ceil(distance/.025));i<n;++i) {
+          auto pose=start;pose.pose.position.x+=dx*i/n;pose.pose.position.y+=dy*i/n;
+          prefix.push_back(pose);
+        }
+        RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
+            "Route starts with %.1f cm translation out of the planning margin",100*distance);
+      }
+    }
     const auto began=std::chrono::steady_clock::now();
     for(unsigned attempt=0;attempt<5;++attempt) {
-      auto plan=primary_->createPlan(start,goal);
+      auto plan=primary_->createPlan(search_start,goal);
       if(plan.poses.empty()) {
         RCLCPP_WARN_THROTTLE(logger_,*clock_,2000,
             "Native route search failed on attempt %u (%s)",attempt,
@@ -74,18 +102,18 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       }
       if(preview>.1) {
         const auto& p=plan.poses[ahead].pose.position;
-        const double yaw=tf2::getYaw(start.pose.orientation);
-        const auto stand=recovery::departureStand(grid,body_,start.pose.position.x,start.pose.position.y,
-            yaw,std::atan2(p.y-start.pose.position.y,p.x-start.pose.position.x));
-        const double distance=std::hypot(stand.first-start.pose.position.x,stand.second-start.pose.position.y);
+        const double yaw=tf2::getYaw(search_start.pose.orientation);
+        const auto stand=recovery::departureStand(grid,body_,search_start.pose.position.x,search_start.pose.position.y,
+            yaw,std::atan2(p.y-search_start.pose.position.y,p.x-search_start.pose.position.x));
+        const double distance=std::hypot(stand.first-search_start.pose.position.x,stand.second-search_start.pose.position.y);
         if(distance>1e-6) {
-          auto anchor=start;anchor.pose.position.x=stand.first;anchor.pose.position.y=stand.second;
+          auto anchor=search_start;anchor.pose.position.x=stand.first;anchor.pose.position.y=stand.second;
           auto route=primary_->createPlan(anchor,goal);
           if(!route.poses.empty()) {
             for(int i=0,n=int(std::ceil(distance/.025));i<=n;++i) {
-              auto pose=start;pose.header=plan.header;
-              pose.pose.position.x+=(stand.first-start.pose.position.x)*i/n;
-              pose.pose.position.y+=(stand.second-start.pose.position.y)*i/n;
+              auto pose=search_start;pose.header=plan.header;
+              pose.pose.position.x+=(stand.first-search_start.pose.position.x)*i/n;
+              pose.pose.position.y+=(stand.second-search_start.pose.position.y)*i/n;
               departure.push_back(pose);
             }
             plan=std::move(route);
@@ -117,6 +145,8 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       const auto blocked=recovery::blockedTransit(grid,body_,points);
       if(blocked.empty()) {
         plan.poses.insert(plan.poses.begin(),departure.begin(),departure.end());
+        for(auto& pose:prefix)pose.header=plan.header;
+        plan.poses.insert(plan.poses.begin(),prefix.begin(),prefix.end());
         if(attempt)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
             "Rectangular transit rejected a narrow shortcut; found detour after %u searches",attempt);
         return plan;
@@ -137,6 +167,7 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
                // Protect the start cell and immediate neighbours, not a 40 cm
                // disk which prevented rejecting an unusable departure route.
                std::hypot(wx-start.pose.position.x,wy-start.pose.position.y)<1.5*grid.resolution||
+               std::hypot(wx-search_start.pose.position.x,wy-search_start.pose.position.y)<1.5*grid.resolution||
                std::hypot(wx-goal.pose.position.x,wy-goal.pose.position.y)<.40)continue;
             const unsigned index=unsigned(y)*grid.width+unsigned(x);
             if(map->getCost(x,y)>=253)continue;
@@ -162,6 +193,7 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
   std::unique_ptr<pluginlib::ClassLoader<nav2_core::GlobalPlanner>> loader_;
   pluginlib::UniquePtr<nav2_core::GlobalPlanner> primary_;
   std::vector<recovery::Point> body_;
+  std::vector<recovery::Point> physical_;
 };
 }
 PLUGINLIB_EXPORT_CLASS(g1_navigation::G1RoutePlanner,nav2_core::GlobalPlanner)

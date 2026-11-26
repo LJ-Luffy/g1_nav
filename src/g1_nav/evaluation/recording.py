@@ -236,6 +236,8 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
     writer = SessionWriter(directory)
     directory = writer.directory  # Same-second starts may have a numbered suffix.
     basic_report(directory, context)
+    from g1_nav.bringup.session import report_status
+    report_status(phase='recording', directory=str(directory))
     stop_requested = False
 
     def stop(*_):
@@ -353,7 +355,11 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
 
         def on_named_target(self,message):
             value=self.decode(message)
-            if isinstance(value,dict):self.metrics.named_target(value)
+            if isinstance(value,dict):
+                if value.get('kind') == 'preview':
+                    self.metrics.ignore_planner(value.get('goal_id'))
+                else:
+                    self.metrics.named_target(value)
 
         def fresh_odom(self, now):
             value = self.odom
@@ -647,11 +653,14 @@ def record(config_path, mode, output_dir, use_sim_time=False, map_yaml=None, nav
                     value=json.loads(trial.read_text())
                     if isinstance(value,dict) and value.get('backend')==mode:context['simulation_test']=value
                 except (OSError,ValueError):context['warnings'].append('固定目标测试摘要读取失败；目标CSV仍是原始记录。')
+        report_status(phase='generating', directory=str(directory))
         try:
             path = build_report(directory, context)
-        except (OSError, ValueError, csv.Error, EOFError):
+        except (OSError, ValueError, csv.Error, EOFError) as error:
+            report_status(phase='failed', directory=str(directory), error=str(error))
             basic_report(directory, context, '记录已保存。报告生成失败，可用 report 命令重试。')
             raise
+        report_status(phase='ready', directory=str(directory))
         print(f'导航评价报告：{path}', flush=True)
 
 

@@ -22,6 +22,7 @@ from g1_nav.simulation.rendering.graphics import rendering_environment
 from g1_nav.simulation.backends.locomotion import ASSETS
 from g1_nav.configuration.common import DDS_PROFILE_VARIABLES
 from g1_nav.bringup.launch_common import cloud_converter_parameters
+from g1_nav.bringup.session import LaunchSession
 
 
 def boolean(context, name):
@@ -140,7 +141,16 @@ def setup(context):
                 'planner_server','velocity_smoother','behavior_server','bt_navigator']}]))
     if task != 'navigation':
         nodes = []
-    actions = [*[UnsetEnvironmentVariable(key) for key in DDS_PROFILE_VARIABLES],
+    session = LaunchSession('simulation',
+        {key: LaunchConfiguration(key).perform(context) for key in
+         ('scene', 'assets', 'pedestrians', 'pedestrian_behavior', 'pedestrian_seed',
+          'gui', 'rviz', 'map_source', 'localization', 'doors', 'door_seed')},
+        boolean(context, 'evaluation'),
+        lambda: context.asyncio_loop.call_soon_threadsafe(context.emit_event_sync,
+            Shutdown(reason='网页结束导航并保存报告'))) if task == 'navigation' else None
+    actions = [*[SetEnvironmentVariable(key, value) for key, value in
+                 (session.environment.items() if session else [])],
+        *[UnsetEnvironmentVariable(key) for key in DDS_PROFILE_VARIABLES],
         SetEnvironmentVariable('ROS_DOMAIN_ID','84'), SetEnvironmentVariable('ROS_LOCALHOST_ONLY','1'),
         SetEnvironmentVariable('RMW_IMPLEMENTATION','rmw_cyclonedds_cpp'),
         SetEnvironmentVariable('CYCLONEDDS_URI',DDS_URI),

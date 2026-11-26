@@ -250,7 +250,7 @@ class CommandBridge(Node):
                     self.get_logger().error(f'G1 SetVelocity 调用异常：{error}')
                     self.last_sdk_log = started
             with self.diagnostics_lock:
-                self.send_metrics.record(started, time.monotonic(), self.sdk_code, reason)
+                self.send_metrics.record(started, time.monotonic(), self.sdk_code, reason, output)
             self.output_stop.wait(max(0.0, 0.05 - (time.monotonic() - started)))
 
     def on_controller_command(self, msg):

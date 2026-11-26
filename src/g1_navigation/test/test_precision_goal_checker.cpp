@@ -190,6 +190,42 @@ TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteLowSpeedAttenuationAndD
   finish(map);
 }
 
+TEST_F(PrecisionPlugin, NearBenchClosingChoosesAStandThatFitsItsRemainingTurn) {
+  auto map=tracking();auto* costs=map->getCostmap();
+  for(unsigned y=0;y<costs->getSizeInCellsY();++y)
+    for(unsigned x=0;x<costs->getSizeInCellsX();++x) {
+      double wx,wy;costs->mapToWorld(x,y,wx,wy);
+      if(wy<0.)costs->setCost(x,y,254);
+    }
+  target(-.075,.153,-M_PI_2);
+  // The nearest final-angle stand is only 3 mm clear, too close for the
+  // measured 2.3 degree yaw difference. Another stand fits in the same 5 cm circle.
+  geometry_msgs::msg::Twist correction;
+  EXPECT_NO_THROW(correction=command(80.,0.,.155,-M_PI_2+.04,stopped));
+  EXPECT_GT(std::hypot(correction.linear.x,correction.linear.y),.01);
+  const double heading=-M_PI_2+.04;
+  EXPECT_LT(std::cos(heading)*correction.linear.x-std::sin(heading)*correction.linear.y,0.);
+  EXPECT_GT(std::sin(heading)*correction.linear.x+std::cos(heading)*correction.linear.y,0.);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, PrealignedApproachContinuesBeyondTheShortEscapeDistance) {
+  auto map=tracking();auto* costs=map->getCostmap();
+  for(unsigned y=0;y<costs->getSizeInCellsY();++y)
+    for(unsigned x=0;x<costs->getSizeInCellsX();++x) {
+      double wx,wy;costs->mapToWorld(x,y,wx,wy);
+      if(wy<0.)costs->setCost(x,y,254);
+    }
+  target(0.,.153,-M_PI_2);
+  EXPECT_LT(command(80.,.4,.35,0.,stopped).angular.z,0.);
+  geometry_msgs::msg::Twist correction;
+  EXPECT_NO_THROW(correction=command(80.1,.58,.155,-M_PI_2+.04,stopped));
+  const double heading=-M_PI_2+.04;
+  EXPECT_LT(std::cos(heading)*correction.linear.x-std::sin(heading)*correction.linear.y,-.01);
+  EXPECT_GT(std::sin(heading)*correction.linear.x+std::cos(heading)*correction.linear.y,0.);
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, NativeTrackingCrossesANarrowDoorWithDelayAndLowSpeedAttenuation) {
   auto map=tracking();target(1.2);auto* costs=map->getCostmap();
   for(unsigned my=0;my<costs->getSizeInCellsY();++my)

@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>
+G1 导航台
+</title>
+<link href="data:," rel="icon"/>
+<link href="/style.css" rel="stylesheet"/>
+<script defer="" src="/app.js">
+</script>
+</head>
+<body>
+<aside class="sidebar">
+<a class="identity" href="#navigation">
+<span class="brand-mark">
+G1
+</span>
+<span>
+导航工作台
+<small>
+G1 · 29 DOF
+</small>
+</span>
+</a>
+<nav aria-label="主导航" class="view-nav">
+<a aria-current="page" data-view="navigation" href="#navigation">
+<span aria-hidden="true">
+⌖
+</span>
+导航控制
+</a>
+<a data-view="diagnostics" href="#diagnostics"><span aria-hidden="true">≋</span>趋势与诊断</a>
+<a data-view="settings" href="#settings"><span aria-hidden="true">⚙</span>地图与设置</a><a data-view="reports" href="#reports">
+<span aria-hidden="true">
+▤
+</span>
+导航报告
+</a>
+<a data-view="guide" href="#guide">
+<span aria-hidden="true">
+?
+</span>
+使用指南
+</a>
+</nav>
+</aside>
+<main class="app-main">
+<header class="topbar">
+<div>
+<h1 id="page-title">
+导航控制
+</h1>
+</div>
+<div class="system-controls">
+<span class="badge" id="connection-badge">
+<span class="signal">
+</span>
+<span id="connection">
+连接中
+</span>
+</span>
+<span class="badge" id="mode">
+待连接
+</span>
+<button class="primary" id="session-start" type="button" disabled>启动导航</button>
+<button class="session-finish" id="session-finish" type="button" disabled hidden>结束导航 · 保存报告</button>
+</div>
+</header>
+<div class="session-strip" aria-live="polite"><span id="session-state">正在读取导航状态</span><a id="session-report" target="_blank" rel="noopener" hidden>查看本次报告 ↗</a><a href="#settings">启动设置</a></div>
+<section class="view" id="view-navigation"><section aria-label="机器人当前位姿" class="pose-bar">
+<div class="live-map"><span>当前地图</span><strong id="scene">等待连接</strong><a href="#settings">更换 / 设置 ↗</a></div>
+<div><span>X 坐标 <small>m</small></span><strong id="pose-x">—</strong></div>
+<div><span>Y 坐标 <small>m</small></span><strong id="pose-y">—</strong></div>
+<div><span>当前朝向 <small>°</small></span><strong id="pose-yaw">—</strong><svg aria-hidden="true" class="heading-compass" viewbox="0 0 40 40"><circle cx="20" cy="20" r="17"></circle><path d="M20 1v4M20 35v4M1 20h4M35 20h4"></path><g id="pose-heading"><path d="M9 20h20l-7 -6m7 6l-7 6"></path></g></svg></div>
+</section>
+<section class="goal-strip" id="goal-strip" aria-label="导航目标状态">
+<div class="goal-status"><span id="task-caption">目标状态</span><strong id="task-state" role="status">正在连接</strong></div>
+<span id="task-target" hidden></span>
+<span id="goal-distance" hidden></span>
+<span id="goal-reason" aria-live="polite" hidden></span>
+</section>
+<div class="workspace">
+<section aria-labelledby="map-title" class="panel map-panel">
+<header class="panel-head">
+<h2 id="map-title">实时地图</h2>
+<span class="panel-value" id="map-instruction">按住地图，拖出目标朝向</span>
+</header>
+<div class="map-viewport">
+<canvas aria-label="G1 导航地图和实时路线。可使用旁边的目标坐标表单选点。" id="map" role="img">
+</canvas>
+<div class="map-empty" id="map-empty">
+<span aria-hidden="true" class="empty-icon">
+⌖
+</span>
+<strong>
+连接导航后，地图会显示在这里
+</strong>
+<span>
+打开使用指南，按步骤启动仿真或实机导航。
+</span>
+</div>
+<div class="map-mode">
+<button aria-pressed="true" id="select-map" type="button">
+选择目标
+</button>
+<button aria-pressed="false" id="pan-map" type="button">
+移动地图
+</button>
+</div>
+<div aria-label="地图操作" class="map-tools"><div class="zoom-buttons"><button aria-label="放大地图" id="zoom-in" title="放大" type="button">
++
+</button><button aria-label="缩小地图" id="zoom-out" title="缩小" type="button">
+−
+</button></div>
+
+
+<button aria-label="适应地图" class="map-text-button" id="fit-map" title="适应地图" type="button">全图</button>
+<button aria-label="跟随机器人" aria-pressed="false" class="map-text-button" id="center-robot" title="定位机器人" type="button">跟随 G1</button>
+</div>
+</div>
+<div class="map-footer">
+<ul aria-label="地图图例" class="map-legend">
+<li>
+<span class="legend-pose">
+</span>
+G1
+</li>
+<li>
+<label>
+<input checked="" data-layer="path" type="checkbox"/>
+<span class="legend-path">
+</span>
+路线
+</label>
+</li>
+<li>
+<span class="legend-preview">
+</span>
+预览
+</li>
+<li>
+<label>
+<input checked="" data-layer="stations" type="checkbox"/>
+<span class="legend-station">
+</span>
+点位
+</label>
+</li>
+<li>
+<label>
+<input checked="" data-layer="obstacles" type="checkbox"/>
+<span class="legend-obstacle">
+</span>
+障碍点
+</label>
+</li>
+<li><label><input checked="" data-layer="trail" type="checkbox"/><span class="legend-trail"></span>轨迹</label></li></ul>
+</div>
+<section aria-label="导航运行状态" class="map-health">
+<dl class="health-list">
+<div>
+<dt>
+定位
+</dt>
+<dd id="localization">
+等待定位
+</dd>
+</div>
+<div>
+<dt>
+运行阶段
+</dt>
+<dd id="recovery">
+等待任务
+</dd>
+</div>
+<div>
+<dt>
+速度保护
+</dt>
+<dd id="guard">
+等待指令
+</dd>
+</div>
+</dl>
+<p class="health-reason" hidden="" id="guard-detail">
+</p>
+</section></section>
+<div class="side-column">
+<section aria-labelledby="task-title" class="panel task-panel">
+<header class="panel-head">
+<h2 id="task-title">
+发送目标
+</h2>
+</header>
+<div class="task-body"><div id="target-editor"><div aria-label="目标输入方式" class="target-tabs" role="tablist">
+<button aria-controls="target-map" aria-selected="true" data-target="map" id="tab-map" role="tab" type="button">地图选点</button>
+<button aria-controls="target-relative" aria-selected="false" data-target="relative" id="tab-relative" role="tab" tabindex="-1" type="button">按方向走</button>
+<button aria-controls="target-station" aria-selected="false" data-target="station" id="tab-station" role="tab" tabindex="-1" type="button">标注点</button>
+</div><div aria-labelledby="tab-map" id="target-map" role="tabpanel"><form autocomplete="off" class="coordinates" id="coordinate-form">
+<label>
+X
+<span>
+m
+</span>
+<input aria-label="目标 X（米）" id="target-x" inputmode="decimal" placeholder="—" step="any" title="地图坐标，X/Y 单位米，朝向单位度" type="number"/>
+</label>
+<label>
+Y
+<span>
+m
+</span>
+<input aria-label="目标 Y（米）" id="target-y" inputmode="decimal" placeholder="—" step="any" title="地图坐标，X/Y 单位米，朝向单位度" type="number"/>
+</label>
+<label>
+朝向
+<span>
+°
+</span>
+<input aria-label="目标朝向（度）" id="target-yaw" inputmode="decimal" placeholder="—" step="any" title="地图坐标，X/Y 单位米，朝向单位度" type="number"/>
+</label>
+</form></div><div aria-labelledby="tab-relative" hidden="" id="target-relative" role="tabpanel"><form id="relative-form">
+<div class="relative-fields"><label>相对当前朝向<select id="relative-direction"><option value="0">正前方</option><option value="90">左侧 90°</option><option value="-90">右侧 90°</option><option value="180">后方 180°</option></select></label><label>距离 · m<input id="relative-distance" min="0" required="" step="0.1" type="number" value="1"/></label></div>
+<button id="relative-create" type="submit">生成目标</button>
+<label class="relative-heading"><input id="relative-keep-heading" type="checkbox"/>保持目标朝向与当前一致</label>
+</form></div><div aria-labelledby="tab-station" hidden="" id="target-station" role="tabpanel"><label class="field-title" for="station">
+已保存点位
+<span id="station-count">
+0
+</span>
+</label><div class="station-picker"><select disabled="" id="station">
+<option value="">
+当前地图暂无点位
+</option>
+</select><button class="delete-station" disabled id="delete-station" type="button">删除所选</button></div></div></div>
+<p class="target-summary" id="target-hint">尚未选择目标</p>
+<div class="task-buttons" id="goal-actions">
+<button class="secondary" disabled="" id="preview" type="button">
+预览路线
+</button>
+<button class="primary" disabled="" id="start" type="button">
+开始导航
+</button>
+</div>
+<div class="task-buttons station-actions" id="station-actions">
+<button class="secondary" disabled id="save-station-target" type="button">保存选点</button>
+<button class="secondary" disabled id="save-station-current" type="button">保存当前位置</button>
+</div>
+<details class="localization-tools"><summary>设置机器人位置</summary>
+<p>在地图选中机器人当前所在位置，拖出当前朝向，再提交给定位。</p>
+<button id="localize" type="button" disabled>将选点设为当前位置</button>
+</details>
+<button class="cancel-button" disabled="" id="cancel" type="button">
+取消当前任务
+</button>
+<p class="task-detail" id="control-hint">等待导航连接</p>
+<p aria-live="polite" class="feedback" hidden="" id="feedback">
+</p>
+</div>
+</section>
+<section aria-labelledby="speed-title" class="panel speed-panel">
+<header class="panel-head">
+<h2 id="speed-title">实时速度</h2>
+<a class="text-link" href="#diagnostics">看趋势 ↗</a></header>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th scope="col">
+来源
+</th>
+<th scope="col">
+前进
+<span>
+m/s
+</span>
+</th>
+<th scope="col">
+横移
+<span>
+m/s
+</span>
+</th>
+<th scope="col">
+转向
+<span>
+rad/s
+</span>
+</th>
+</tr>
+</thead>
+<tbody>
+<tr data-speed="measured">
+<th scope="row">
+<span class="series-dot measured">
+</span>
+实测速度
+</th>
+<td>
+—
+</td>
+<td>
+—
+</td>
+<td>
+—
+</td>
+</tr>
+<tr data-speed="controller">
+<th scope="row">
+<span class="series-dot controller">
+</span>
+控制器请求
+</th>
+<td>
+—
+</td>
+<td>
+—
+</td>
+<td>
+—
+</td>
+</tr>
+<tr data-speed="request">
+<th scope="row">
+<span class="series-dot request">
+</span>
+平滑后指令
+</th>
+<td>
+—
+</td>
+<td>
+—
+</td>
+<td>
+—
+</td>
+</tr>
+<tr data-speed="approved">
+<th scope="row">
+<span class="series-dot approved">
+</span>
+保护后指令
+</th>
+<td>
+—
+</td>
+<td>
+—
+</td>
+<td>
+—
+</td>
+</tr>
+<tr data-speed="sdk">
+<th scope="row">
+<span class="series-dot sdk">
+</span>
+实机发送
+</th>
+<td>
+—
+</td>
+<td>
+—
+</td>
+<td>
+—
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<span class="panel-value" id="sdk-state">
+等待速度数据
+</span></section></div>
+</div>
+</section>
+<section class="view" hidden="" id="view-diagnostics">
+<div class="view-intro">
+<h2>
+速度指令如何到达机器人
+</h2>
+<p>
+对照请求与实测值，查看速度在哪一层发生变化。前进和横移使用 m/s，转向使用 rad/s。
+</p>
+</div>
+<div class="trend-section">
+<section aria-labelledby="trend-title" class="panel trend-panel">
+<header class="panel-head">
+<h2 id="trend-title">
+速度趋势
+<span id="trend-unit">
+近 30 秒 · m/s
+</span>
+</h2>
+<div aria-label="选择速度分量" class="segmented" id="trend-axis">
+<button aria-pressed="true" data-axis="0" type="button">
+前进
+</button>
+<button aria-pressed="false" data-axis="1" type="button">
+横移
+</button>
+<button aria-pressed="false" data-axis="2" type="button">
+转向
+</button>
+</div>
+</header>
+<canvas aria-label="近三十秒的实测速度和指令速度" id="trend" role="img">
+</canvas>
+<ul aria-label="速度图例" class="trend-legend">
+<li>
+<span class="series-dot measured">
+</span>
+实测
+</li>
+<li>
+<span class="series-dot controller">
+</span>
+控制器
+</li>
+<li>
+<span class="series-dot request">
+</span>
+平滑后
+</li>
+<li>
+<span class="series-dot approved">
+</span>
+保护后
+</li>
+<li>
+<span class="series-dot sdk">
+</span>
+实机发送
+</li>
+</ul>
+</section>
+</div>
+<section aria-labelledby="diagnostic-title" class="panel">
+<header class="panel-head">
+<h2 id="diagnostic-title">
+链路诊断
+</h2>
+</header>
+<dl class="diagnostics">
+<div>
+<dt>
+定位残差
+</dt>
+<dd id="localization-fitness">
+—
+</dd>
+</div>
+<div>
+<dt>
+匹配点比例
+</dt>
+<dd id="localization-inliers">
+—
+</dd>
+</div>
+<div>
+<dt>
+保护缩放
+</dt>
+<dd id="guard-scale">
+—
+</dd>
+</div>
+<div>
+<dt>
+最近障碍
+</dt>
+<dd id="nearest-obstacle">
+—
+</dd>
+</div>
+<div>
+<dt>
+定位数据年龄
+</dt>
+<dd id="localization-age">
+—
+</dd>
+</div>
+<div>
+<dt>
+点云数据年龄
+</dt>
+<dd id="cloud-age">
+—
+</dd>
+</div>
+<div>
+<dt>
+SDK 发送频率
+</dt>
+<dd id="sdk-frequency">
+—
+</dd>
+</div>
+<div>
+<dt>
+运控 FSM
+</dt>
+<dd id="sdk-fsm">
+—
+</dd>
+</div>
+</dl>
+</section>
+<section aria-labelledby="parameter-title" class="panel parameter-panel">
+<header class="panel-head">
+<h2 id="parameter-title">
+当前导航参数
+</h2>
+<span class="panel-value" id="param-planner">
+—
+</span>
+</header>
+<dl class="diagnostics">
+<div>
+<dt>
+控制频率
+</dt>
+<dd id="param-frequency">
+—
+</dd>
+</div>
+<div>
+<dt>
+前进上限
+</dt>
+<dd id="param-forward">
+—
+</dd>
+</div>
+<div>
+<dt>
+后退上限
+</dt>
+<dd id="param-reverse">
+—
+</dd>
+</div>
+<div>
+<dt>
+横移上限
+</dt>
+<dd id="param-lateral">
+—
+</dd>
+</div>
+<div>
+<dt>
+转向上限
+</dt>
+<dd id="param-yaw">
+—
+</dd>
+</div>
+<div>
+<dt>
+到点距离容差
+</dt>
+<dd id="param-xy-tolerance">
+—
+</dd>
+</div>
+<div>
+<dt>
+到点朝向容差
+</dt>
+<dd id="param-yaw-tolerance">
+—
+</dd>
+</div>
+<div>
+<dt>
+保护反应时间
+</dt>
+<dd id="param-reaction">
+—
+</dd>
+</div>
+
+
+
+
+
+<div>
+<dt>
+保护边距
+</dt>
+<dd id="param-padding">
+—
+</dd>
+</div>
+</dl>
+</section>
+</section>
+<section class="view" hidden="" id="view-settings">
+<div class="view-intro"><h2>地图与导航参数</h2><p>保存到共用配置，重启导航后生效。当前任务继续使用启动时的配置。</p></div>
+<form class="settings-grid" id="settings-form"><section class="panel settings-card"><div id="hardware-map-settings"><h2>实机地图</h2><label for="saved-map">选择已建好的地图</label><select id="saved-map" required=""></select><p>列表来自项目 maps/，每张地图包含二维占据图和定位点云。</p></div><div id="simulation-scene-settings"><h2>仿真场景</h2><select aria-label="仿真场景" id="simulation-scene"><option value="normal">普通场景</option><option value="complex">复杂场景</option><option value="305">305 实验室</option></select><p>选择场景后点「启动仿真」或「应用并重启」。步行和转向参数与实机共用。</p><p id="simulation-map-path"></p></div></section>
+<section class="panel settings-card"><h2>速度与规划器</h2><p id="settings-limits"></p><div class="parameter-fields">
+<label>前进上限 · m/s<input id="setting-max_forward_speed" required min="0.01" step="0.01" type="number"></label>
+<label>横移上限 · m/s<input id="setting-max_lateral_speed" required min="0.01" step="0.01" type="number"></label>
+<label>转向上限 · rad/s<input id="setting-max_yaw_speed" required min="0.01" step="0.01" type="number"></label>
+<label>全局规划器<select id="setting-global_planner"><option value="smac_2d">Smac 2D</option><option value="navfn">NavFn</option></select></label>
+<label>局部规划器<select id="setting-local_planner"><option value="mppi">MPPI</option><option value="rpp">RPP</option></select></label>
+</div></section><div class="settings-actions"><button class="primary" id="save-settings" type="submit">保存设置</button><button id="reload-settings" type="button">重新读取</button><span>保存位置：config/hardware.yaml</span><p aria-live="polite" class="feedback" hidden="" id="settings-feedback"></p></div></form>
+<section class="panel settings-card runtime-settings"><h2>启动导航</h2>
+<div class="runtime-options"><label id="runtime-people-label"><input id="runtime-people" type="checkbox" checked>动态行人</label>
+<label id="runtime-gui-label"><input id="runtime-gui" type="checkbox">MuJoCo 三维窗口</label>
+<label><input id="runtime-rviz" type="checkbox">同时打开 RViz</label>
+<label id="runtime-motion-label" hidden><input id="runtime-motion" type="checkbox">允许实机行走</label></div>
+<p id="runtime-help">网页会启动所选场景；更换场景或应用已保存的参数，用「应用并重启」。</p>
+<div class="button-row"><button class="primary" id="session-apply" type="button">启动导航</button><span id="runtime-feedback" role="status"></span></div>
+</section>
+</section><section class="view" hidden="" id="view-reports">
+<div class="view-intro">
+<h2>
+查看每轮导航的结果
+</h2>
+<p>
+点右上角「结束导航 · 保存报告」后，可直接打开本轮报告。历史报告可查看轨迹、误差并下载原始 CSV。
+</p>
+</div>
+<section aria-labelledby="reports-title" class="panel reports-panel">
+<header class="panel-head">
+<h2 id="reports-title">
+导航报告
+</h2>
+<button class="ghost-button compact" id="refresh-reports" type="button">
+刷新
+</button>
+</header>
+<ul aria-live="polite" class="reports-list" id="reports">
+<li class="empty-copy">
+正在读取报告
+</li>
+</ul>
+</section>
+</section>
+<section class="view guide-view" hidden="" id="view-guide">
+<div class="view-intro">
+<h2>
+从这里开始
+</h2>
+<p>
+先运行网页服务，再在浏览器里启动导航、选择目标，结束时保存报告。
+</p>
+</div>
+<div aria-label="选择使用环境" class="guide-tabs" role="tablist">
+<button aria-controls="guide-simulation" aria-selected="true" data-guide="simulation" id="tab-simulation" role="tab">
+本机仿真
+</button>
+<button aria-controls="guide-hardware" aria-selected="false" data-guide="hardware" id="tab-hardware" role="tab" tabindex="-1">
+PC2 实机
+</button>
+</div>
+<div aria-labelledby="tab-simulation" id="guide-simulation" role="tabpanel">
+<p class="guide-context">在完成 simulation setup 的 Ubuntu 电脑操作。只需要启动一个网页服务终端，仿真从页面启动。</p>
+<div class="guide-columns">
+<article class="panel guide-card"><span class="terminal-label">1 · 打开终端</span><h3>启动网页服务</h3>
+<div class="code-box"><button data-copy="sim-web-command" type="button">复制</button><pre id="sim-web-command">cd ~/g1_nav
+bash scripts/start.sh web --simulation</pre></div>
+<p>保持这个终端运行。它会显示网页地址。</p></article>
+<article class="panel guide-card"><span class="terminal-label">2 · 打开浏览器</span><h3>访问 <a href="http://127.0.0.1:8080" target="_blank" rel="noopener">127.0.0.1:8080</a></h3>
+<p>在运行仿真的这台电脑打开上方地址。127.0.0.1 就是本机，8080 是网页端口。</p>
+<p>点「启动仿真」。想换场景，先到「地图与设置」选择普通、复杂或 305，再启动。需要三维窗口或 RViz 时勾选相应选项。</p></article></div>
+<article class="panel guide-card browser-step"><span class="terminal-label">3 · 等地图出现</span><h3>选目标，开始导航</h3>
+<p>定位匹配后，在地图选目标，点「开始导航」。也可以先点「预览路线」。地图上方显示当前目标和结果。用右上角「结束导航 · 保存报告」结束本轮，再点「查看本次报告」。</p>
+<p>MuJoCo 三维窗口按 F 跟随机器人，按 O 俯瞰，滚轮缩放。</p>
+<p>报告保存在运行仿真的电脑上，位于项目的 <code>logs/evaluation/</code>。</p>
+<p>已在终端运行仿真时，网页会直接连接，也可以结束这轮。首次安装见仓库 <code>src/g1_nav/simulation/README.md</code>。</p></article>
+</div>
+<div aria-labelledby="tab-hardware" hidden id="guide-hardware" role="tabpanel">
+<p class="guide-context">PC2 运行导航和网页服务。你在自己的电脑上打开网页，两台设备需要连入可互访的网络。</p>
+<div class="guide-columns">
+<article class="panel guide-card"><span class="terminal-label">1 · PC2 的终端</span><h3>启动网页服务</h3>
+<p>在 PC2 执行 <code>ip -br -4 addr</code>，把下面的示例 IP 换成 PC2 的 Wi-Fi 地址。</p>
+<div class="code-box"><button data-copy="real-web-command" type="button">复制</button><pre id="real-web-command">docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh web --host 192.168.1.20</pre></div>
+<p>保持终端运行，记下它打印的网址。</p></article>
+<article class="panel guide-card"><span class="terminal-label">2 · 自己的电脑</span><h3>打开网页，启动导航</h3>
+<p>在自己的浏览器打开 PC2 打印的网址，例如 <code>http://192.168.1.20:8080</code>。在「地图与设置」选择已建地图，保存设置，再点「启动导航」。默认计算拟发送速度。</p>
+<p>机器人进入原厂行走状态后，在启动设置勾选「允许实机行走」，再启动导航。定位需要初始化时，在地图选中实际位置、拖出当前朝向，展开「设置机器人位置」并提交，也可以使用 RViz 的 <strong>2D Pose Estimate</strong>。等待「已匹配」后选择导航目标。</p>
+<p>结束本轮用右上角「结束导航 · 保存报告」。取消任务只结束当前目标；关闭浏览器标签页不会结束导航。</p></article></div>
+<p class="guide-context">日常实机报告在 PC2 的 <code>logs/evaluation/</code>。通过 <code>wireless start</code> 启动时，结束后报告会取回到自己的电脑，终端打印本机文件路径。</p>
+</div>
+<article class="panel guide-card">
+<h3>
+在网页上发一个目标
+</h3>
+<ol>
+<li>打开「导航控制」，在地图空地按住鼠标，向期望的到达朝向拖动后松开。也可直接填坐标，或从「标注点」选择。</li>
+<li>
+点「开始导航」。想提前看路线，先点「预览路线」。
+</li>
+<li>
+选工位时让目标虚线轮廓落在桌外的通行地面上。地图上方显示剩余距离、到达结果和已确认的失败原因。需要提前停止时点「取消当前任务」。
+</li>
+</ol>
+<p>标注点可反复使用。选好地图位置和朝向后点「保存选点」，或点「保存当前位置」记录机器人的定位与朝向。填入名称并保存。删除时打开「标注点」，选中后点「删除所选」。这些操作只更新当前地图的点位。</p>
+<p>向左侧 1 米处导航时，点「按方向走」，选「左侧 90°」，距离填 1，点「生成目标」，再预览并开始。勾选「保持目标朝向与当前一致」，可为侧面或身后的目标保留当前朝向。距离填 0 并取消勾选可生成原地转向目标。</p>
+<p>看地图：「全图」显示整张地图；「跟随 G1」持续居中显示机器人，再点一次或手动拖动地图结束跟随。「轨迹」显示最近两分钟的实际运动，箭头指向机器人前方。</p>
+<p>更换地图、调整速度或选择仿真场景，打开「地图与设置」。保存的参数在重启导航后生效，启动入口读取相同的 hardware.yaml。</p></article>
+<div class="guide-columns">
+<article class="panel guide-card">
+<h3>
+结束这一轮并保存报告
+</h3>
+<p>
+点页面右上角「结束导航 · 保存报告」。当前任务会被取消，导航随后退出；仿真也会关闭，实机原厂运控继续保持站立。页面显示「报告已保存」后，点「查看本次报告」。网页保持打开，可以再次启动。关闭网页服务时才需要在网页服务终端按 Ctrl+C。
+</p>
+<p>
+关闭浏览器标签页只关闭画面，正在执行的导航继续运行。
+</p>
+</article>
+<article class="panel guide-card">
+<h3>
+启动后没有画面或按钮点不了
+</h3>
+<ul>
+<li>
+浏览器打不开地址，检查网页服务终端是否仍在运行、端口是否和打印的一致。
+</li>
+<li>
+页面等待导航时，先点「启动导航」，或检查已有的导航终端。仿真网页必须用带
+<code>
+--simulation
+</code>
+的网页命令连接。
+</li>
+<li>
+实机等待定位，可在本页「设置机器人位置」提交初始位姿，也可在 RViz 设置 2D Pose Estimate。MuJoCo 启动时自动初始化。
+</li>
+<li>
+开始按钮会在导航就绪并选择目标后启用；预览路线是可选操作。任务栏会显示当前缺少哪一步。
+</li>
+</ul>
+</article>
+</div>
+</section>
+</main>
+<dialog aria-labelledby="station-dialog-title" id="station-dialog">
+<form autocomplete="off" id="station-form">
+<h2 id="station-dialog-title">保存标注点</h2>
+<label class="field-title" for="station-name">点位名称</label>
+<input autofocus id="station-name" maxlength="40" placeholder="例如 实验台 A" required type="text"/>
+<p aria-live="polite" class="feedback" hidden id="station-dialog-feedback"></p>
+<div class="task-buttons station-dialog-actions">
+<button class="secondary" id="station-close" type="button">取消</button>
+<button class="primary" id="station-save" type="submit">保存</button>
+</div>
+</form>
+</dialog>
+</body>
+</html>

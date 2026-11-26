@@ -363,3 +363,17 @@ rsync -av unitree@192.168.1.20:~/g1_nav/logs/wireless/ssh/ logs/wireless/ssh/
 ```
 
 建图记录见第5节，相机录制见第6节。无线SSH能连但ROS画面没有数据时，先核对两端IP并重新 `wireless configure`，再打开RViz；Wi-Fi需允许设备互访。
+
+## 网页导航入口
+
+网页服务运行在 PC2 的 `g1-nav` 容器，自己的电脑通过 PC2 的 Wi-Fi 地址访问。原有终端导航和 `wireless start/view/fetch` 命令继续使用。服务可接入当前导航，也可从页面启动新一轮。
+
+在 **PC2 宿主机终端**执行，示例 IP 换成 PC2 的 Wi-Fi 地址。
+
+```bash
+docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh web --host 192.168.1.20
+```
+
+在**自己的电脑浏览器**打开 `http://192.168.1.20:8080`。默认拟运行，机器人进入原厂行走状态后可勾选「允许实机行走」再启动。选点、初始定位、停止、保存报告及访问范围见[网页说明](../src/g1_nav/web/README.md)。网页服务用该终端 `Ctrl+C` 退出。

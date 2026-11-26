@@ -13,6 +13,7 @@
 | [stations/](stations/README.md) | 当前位置或地图坐标 → 点位文件、Nav2顺序目标和显示 |
 | [evaluation/](evaluation/README.md) | 导航状态、位姿和可用真值 → CSV、HTML报告 |
 | [simulation/](simulation/README.md) | 场景、地图和安全速度 → MuJoCo 仿真 |
+| [web/](web/README.md) | 浏览器地图、点位、参数、导航操作与报告 |
 | [tests/](tests/README.md) | 本地数据、模拟对象 → 离线回归结果 |
 | [wireless.py](wireless.py) | 两端连接配置 → SSH启动、RViz显示和日志取回 |
 | [paths.py](paths.py) | 当前项目路径 → 配置、地图、模板和构建缓存路径 |

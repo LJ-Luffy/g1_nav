@@ -7,6 +7,7 @@
 | [mapping.launch.py](mapping.launch.py) | 雷达、FAST-LIO、里程计转换、RTAB-Map、模型及可选RViz |
 | [navigation.launch.py](navigation.launch.py) | 雷达、FAST-LIO、GICP、Nav2、速度接口、模型、相机及评价 |
 | [simulation.launch.py](simulation.launch.py) | MuJoCo、定位、Nav2及评价 |
+| [session.py](session.py) | 导航会话身份、网页结束请求和本轮报告状态 |
 | [launch_common.py](launch_common.py) | 配置检查、共用节点、模型、自身过滤几何和DDS环境 |
 
 在**运行导航的电脑、项目根目录**使用统一入口：

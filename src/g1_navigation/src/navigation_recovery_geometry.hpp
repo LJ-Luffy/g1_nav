@@ -191,12 +191,12 @@ inline Contacts contacts(const Grid& grid,const std::vector<Point>& body,double 
 // Unknown space is never an escape route. No map cells are modified.
 // Only intermediate braking samples of an already checked complete exit may
 // omit the clear-endpoint requirement; ordinary escape requests keep it.
-inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
+inline bool recedingPathFree(const Grid& grid,const std::vector<Point>& body,
     const std::vector<Point>& padded,double x,double y,double yaw,double dx,double dy,double dyaw=0.,
     std::string* failure=nullptr,bool raw_candidate=false,bool require_clear_endpoint=true) {
   const auto deny=[&](const char* why){if(failure)*failure=why;return false;};
   const double length=std::hypot(dx,dy);
-  if(!std::isfinite(length+dyaw)||length>escapeMaxDistance+.06||std::abs(dyaw)>.16)return deny("request_bounds");
+  if(!std::isfinite(length+dyaw))return deny("request_bounds");
   const auto initial_body=contacts(grid,body,x,y,yaw);
   const bool start_fits=raw_candidate?!initial_body.unknown:poseFree(grid,body,x,y,yaw);
   if(!start_fits)return deny("body_start");
@@ -234,6 +234,16 @@ inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
     cleared=all_clear;
   }
   return cleared||!require_clear_endpoint ? true : deny("padded_endpoint");
+}
+
+inline bool escapePathFree(const Grid& grid,const std::vector<Point>& body,
+    const std::vector<Point>& padded,double x,double y,double yaw,double dx,double dy,double dyaw=0.,
+    std::string* failure=nullptr,bool raw_candidate=false,bool require_clear_endpoint=true) {
+  if(std::hypot(dx,dy)>escapeMaxDistance+.06||std::abs(dyaw)>.16) {
+    if(failure)*failure="request_bounds";
+    return false;
+  }
+  return recedingPathFree(grid,body,padded,x,y,yaw,dx,dy,dyaw,failure,raw_candidate,require_clear_endpoint);
 }
 
 struct Escape { double dx=0,dy=0,score=-1e30; };
@@ -350,25 +360,30 @@ enum class GoalState {Valid, Outside, Unknown, Occupied, FootprintBlocked};
 // A route may begin with translation at the current body heading. Find the
 // shortest such segment which leaves enough room for its next turn.
 inline Point departureStand(const Grid& grid,const std::vector<Point>& body,
-                            double x,double y,double yaw,double route_yaw) {
-  if(turnFree(grid,body,x,y,yaw,route_yaw))return {x,y};
+    const std::vector<Point>& padded,double x,double y,double yaw,double route_yaw) {
+  if(turnFree(grid,padded,x,y,yaw,route_yaw))return {x,y};
+  if(!poseFree(grid,body,x,y,yaw))return {x,y};
+  const bool clear_margin=poseFree(grid,padded,x,y,yaw);
   const double step=std::min(.025,grid.resolution/2);
   for(double distance=step;distance<=escapeMaxDistance+1e-9;distance+=step) {
     for(int direction:{0,8,4,12,2,6,10,14,1,3,5,7,9,11,13,15}) {
       const double angle=yaw+direction*M_PI/8;
       const double dx=distance*std::cos(angle),dy=distance*std::sin(angle);
-      if(!turnFree(grid,body,x+dx,y+dy,yaw,route_yaw))continue;
-      bool free=true;
-      for(int i=0,n=int(std::ceil(distance/step));i<=n&&free;++i)
-        free=poseFree(grid,body,x+dx*i/n,y+dy*i/n,yaw);
+      if(!turnFree(grid,padded,x+dx,y+dy,yaw,route_yaw))continue;
+      const bool free=clear_margin?translationFree(grid,padded,{x,y},{x+dx,y+dy},yaw):
+          escapePathFree(grid,body,padded,x,y,yaw,dx,dy);
       if(free)return {x+dx,y+dy};
     }
   }
   return {x,y};
 }
+inline Point departureStand(const Grid& grid,const std::vector<Point>& body,
+                            double x,double y,double yaw,double route_yaw) {
+  return departureStand(grid,body,body,x,y,yaw,route_yaw);
+}
 inline std::optional<Point> goalStand(const Grid& grid, const std::vector<Point>& body,
-                                    double x,double y,double yaw,double tolerance) {
-  if(poseFree(grid,body,x,y,yaw))return Point{x,y};
+    double x,double y,double yaw,double tolerance,double turn_from) {
+  if(turnFree(grid,body,x,y,turn_from,yaw))return Point{x,y};
   const double step=std::min(.005,grid.resolution/5);
   const int n=int(std::ceil(tolerance/step));
   double best=tolerance*tolerance+1e-12;
@@ -376,9 +391,13 @@ inline std::optional<Point> goalStand(const Grid& grid, const std::vector<Point>
   for(int iy=-n;iy<=n;++iy)for(int ix=-n;ix<=n;++ix) {
     const double dx=ix*step,dy=iy*step,distance=dx*dx+dy*dy;
     if(distance<=tolerance*tolerance+1e-12 && distance<best &&
-        poseFree(grid,body,x+dx,y+dy,yaw)) {stand=Point{x+dx,y+dy};best=distance;}
+        turnFree(grid,body,x+dx,y+dy,turn_from,yaw)) {stand=Point{x+dx,y+dy};best=distance;}
   }
   return stand;
+}
+inline std::optional<Point> goalStand(const Grid& grid,const std::vector<Point>& body,
+    double x,double y,double yaw,double tolerance) {
+  return goalStand(grid,body,x,y,yaw,tolerance,yaw);
 }
 inline GoalState goalState(const Grid& grid, const std::vector<Point>& body,
                           double x, double y, double yaw, double tolerance) {

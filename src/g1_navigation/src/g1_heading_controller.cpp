@@ -140,7 +140,7 @@ class G1HeadingController final : public nav2_core::Controller {
         // Look one body diameter beyond the existing closing region. Entry
         // still requires a free turn and the complete final-heading segment.
         const double entry_distance=goal_distance_+2*costmap_->getLayeredCostmap()->getCircumscribedRadius();
-        if(distance<=entry_distance)stand_=goalStand(path_.poses.back(),tolerance.position.x,yaw_tolerance);
+        if(distance<=entry_distance)stand_=goalStand(path_.poses.back(),tolerance.position.x,yaw_tolerance,angle);
         const double stand_offset=stand_?std::hypot(
             stand_->pose.position.x-path_.poses.back().pose.position.x,
             stand_->pose.position.y-path_.poses.back().pose.position.y):0.;
@@ -321,7 +321,7 @@ class G1HeadingController final : public nav2_core::Controller {
     return command;
   }
   std::optional<geometry_msgs::msg::PoseStamped> goalStand(
-      geometry_msgs::msg::PoseStamped requested,double tolerance,double yaw_tolerance) {
+      geometry_msgs::msg::PoseStamped requested,double tolerance,double yaw_tolerance,double heading_error) {
     const auto frame=costmap_->getGlobalFrameID();
     requested.header.stamp=builtin_interfaces::msg::Time();
     auto local=requested;
@@ -331,19 +331,25 @@ class G1HeadingController final : public nav2_core::Controller {
     grid.resolution=map->getResolution();grid.x=map->getOriginX();grid.y=map->getOriginY();
     grid.occupied=254;grid.unknown=255;grid.cells.assign(map->getCharMap(),map->getCharMap()+grid.width*grid.height);
     std::vector<recovery::Point> body;for(const auto& p:costmap_->getRobotFootprint())body.emplace_back(p.x,p.y);
+    const double heading=tf2::getYaw(local.pose.orientation);
+    // During closing, the stand also fits the remaining yaw correction.
+    // An active prealignment finishes its chosen turn before this handoff.
+    const bool finishing_turn=!prealigning_&&std::abs(heading_error)<=2*yaw_tolerance;
+    const double current_heading=heading-heading_error;
     std::optional<geometry_msgs::msg::PoseStamped> previous;
     if(stand_) {
       auto candidate=*stand_;
       if((candidate.header.frame_id==frame || nav2_util::transformPoseInTargetFrame(
-          *stand_,candidate,*tf_,frame)) && recovery::poseFree(grid,body,
-          candidate.pose.position.x,candidate.pose.position.y,tf2::getYaw(candidate.pose.orientation)))previous=candidate;
+          *stand_,candidate,*tf_,frame)) && recovery::turnFree(grid,body,
+          candidate.pose.position.x,candidate.pose.position.y,
+          finishing_turn?current_heading:tf2::getYaw(candidate.pose.orientation),
+          tf2::getYaw(candidate.pose.orientation)))previous=candidate;
     }
-    const double heading=tf2::getYaw(local.pose.orientation);
     std::optional<recovery::Point> point;
     double shift=std::numeric_limits<double>::infinity(),stand_heading=heading;
     for(double delta:{0.,-.5*yaw_tolerance,.5*yaw_tolerance}) {
       const auto candidate=recovery::goalStand(grid,body,local.pose.position.x,local.pose.position.y,
-          heading+delta,tolerance);
+          heading+delta,tolerance,finishing_turn?current_heading:heading+delta);
       if(!candidate)continue;
       const double distance=std::hypot(candidate->first-local.pose.position.x,candidate->second-local.pose.position.y);
       if(distance<shift-1e-6){point=candidate;shift=distance;stand_heading=heading+delta;}
@@ -433,7 +439,9 @@ class G1HeadingController final : public nav2_core::Controller {
       const double dx=target.pose.position.x-start[0],dy=target.pose.position.y-start[1];
       const double turn=angles::shortest_angular_distance(start[2],tf2::getYaw(target.pose.orientation));
       if(leaving_margin) {
-        if(!recovery::escapePathFree(grid,body_,body,start[0],start[1],start[2],dx,dy,turn,nullptr,true))return false;
+        // This is the complete approach reference, not one short recovery
+        // command. Keep its geometry checks independent of escape length.
+        if(!recovery::recedingPathFree(grid,body_,body,start[0],start[1],start[2],dx,dy,turn,nullptr,true))return false;
       } else {
       const int samples=std::max({1,int(std::ceil(std::hypot(dx,dy)/std::min(.02,grid.resolution/3))),
                                  int(std::ceil(std::abs(turn)/.05))});

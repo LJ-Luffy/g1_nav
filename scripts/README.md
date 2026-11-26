@@ -15,6 +15,8 @@ bash scripts/start.sh --help
 |---|---|---|
 | `bash scripts/start.sh build` | SDK已安装；编译项目，不连接机器人 | 产物在用户缓存；日志在 `logs/development/colcon/` |
 | `bash scripts/start.sh test` | 已编译；运行离线 Python 与 C++ 检查，不连接机器人 | 结果在 `logs/development/<时间>_离线回归/` |
+| `bash scripts/start.sh web --simulation` | 本机 MuJoCo 网页，浏览器启动仿真并导航 | 默认 8080 端口；终端 Ctrl+C 退出网页服务 |
+| `bash scripts/start.sh web --host 192.168.1.20` | PC2 容器内启动网页，IP 换成当前 Wi-Fi 地址；使用见[网页说明](../src/g1_nav/web/README.md) | 本轮报告由导航入口保存；页面按钮结束导航 |
 | `bash scripts/start.sh config` | 已填写 `hardware.yaml`；生成参数，不驱动机器人 | `config/generated/`；生成后退出 |
 | `bash scripts/start.sh mapping sigterm_timeout:=60` | 网络和配置就绪；采集雷达建图，机器人由遥控器控制 | `maps/<map_name>/map.db`；先save成功，再Ctrl+C |
 | `bash scripts/start.sh save` | 建图仍运行、机器人停稳；导出三维和二维地图 | `maps/<map_name>/`；成功后退出 |

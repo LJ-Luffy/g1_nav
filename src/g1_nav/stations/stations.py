@@ -7,6 +7,7 @@ association without publishing a duplicate /goal_pose navigation request.
 """
 from g1_nav.paths import ROOT
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
@@ -56,6 +57,11 @@ class StationStore:
         self.image_path=self.map_yaml.parent/self.map['image']
         self.identity=self.fingerprint()
 
+    @classmethod
+    def for_map(cls, map_name, map_yaml=None):
+        folder = ROOT / 'maps' / map_name
+        return cls(map_yaml or folder / 'map.yaml', folder / 'stations.yaml')
+
     def fingerprint(self):
         spec=yaml.safe_load(self.map_yaml.read_text())
         geometry={k:spec.get(k) for k in ('resolution','origin','negate','occupied_thresh','free_thresh','mode')}
@@ -96,24 +102,46 @@ class StationStore:
             checked_pose(value['pose'])
         return data
 
-    def save(self,name,pose,replace=False,source='manual'):
-        if not name or len(name)>40 or any(c in name for c in '/\\\n\r\t'):
-            raise ValueError('点名应为1～40个字符，不能含路径分隔符或换行')
-        pose=checked_pose(pose);self.validate_location(pose)
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        with (self.path.parent/'.stations.lock').open('a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX)
-            if self.fingerprint()!=self.identity:raise ValueError('保存过程中地图发生变化，请重新运行')
-            data=self.load()
-            if name in data['points'] and not replace:raise ValueError('已有同名点；确认覆盖时添加 --replace')
-            if name not in data['points'] and len(data['points'])>=200:raise ValueError('标定点数量已达200个')
-            data['points'][name]=dict(pose=pose,source=source,saved_at=datetime.now().astimezone().isoformat(timespec='seconds'))
-            with tempfile.NamedTemporaryFile('w',dir=self.path.parent,prefix='.stations-',delete=False) as stream:
-                temporary=Path(stream.name)
-                yaml.safe_dump(data,stream,allow_unicode=True,sort_keys=False)
-                stream.flush();os.fsync(stream.fileno())
-            try:temporary.replace(self.path)
-            finally:temporary.unlink(missing_ok=True)
+    @contextmanager
+    def _edit_points(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with (self.path.parent / '.stations.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if self.fingerprint() != self.identity:
+                raise ValueError('地图已改变，请重新选点')
+            data = self.load()
+            yield data['points']
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile('w', dir=self.path.parent, prefix='.stations-', delete=False) as stream:
+                    temporary = Path(stream.name)
+                    yaml.safe_dump(data, stream, allow_unicode=True, sort_keys=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.replace(self.path)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
+    def save(self, name, pose, replace=False, source='manual'):
+        if not isinstance(name, str) or not name or len(name) > 40 or any(c in name for c in '/\\\n\r\t'):
+            raise ValueError('点名应为1～40个字符，避免路径分隔符和换行')
+        pose = checked_pose(pose)
+        self.validate_location(pose)
+        with self._edit_points() as points:
+            if name in points and not replace:
+                raise ValueError('已有同名标注点')
+            if name not in points and len(points) >= 200:
+                raise ValueError('标定点数量已达200个')
+            points[name] = dict(pose=pose, source=source, saved_at=datetime.now().astimezone().isoformat(timespec='seconds'))
+        return points
+
+    def remove(self, name):
+        with self._edit_points() as points:
+            if not isinstance(name, str) or name not in points:
+                raise ValueError('该标注点已不存在，请重新选择')
+            del points[name]
+        return points
 
 
 def resolve(args):
@@ -248,6 +276,8 @@ def run_ros(args,config,store):
 
     try:
         if args.command=='serve':
+            from g1_nav.web.settings import navigation_parameters
+            parameters=navigation_parameters(config)
             sessions=node.create_publisher(String,SESSION,latched)
             marker_pub=node.create_publisher(MarkerArray,'/g1_navigation/stations',latched)
             target_pub=node.create_publisher(PoseStamped,'/g1_navigation/target_pose',latched)
@@ -274,8 +304,8 @@ def run_ros(args,config,store):
                 except (OSError,ValueError,KeyError,TypeError,yaml.YAMLError) as error:
                     points={};valid=False
                     if str(error)!=last_error:node.get_logger().warning(str(error));last_error=str(error)
-                sessions.publish(String(data=json.dumps(dict(map_name=config['map_name'],map_sha256=store.identity,
-                    valid=valid,mode=args.motion_mode,frame_id='map',pid=os.getpid()))))
+                sessions.publish(String(data=json.dumps(dict(id=os.environ.get('G1_NAV_SESSION_ID'),map_name=config['map_name'],map_sha256=store.identity,
+                    valid=valid,mode=args.motion_mode,frame_id='map',pid=os.getpid(),parameters=parameters))))
                 markers=MarkerArray();clear=Marker();clear.action=Marker.DELETEALL;markers.markers.append(clear)
                 for i,(name,value) in enumerate(points.items()):
                     for is_text in (False,True):

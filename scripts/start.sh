@@ -9,6 +9,7 @@ g1_usage() {
   cat <<'USAGE'
 用法：bash scripts/start.sh <命令> [参数]
   config       根据 config/hardware.yaml 生成运行配置
+  web          启动导航网页；--simulation 连接 MuJoCo，--host 指定本机 Wi-Fi 地址
   build        编译项目；构建缓存位于 ~/.cache/g1_nav/workspaces/
   test         离线Python与C++检查；结果保存到 logs/development/
   mapping      启动建图；可加 rviz:=false
@@ -54,6 +55,15 @@ case "$G1_START_MODE" in
   points)
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 -m g1_nav.stations.stations "$@" ;;
+  web)
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    # 网页先加载 ROS，按所选模式建立通信，随后可从页面启动导航。
+    source /opt/ros/humble/setup.bash
+    g1_web_install="$(/usr/bin/python3 -m g1_nav.paths install)"
+    if [[ -f "$g1_web_install/setup.bash" ]]; then source "$g1_web_install/setup.bash"; fi
+    export PYTHONPATH="$G1_START_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+    cd "$G1_START_ROOT"
+    exec /usr/bin/python3 -m g1_nav.web.server "$@" ;;
   mapping|navigation)
     # 参数原样交给 ROS launch，例如 camera:=false、rviz:=false、evaluation:=false。
     source "$G1_START_ROOT/scripts/env.sh" navigation

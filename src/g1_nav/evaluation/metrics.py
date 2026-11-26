@@ -382,6 +382,7 @@ class Metrics:
         self.named_targets = {}
         self.planners = deque(maxlen=4096)
         self.seen_planners = set()
+        self.preview_planners = deque(maxlen=4096)
         self.preemptions = deque(maxlen=32)
         self.samples = 0
         self.target_requests = 0
@@ -561,8 +562,21 @@ class Metrics:
             g['_planner_ids'].add(goal_id)
             g['planning_attempts'] = len(g['_planner_ids'])
 
+    def ignore_planner(self, goal_id):
+        if not isinstance(goal_id, str) or not re.fullmatch('[0-9a-f]{32}', goal_id):
+            return
+        if goal_id in self.preview_planners:
+            return
+        self.preview_planners.append(goal_id)
+        if goal_id in self.seen_planners:
+            # The planner status and preview metadata arrive on independent DDS topics.
+            self.planners = deque((item for item in self.planners if item[0] != goal_id), maxlen=self.planners.maxlen)
+            for g in self.goals.values():
+                g['_planner_ids'].discard(goal_id)
+                g['planning_attempts'] = len(g['_planner_ids'])
+
     def planner(self, goal_id, accepted_ros):
-        if goal_id in self.seen_planners or accepted_ros < self.start_ros-0.2:
+        if goal_id in self.preview_planners or goal_id in self.seen_planners or accepted_ros < self.start_ros-0.2:
             return
         if len(self.seen_planners) >= 4096:
             self.seen_planners.clear()

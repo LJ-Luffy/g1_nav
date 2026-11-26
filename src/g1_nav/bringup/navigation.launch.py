@@ -6,7 +6,7 @@ import yaml
 
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction,
-                            RegisterEventHandler, EmitEvent)
+                            RegisterEventHandler, EmitEvent, SetEnvironmentVariable)
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.conditions import IfCondition
@@ -18,6 +18,7 @@ from g1_nav.bringup.launch_common import (ready_config, frontend, localization_b
 from g1_nav.camera.camera_control import load_config as load_camera_config, DISPLAY_TOPIC
 from g1_nav.configuration.common import dds_environment, dds_settings
 from g1_nav.robot.motion_safety import acquire_command_lock
+from g1_nav.bringup.session import LaunchSession
 
 
 def launch_boolean(context, name):
@@ -120,7 +121,13 @@ def setup(context):
         camera_actions.append(LogInfo(msg=f'相机配置未就绪，导航继续启动：{error}'))
     nav_nodes.append(rviz(ROOT, True, IfCondition(LaunchConfiguration('rviz')),
                           env=rviz_env, remappings=[('/camera/color/image_raw', DISPLAY_TOPIC)]))
-    return (dds_launch_actions(config) + camera_actions + frontend(
+    session = LaunchSession('hardware' if enabled else 'dry_run',
+        dict(enable_motion=enabled, rviz=launch_boolean(context, 'rviz'),
+             camera=launch_boolean(context, 'camera')), evaluation_enabled,
+        lambda: context.asyncio_loop.call_soon_threadsafe(context.emit_event_sync,
+            Shutdown(reason='网页结束导航并保存报告')))
+    return ([SetEnvironmentVariable(key, value) for key, value in session.environment.items()]
+            + dds_launch_actions(config) + camera_actions + frontend(
                 ROOT, config, navigation=True,
                 self_filter_profile=robot_profile if model_enabled and feedback_enabled else None)
             + [localization_backend(ROOT)] + nav_nodes)

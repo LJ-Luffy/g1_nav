@@ -65,8 +65,10 @@ class SdkSendMetrics:
         self.approval_timeout_stops = 0
         self.max_call_ms = self.max_gap_ms = 0.0
         self.last_reason = ''
+        self.last_velocity = None
+        self.last_code = None
 
-    def record(self, started, finished, code, reason):
+    def record(self, started, finished, code, reason, velocity=None):
         if self.starts:
             self.max_gap_ms = max(self.max_gap_ms, (started-self.starts[-1])*1000.)
         self.starts.append(started)
@@ -76,6 +78,8 @@ class SdkSendMetrics:
         if reason == 'approval_timeout' and self.last_reason != reason:
             self.approval_timeout_stops += 1
         self.last_reason = reason
+        self.last_velocity = list(velocity) if velocity is not None else None
+        self.last_code = code
 
     def snapshot(self, now):
         values = list(self.starts)
@@ -85,7 +89,8 @@ class SdkSendMetrics:
         return dict(send_count=self.count, error_count=self.errors, send_hz=hz,
                     approval_timeout_stops=self.approval_timeout_stops,
                     send_age_s=age, call_max_ms=self.max_call_ms,
-                    send_max_gap_ms=self.max_gap_ms, last_reason=self.last_reason)
+                    send_max_gap_ms=self.max_gap_ms, last_reason=self.last_reason,
+                    last_velocity=self.last_velocity, last_code=self.last_code)
 
 
 def pointcloud_xyz(message):

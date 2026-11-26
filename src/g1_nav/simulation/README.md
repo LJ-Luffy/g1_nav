@@ -45,6 +45,8 @@ bash scripts/start.sh simulation scene:=complex gui:=true
 
 去掉 `gui:=true` 则只开RViz。等待定位和导航激活后，在RViz用 **2D Goal Pose** 拖出目标位置与朝向；仅展示当前路线。在启动仿真的终端按Ctrl+C，等待报告输出后再切换场景。仿真RViz由同一launch管理，关闭它也会结束本轮仿真；PC2的wireless view是另一种独立显示入口。MuJoCo窗口按 **F** 跟随机器人、**O** 俯瞰，滚轮缩放；切换视角不改变墙壁材质。
 
+也可通过[网页入口](../web/README.md#启动)启动同一套 MuJoCo 导航，在浏览器查看地图和选点。终端启动的仿真也可以由网页接入。
+
 ## 建图与保存
 
 默认导航读取传感器SLAM地图。缺少地图、场景或地图校验变化时会提示重建。例如MuJoCo普通实验室：

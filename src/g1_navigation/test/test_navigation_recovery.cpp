@@ -620,3 +620,52 @@ TEST(RecoveryGeometry, NearBenchDepartureTranslatesBeforeItsBlockedTurn) {
   EXPECT_LE(std::hypot(stand.first-2.,stand.second-2.1),.5);
   EXPECT_TRUE(turnFree(grid,footprint,stand.first,stand.second,M_PI_2,0.));
 }
+
+TEST(RecoveryGeometry, DepartureExitsPlanningMarginWithThePhysicalBodyClear) {
+  auto grid=freeMap();
+  for(unsigned y=46;y<100;++y)for(unsigned x=0;x<100;++x)grid.cells[y*100+x]=100;
+  const std::vector<Point> physical{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const auto original=grid.cells;
+  ASSERT_TRUE(poseFree(grid,physical,2.,2.155,M_PI_2));
+  ASSERT_FALSE(poseFree(grid,padded,2.,2.155,M_PI_2));
+  const auto stand=departureStand(grid,physical,padded,2.,2.155,M_PI_2,0.);
+  EXPECT_LT(stand.second,2.155);
+  EXPECT_TRUE(escapePathFree(grid,physical,padded,2.,2.155,M_PI_2,stand.first-2.,stand.second-2.155));
+  EXPECT_TRUE(turnFree(grid,padded,stand.first,stand.second,M_PI_2,0.));
+  EXPECT_EQ(grid.cells,original);
+  const auto inside=departureStand(grid,physical,padded,2.,2.22,M_PI_2,0.);
+  EXPECT_EQ(inside,(Point{2.,2.22}));
+}
+
+TEST(RecoveryGeometry, TightFinalStandIncludesTheRemainingHeadingCorrection) {
+  auto grid=freeMap();
+  for(unsigned y=0;y<40;++y)for(unsigned x=0;x<100;++x)grid.cells[y*100+x]=100;
+  const std::vector<Point> physical{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const double x=1.925,y=2.153,yaw=-M_PI_2,from=yaw+.04;
+  const auto final_only=goalStand(grid,padded,x,y,yaw,.05);
+  ASSERT_TRUE(final_only);
+  EXPECT_FALSE(turnFree(grid,padded,final_only->first,final_only->second,from,yaw));
+  const auto stand=goalStand(grid,padded,x,y,yaw,.05,from);
+  ASSERT_TRUE(stand);
+  EXPECT_TRUE(turnFree(grid,padded,stand->first,stand->second,from,yaw));
+  EXPECT_LE(std::hypot(stand->first-x,stand->second-y),.05);
+  EXPECT_TRUE(escapePathFree(grid,physical,padded,2.,2.155,from,
+      stand->first-2.,stand->second-2.155,yaw-from,nullptr,true));
+}
+
+TEST(RecoveryGeometry, CompleteClosingConnectionIsLongerThanOneEscapeCommand) {
+  auto grid=freeMap();
+  for(unsigned y=0;y<40;++y)for(unsigned x=0;x<100;++x)grid.cells[y*100+x]=100;
+  const std::vector<Point> physical{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const double yaw=-M_PI_2,from=yaw+.04;
+  const auto stand=goalStand(grid,padded,1.4,2.153,yaw,.05,from);
+  ASSERT_TRUE(stand);
+  const double dx=stand->first-2.,dy=stand->second-2.155;
+  EXPECT_FALSE(escapePathFree(grid,physical,padded,2.,2.155,from,dx,dy,yaw-from,nullptr,true));
+  EXPECT_TRUE(recedingPathFree(grid,physical,padded,2.,2.155,from,dx,dy,yaw-from,nullptr,true));
+  grid.cells[grid.index(1.7,2.2)]=100;
+  EXPECT_FALSE(recedingPathFree(grid,physical,padded,2.,2.155,from,dx,dy,yaw-from,nullptr,true));
+}
