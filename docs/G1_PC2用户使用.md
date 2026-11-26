@@ -103,7 +103,7 @@ bash scripts/start.sh wireless configure
 
 ## 3. 启动导航
 
-机器人先站稳并进入厂家允许行走的状态。以下两种启动方式选一种。
+机器人先站稳并进入厂家允许行走的状态。以下无线命令、网页、SSH三种启动方式按需选择；已有导航运行时，网页也可直接接入。
 
 ### 从自己电脑启动
 
@@ -117,7 +117,7 @@ bash scripts/start.sh wireless start enable_motion:=true
 
 只检查雷达、定位和规划时，用 `bash scripts/start.sh wireless start`，默认 `enable_motion:=false`，不发送实机行走速度。
 
-### 可选：打开RViz
+#### 可选：打开RViz
 
 在**自己电脑终端B、项目目录**执行：
 
@@ -126,6 +126,22 @@ bash scripts/start.sh wireless view
 ```
 
 显示地图、机器人、路径和代价图。同位置重启时会尝试恢复并验证上次定位；搬动后或恢复失败时，用 **2D Pose Estimate** 校正初始定位，用 **2D Goal Pose** 指定目标位置和朝向。RViz仅负责显示和交互，标定点命令可独立使用。在终端B按 **Ctrl+C** 可独立关闭查看窗口，无需先停止导航；通常立即退出，清理卡住时最多等待3秒，再按一次可立即结束。加 `--camera` 时还会关闭本机相机转发，清理最多再等待3秒。关闭查看窗口后，机器人上已启动的导航继续运行。
+
+### 网页导航入口
+
+网页服务运行在 PC2 的 `g1-nav` 容器，自己的电脑通过 PC2 的 Wi-Fi 地址访问。服务可接入当前导航，也可从页面启动新一轮。
+
+在 **PC2 宿主机终端、`~/g1_nav`**执行，示例 IP 换成 PC2 的 Wi-Fi 地址。
+
+```bash
+docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh web --host 192.168.1.20
+```
+
+在**自己的电脑浏览器**打开 `http://192.168.1.20:8080`。默认拟运行，机器人进入原厂行走状态后可勾选「允许实机行走」再启动。地图中选点并拖出目标朝向，点「预览路线」查看规划，点「开始导航」执行。
+
+初始定位、点位保存及访问范围见[网页说明](../src/g1_nav/web/README.md)。网页服务用该终端 `Ctrl+C` 退出；结束导航使用下方说明的页面按钮。
 
 ### 通过SSH在PC2启动
 
@@ -154,7 +170,9 @@ rviz2 -d config/rviz/navigation.rviz
 
 ### 结束导航
 
-在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。无线断开或关闭RViz不等于取消目标，PC2可能继续执行；需要停止导航时使用其启动终端。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
+网页操作时，点「结束导航 · 保存报告」，等待生成后点「查看本次报告」。关闭浏览器标签页后，当前导航继续运行。
+
+命令启动时，在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。无线断开或关闭RViz不等于取消目标，PC2可能继续执行；需要停止导航时使用其启动终端。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
 
 ## 4. 保存和执行标定点
 
@@ -363,17 +381,3 @@ rsync -av unitree@192.168.1.20:~/g1_nav/logs/wireless/ssh/ logs/wireless/ssh/
 ```
 
 建图记录见第5节，相机录制见第6节。无线SSH能连但ROS画面没有数据时，先核对两端IP并重新 `wireless configure`，再打开RViz；Wi-Fi需允许设备互访。
-
-## 网页导航入口
-
-网页服务运行在 PC2 的 `g1-nav` 容器，自己的电脑通过 PC2 的 Wi-Fi 地址访问。原有终端导航和 `wireless start/view/fetch` 命令继续使用。服务可接入当前导航，也可从页面启动新一轮。
-
-在 **PC2 宿主机终端**执行，示例 IP 换成 PC2 的 Wi-Fi 地址。
-
-```bash
-docker start g1-nav
-docker exec -it -w /home/unitree/g1_nav g1-nav \
-  bash scripts/start.sh web --host 192.168.1.20
-```
-
-在**自己的电脑浏览器**打开 `http://192.168.1.20:8080`。默认拟运行，机器人进入原厂行走状态后可勾选「允许实机行走」再启动。选点、初始定位、停止、保存报告及访问范围见[网页说明](../src/g1_nav/web/README.md)。网页服务用该终端 `Ctrl+C` 退出。
