@@ -134,7 +134,7 @@ def map_image(map_info, warnings):
 
 
 def trajectory_png(trace, goals, context, warnings):
-    """Draw estimated and available truth paths in one compact image."""
+    """Draw estimated and available truth paths over the complete map."""
     if not trace or not goals:
         return None
     from matplotlib import patheffects
@@ -190,6 +190,7 @@ def trajectory_png(trace, goals, context, warnings):
         return None
 
     map_info = context.get('map') or {}
+    map_corners = []
     try:
         image, size = map_image(map_info, warnings)
         if image is not None:
@@ -199,6 +200,9 @@ def trajectory_png(trace, goals, context, warnings):
             ax.imshow(image.convert('L'), cmap='gray', vmin=0, vmax=255, alpha=.42, origin='upper',
                       extent=(0, width*resolution, 0, height*resolution),
                       transform=Affine2D().rotate(yaw).translate(ox, oy) + ax.transData)
+            transform = Affine2D().rotate(yaw).translate(ox, oy)
+            map_corners = transform.transform([(0, 0), (width*resolution, 0),
+                                                (width*resolution, height*resolution), (0, height*resolution)]).tolist()
     except (OSError, TypeError, ValueError, KeyError):
         warnings.append('地图背景读取失败，轨迹按坐标绘制。')
     targets = {}
@@ -212,8 +216,11 @@ def trajectory_png(trace, goals, context, warnings):
         targets[(x, y)] = indices, max(category, strongest)
         points.append((x, y))
 
-    x, y = zip(*points)
-    padding = max(.65, .11 * max(max(x)-min(x), max(y)-min(y)))
+    x, y = zip(*(points + map_corners))
+    span_x, span_y = max(x)-min(x), max(y)-min(y)
+    padding = max(.2, .02 * max(span_x, span_y)) if map_corners else max(.65, .11 * max(span_x, span_y))
+    if map_corners:
+        figure.set_size_inches(8.8, min(8.8, max(4.55, 8.8 * (span_y+2*padding)/(span_x+2*padding))))
     ax.set(xlim=(min(x)-padding, max(x)+padding), ylim=(min(y)-padding, max(y)+padding),
            aspect='equal', xlabel='x / m', ylabel='y / m')
     figure.subplots_adjust(left=.10, right=.98, bottom=.13, top=.98)
@@ -589,7 +596,7 @@ def build_report(directory, context=None):
         caption = ''.join(f'<span><i aria-hidden="true" class="plot-{kind}" style="--series:{color}"></i>{label}</span>'
                           for kind, color, label in legend)
         page.append('<section aria-labelledby="route-heading"><h2 id="route-heading">行走轨迹</h2>'
-                    '<figure><img alt="地图上的行走轨迹，编号对应目标表" src="data:image/png;base64,'+png+
+                    '<figure><img alt="完整地图上的行走轨迹，编号对应目标表" src="data:image/png;base64,'+png+
                     '"><figcaption>'+caption+'</figcaption></figure></section>')
     page.extend([stations_summary(goals, eligible, is_simulation), settings,
                  report_diagnostics(goals, trace, context, warnings)])

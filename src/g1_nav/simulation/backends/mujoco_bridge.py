@@ -108,7 +108,7 @@ def render_scene(cache, state, state_lock, stopped):
 
 
 class Simulation(Node):
-    def __init__(self, cache, shutdown_requested=None):
+    def __init__(self, cache, shutdown_requested=None, arm_output_dir=None):
         super().__init__('g1_mujoco_simulation')
         self.shutdown_requested=shutdown_requested if shutdown_requested is not None else [False]
         if os.getenv('ROS_DOMAIN_ID')!='84' or not self.get_parameter('use_sim_time').value:
@@ -124,8 +124,24 @@ class Simulation(Node):
         # Nav2 legitimately requests smaller final corrections. Interpolate
         # this observation continuously instead of increasing approved speeds
         # or alternating between full walking and standing at that threshold.
-        self.policy=JointPolicy(self.model,self.data,self.names,smooth_gait=True)
-        self.data.qpos[:3]=[*self.scene['start'][:2],self.profile['base_to_root_xyz'][2]+.01]
+        self.arms = None
+        self.arm_command = None
+        spawn_height = self.profile['base_to_root_xyz'][2] + .01
+        if self.metadata.get('locomotion') == 'gr00t_decoupled':
+            from g1_nav.arms.motion import load_config
+            from g1_nav.simulation.backends.decoupled import DecoupledPolicy, HEIGHT
+            arm_config = load_config()
+            self.policy = DecoupledPolicy(self.model, self.data, self.names,
+                                          np.tile(arm_config['kp'], 2), np.tile(arm_config['kd'], 2))
+            self.policy_name = 'GR00T Decoupled WBC'
+            spawn_height = HEIGHT
+            if arm_output_dir is not None:
+                from g1_nav.arms.service import ArmExperiment
+                self.arms = ArmExperiment(self, cache / 'arm_demo.lock', arm_output_dir, 'simulation', arm_config)
+        else:
+            self.policy = JointPolicy(self.model, self.data, self.names, smooth_gait=True)
+            self.policy_name = 'Unitree G1-29DOF velocity policy'
+        self.data.qpos[:3]=[*self.scene['start'][:2],spawn_height]
         yaw=self.scene['start'][2];self.data.qpos[3:7]=[math.cos(yaw/2),0,0,math.sin(yaw/2)]
         mujoco.mj_forward(self.model,self.data)
         self.sdk_order=np.argsort(self.policy.ids)
@@ -141,6 +157,8 @@ class Simulation(Node):
             QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.rng=np.random.default_rng(42)
         self.feet=[mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_BODY,side+'_ankle_roll_link') for side in ('left','right')]
+        self.floor_geoms = {i for i in range(self.model.ngeom) if (mujoco.mj_id2name(
+            self.model, mujoco.mjtObj.mjOBJ_GEOM, i) or '').startswith('floor_')}
         self.lidar_site=mujoco.mj_name2id(self.model,mujoco.mjtObj.mjOBJ_SITE,'simulation_lidar')
         if self.lidar_site<0:
             raise ValueError('仿真模型缺少躯干雷达安装点，请重新启动以生成模型')
@@ -175,7 +193,7 @@ class Simulation(Node):
         self.add_on_set_parameters_callback(self.on_parameters)
         self.wall_start=time.monotonic();self.last_rate_wall=self.wall_start;self.last_rate_sim=0.
         self.last_status_sim=-math.inf
-        self.get_logger().info('MuJoCo：真实29关节策略；物理1000 Hz、策略50 Hz；无机身速度驱动、无动画关节；不连接实机')
+        self.get_logger().info(f'MuJoCo：{self.policy_name}，物理 1000 Hz，策略 50 Hz')
 
     def on_command(self,msg):
         command=np.array([msg.linear.x,msg.linear.y,msg.angular.z])
@@ -269,7 +287,7 @@ class Simulation(Node):
         if obstacle_contacts or d.time-self.last_status_sim>=.099:
             self.status_pub.publish(String(data=json.dumps(dict(ready=d.time>=2.,failed=collision,
                 reason=('pedestrian_contact' if any(name.startswith('person_') for name in obstacle_contacts)
-                        else 'obstacle_contact') if collision else '',source='Unitree G1-29DOF velocity policy',
+                        else 'obstacle_contact') if collision else '',source=self.policy_name,
                 policy_steps=self.policy.steps,pelvis_z=float(d.qpos[2]),motor_torque_max_nm=float(np.max(np.abs(d.ctrl))),
                 contacts=int(d.ncon),foot_body_height_m=[float(d.xpos[foot,2]) for foot in self.feet],
                 obstacle_contacts=obstacle_contacts,
@@ -285,6 +303,20 @@ class Simulation(Node):
             q=d.mocap_quat[person['mocap']]
             msg.pose.pose.orientation.w,msg.pose.pose.orientation.x,msg.pose.pose.orientation.y,msg.pose.pose.orientation.z=map(float,q)
             person['publisher'].publish(msg)
+
+    def arm_sample(self):
+        from g1_nav.arms.motion import ArmSample
+        data = self.data
+        orientation = Rotation.from_quat(data.qpos[[4, 5, 6, 3]])
+        grounded = set()
+        for item in data.contact[:data.ncon]:
+            if item.geom1 in self.floor_geoms:
+                grounded.add(self.model.geom_bodyid[item.geom2])
+            if item.geom2 in self.floor_geoms:
+                grounded.add(self.model.geom_bodyid[item.geom1])
+        return ArmSample(data.qpos[self.policy.qidx], data.qvel[self.policy.vidx], orientation.as_matrix(),
+                         data.qpos[:2].copy(), data.qvel[[0, 1, 5]], data.xpos[self.feet].copy(),
+                         np.array([foot in grounded for foot in self.feet]))
 
     def simulate(self,gui):
         renderer=None
@@ -305,8 +337,14 @@ class Simulation(Node):
                     # people fit within 400 callbacks/s at normal run speed.
                     for _ in range(2): rclpy.spin_once(self,timeout_sec=0.)
                 command=self.command if self.data.time-self.command_at<=.25 and self.data.time>=2. else np.zeros(3)
-                if step%20==0: self.policy.step(self.data,command)
-                self.policy.torque(self.data)
+                if step%20==0:
+                    if self.arms is not None:
+                        self.arm_command = self.arms.update(self.data.time, self.arm_sample(), not np.any(command))
+                    self.policy.step(self.data, command)
+                if self.arms is None:
+                    self.policy.torque(self.data)
+                else:
+                    self.policy.torque(self.data, self.arm_command)
                 for person in self.people.values():
                     if self.data.time-person['received']<=.3:
                         mid=person['mocap'];q=self.data.mocap_quat[mid]
@@ -343,6 +381,11 @@ class Simulation(Node):
                 elif delay<-.25:
                     next_wall=time.monotonic()  # Never burn unlimited CPU trying to catch up.
         finally:
+            if self.arms is not None and self.arms.active:
+                self.arms.terminal, self.arms.message = 'interrupted', '仿真会话结束'
+                self.arms.finish(publish=False)
+            if self.arms is not None:
+                self.arms.close_planner()
             if renderer:
                 stopped.set();renderer.join(timeout=3)
                 if renderer.is_alive(): renderer.terminate();renderer.join(timeout=2)
@@ -367,13 +410,14 @@ class Simulation(Node):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--cache',type=Path,required=True);parser.add_argument('--gui',action='store_true')
+    parser.add_argument('--arm-output-dir', type=Path)
     args,ros_args=parser.parse_known_args()
     from rclpy.signals import SignalHandlerOptions
     stopping=[False]
     def request_stop(*_):stopping[0]=True
     signal.signal(signal.SIGINT,request_stop);signal.signal(signal.SIGTERM,request_stop)
     rclpy.init(args=ros_args,signal_handler_options=SignalHandlerOptions.NO)
-    node=Simulation(args.cache,stopping)
+    node=Simulation(args.cache,stopping,args.arm_output_dir)
     try: node.simulate(args.gui)
     except TrialFailure:raise SystemExit(2)
     except KeyboardInterrupt: pass

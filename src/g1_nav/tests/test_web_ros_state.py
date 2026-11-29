@@ -23,6 +23,35 @@ except ImportError:
 
 @unittest.skipIf(DashboardBridge is None, 'ROS environment required')
 class DashboardSessionTest(unittest.TestCase):
+    def test_session_finish_waits_for_the_published_retraction_time(self):
+        clock = [0.]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def fresh(key, timeout):
+            if key == 'session':
+                return {'id': 'launch', 'mode': 'simulation'}
+            if key == 'arms':
+                remaining = max(0., 19.4 - rate * clock[0])
+                return {'session_id': 'launch', 'active': remaining > 0., 'stop_remaining_s': remaining}
+            if key == 'command':
+                return {'output': [0., 0., 0.]}
+
+        idle = SimpleNamespace(service_is_ready=lambda: False)
+        state = SimpleNamespace(lock=threading.RLock(), fresh=fresh, arm_action=Mock(),
+                                nav_cancel=idle, through_cancel=idle, preview_cancel=idle,
+                                navigation_busy=lambda: False)
+        for rate in (1., .5):
+            with self.subTest(rate=rate):
+                clock[0] = 0.
+                state.arm_action.reset_mock()
+                with patch('g1_nav.web.ros_bridge.time.monotonic', side_effect=lambda: clock[0]), \
+                     patch('g1_nav.web.ros_bridge.time.sleep', side_effect=advance):
+                    self.assertTrue(DashboardBridge.finish_goals(state, 'launch'))
+                state.arm_action.assert_called_once_with('stop', {'session_id': 'launch'})
+                self.assertGreaterEqual(clock[0], 19.4 / rate + 1.)
+
     def test_localization_seed_is_available_before_matching_and_uses_current_map(self):
         from builtin_interfaces.msg import Time
         state = SimpleNamespace(lock=threading.RLock(), operation=nullcontext,
@@ -54,7 +83,7 @@ class DashboardSessionTest(unittest.TestCase):
     def test_lifecycle_active_does_not_enable_actions_before_discovery(self):
         import threading
         samples = dict(session={'valid': True, 'id': 'current'}, localization={'state': 'matched'},
-                       command={'state': 'ready'}, active=True)
+                       command={'state': 'ready'}, active=True, arms={'session_id': 'current', 'active': True})
         state = SimpleNamespace(lock=threading.RLock(), parameters={'sensor_timeout': .4,
             'localization_timeout': 2.5}, fresh=lambda key, timeout: samples.get(key),
             robot_pose=lambda loc: {'x': 0., 'y': 0., 'yaw': 0.},

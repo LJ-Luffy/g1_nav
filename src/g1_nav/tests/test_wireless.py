@@ -1,4 +1,5 @@
 import io
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -138,7 +139,18 @@ class WirelessTests(unittest.TestCase):
             with patch.object(wireless, 'LOGS', Path(folder)), patch.object(wireless.subprocess, 'run') as run:
                 run.return_value.returncode = 0
                 config = dict(pc2='unitree@192.168.1.20', project='/home/unitree/g1_nav')
-                self.assertEqual(wireless.fetch(config, 'test_session'), 0)
+                evaluation = Path(folder) / 'test_session/pc2/evaluation'
+                for name, marker in (('nav', 'goals.csv'), ('arm', 'arm_summary.json'), ('old', None)):
+                    directory = evaluation / name
+                    directory.mkdir(parents=True)
+                    (directory / 'report.html').touch()
+                    if marker:
+                        (directory / marker).touch()
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(wireless.fetch(config, 'test_session'), 0)
+                self.assertIn(f'本机导航报告 {evaluation / "nav/report.html"}', output.getvalue())
+                self.assertIn(f'本机工位动作报告 {evaluation / "arm/report.html"}', output.getvalue())
+                self.assertIn(f'本机报告 {evaluation / "old/report.html"}', output.getvalue())
                 command = run.call_args.args[0]
                 self.assertNotIn('--delete', command)
                 self.assertIn('unitree@192.168.1.20:/home/unitree/g1_nav/logs/wireless/test_session/pc2/', command)

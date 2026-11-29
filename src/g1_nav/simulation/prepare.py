@@ -21,9 +21,11 @@ from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.simulation.maps import scene_signature, make_map, make_localization_map
 
 PROFILE = 'g1_29dof_rev_1_0'
+SIMULATED_GAIT = dict(heading_response_time=1.2, heading_min_translation=0.)
+GAIT_CONFIG = ('nav2.yaml', 'controller_server', 'ros__parameters', 'FollowPath')
 
 def compare_algorithm_config(reference, simulated, path=(), overrides=None):
-    """Reject hidden simulation tuning; only clock and resource paths may differ."""
+    """Audit the shared settings and record the explicit actuator profile."""
     overrides = [] if overrides is None else overrides
     allowed_paths = {'map_file', 'yaml_filename', 'database_path',
                      'default_nav_to_pose_bt_xml', 'default_nav_through_poses_bt_xml'}
@@ -48,6 +50,11 @@ def compare_algorithm_config(reference, simulated, path=(), overrides=None):
             raise ValueError('仿真与实机行为树内容不同：'+'.'.join(path))
         if reference != simulated:
             overrides.append(dict(parameter='.'.join(path), hardware=reference, simulation=simulated))
+        return 1
+    if path[:-1] == GAIT_CONFIG and path[-1] in SIMULATED_GAIT:
+        if simulated != SIMULATED_GAIT[path[-1]]:
+            raise ValueError('仿真步态参数与配置不符：'+'.'.join(path))
+        overrides.append(dict(parameter='.'.join(path), hardware=reference, simulation=simulated))
         return 1
     if isinstance(reference, list) and isinstance(simulated, list):
         if len(reference) != len(simulated):
@@ -91,7 +98,7 @@ def audit_configuration(cache, template, simulated_hardware):
 
 def prepare(scene_name='normal', pedestrians=True, localization='lio', task='navigation',
             map_source='slam', pedestrian_behavior='yielding', assets='auto',
-            test_case='none', viewer=False, doors='auto', door_seed=None):
+            test_case='none', viewer=False, doors='auto', door_seed=None, locomotion='unitree_29'):
     from ament_index_python.packages import get_package_share_directory
     if pedestrian_behavior not in ('crossing', 'yielding'):
         raise ValueError('pedestrian_behavior 只能为 crossing/yielding')
@@ -129,11 +136,18 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
                               'people_included': include_people, 'pedestrian_behavior': pedestrian_behavior,
                               'assets': 'chemlab' if instruments else 'builtin','test_case':test_case,
                               'asset_revision': instruments['revision'] if instruments else None}
-    from g1_nav.simulation.backends.locomotion import ASSETS, UNITREE_COMMIT, policy_assets
+    from g1_nav.simulation.backends.locomotion import ASSETS, CONTROLLERS, UNITREE_COMMIT, gr00t_assets, policy_assets
+    if locomotion not in CONTROLLERS:
+        raise ValueError(f'locomotion 可选 {"、".join(CONTROLLERS)}')
     _, policy = policy_assets()
     hardware['simulation']['joint_policy'] = dict(source='unitreerobotics/unitree_rl_mjlab',
         commit=UNITREE_COMMIT, sha256=json.loads((APP / 'simulation/assets/policy_assets.json').read_text())['policy.onnx']['sha256'],
         gait_phase='proportional below command norm 0.1; zero command remains standing')
+    if locomotion == 'gr00t_decoupled':
+        from g1_nav.simulation.backends.decoupled import SOURCE, REVISION
+        hardware['simulation']['joint_policy'] = dict(source=SOURCE, commit=REVISION, weights=gr00t_assets(),
+            command_modes=['balance', 'walk'], outputs=15, observations=516, rate_hz=50)
+    hardware['simulation']['locomotion'] = locomotion
     ranges = policy['commands']['base_velocity']['ranges']
     # Do not silently lower simulation limits: unsupported settings must be
     # explicit instead of producing a different planner than the real G1.
@@ -205,7 +219,7 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
     metadata = dict(scene=selected['name'], scene_signature=signature, task=task, cache=str(cache),
                     initial_pose=[0., 0., 0.] if task == 'mapping' else initial_pose,
                     map_source=map_source, truth_alignment=truth_alignment, map_construction=map_construction,
-                    people_included=include_people, backend='mujoco', map_name=selected['map_name'],
+                    people_included=include_people, backend='mujoco', locomotion=locomotion, map_name=selected['map_name'],
                     pedestrian_behavior=pedestrian_behavior,assets='chemlab' if instruments else 'builtin',
                     doors=door_states,runtime_scene_signature=scene_signature(world),
                     asset_revision=instruments['revision'] if instruments else None,test_case=test_case,
@@ -239,6 +253,10 @@ def prepare(scene_name='normal', pedestrians=True, localization='lio', task='nav
         elif isinstance(value, list):
             for item in value: simulation_time(item)
     simulation_time(nav)
+    follow = nav['controller_server']['ros__parameters']['FollowPath']
+    if follow['plugin'] == 'g1_navigation::G1HeadingController':
+        # The simulated gait has its own measured stopping response.
+        follow.update(SIMULATED_GAIT)
     # BT action-client helper nodes are created internally by Nav2; named
     # server parameters alone do not reach them. They must share /clock too.
     nav.setdefault('/**', {}).setdefault('ros__parameters', {})['use_sim_time'] = True

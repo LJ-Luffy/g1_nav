@@ -46,16 +46,19 @@ class Runtime:
     def options(self, values):
         if not isinstance(values, dict):
             raise ValueError('请选择启动设置')
-        allowed = {'scene', 'pedestrians', 'rviz', 'gui'} if self.simulation else {'enable_motion', 'rviz'}
+        allowed = {'scene', 'pedestrians', 'gui', 'locomotion'} if self.simulation else set()
         if set(values)-allowed:
             raise ValueError('启动设置包含不支持的选项')
         for key, value in values.items():
             if key == 'scene':
                 if value not in ('normal', 'complex', '305'):
                     raise ValueError('请选择普通、复杂或 305 场景')
+            elif key == 'locomotion':
+                if value not in ('unitree_29', 'gr00t_decoupled'):
+                    raise ValueError('请选择仿真控制器')
             elif type(value) is not bool:
                 raise ValueError(f'{key} 需要为开或关')
-        defaults = dict(scene='normal', pedestrians=True, rviz=False, gui=False) if self.simulation else dict(enable_motion=False, rviz=False)
+        defaults = dict(scene='normal', pedestrians=True, gui=False) if self.simulation else {}
         return {**defaults, **values}
 
     def begin(self, action, data):
@@ -78,7 +81,11 @@ class Runtime:
     def work(self, action, session, options):
         try:
             if action != 'start':
-                self.zero_confirmed = self.bridge.finish_goals(session['id'])
+                try:
+                    self.zero_confirmed = self.bridge.finish_goals(session['id'])
+                except (OSError, RuntimeError, ValueError):
+                    # The launch can still stop its command bridge if a ROS service has disappeared.
+                    self.zero_confirmed = False
                 finish_session(session['id'])
                 deadline = time.monotonic()+40.
                 while True:
@@ -98,7 +105,11 @@ class Runtime:
                         for key in ('doors', 'door_seed', 'map_source'):
                             options.pop(key, None)
                 command = ['bash', str(ROOT/'scripts/start.sh'), 'simulation' if self.simulation else 'navigation']
-                command += [f'{key}:={str(value).lower() if type(value) is bool else value}' for key, value in options.items()]
+                launch_options = {**options, 'rviz': False}
+                launch_options.pop('rviz_on_computer', None)
+                if not self.simulation:
+                    launch_options['enable_motion'] = True
+                command += [f'{key}:={str(value).lower() if type(value) is bool else value}' for key, value in launch_options.items()]
                 command += [f'evaluation_dir:={self.reports_dir}']
                 # Each launch writes its own log; its report has an independent exact directory.
                 folder = self.reports_dir / datetime.now().strftime('web_%Y%m%d_%H%M%S_%f')

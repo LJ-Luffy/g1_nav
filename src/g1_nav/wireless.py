@@ -238,7 +238,13 @@ def fetch(config, session):
     if code == 0:
         print('两端记录已保留：' + str(directory))
         for report in sorted((directory / 'pc2' / 'evaluation').glob('*/report.html')):
-            print('本机导航报告 ' + str(report))
+            if (report.parent / 'arm_summary.json').is_file():
+                label = '本机工位动作报告'
+            elif (report.parent / 'goals.csv').is_file():
+                label = '本机导航报告'
+            else:
+                label = '本机报告'
+            print(f'{label} {report}')
     else:
         print('日志取回未完成。PC2原记录保留，恢复网络后执行 wireless fetch ' + session)
     return code
@@ -295,7 +301,7 @@ def start(config, arguments):
     return code if code else copied
 
 
-def view(camera=False, mapping=False):
+def view(camera=False, mapping=False, directory=None):
     try:
         session = latest_session() if not mapping else None
     except FileNotFoundError:
@@ -304,7 +310,7 @@ def view(camera=False, mapping=False):
         # SSH-started mapping has no wireless navigation session to attach to.
         kind = 'mapping_view' if mapping else 'navigation_view'
         session = kind + '_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S') + '_' + uuid.uuid4().hex[:6]
-    directory = session_directory(session) / 'computer' / 'rviz' / uuid.uuid4().hex[:8]
+    directory = Path(directory) if directory else session_directory(session) / 'computer' / 'rviz' / uuid.uuid4().hex[:8]
     from g1_nav.configuration.common import dds_environment
     if not (ROOT / 'config/generated/cyclonedds_wireless.xml').is_file():
         raise ValueError('无线XML缺失，请先运行 bash scripts/start.sh wireless configure')
@@ -338,13 +344,16 @@ def main():
     p = sub.add_parser('view', help='本机打开RViz，不启动建图或导航')
     p.add_argument('--camera', action='store_true')
     p.add_argument('--mapping', action='store_true', help='查看PC2建图；不要求先运行wireless start')
+    p.add_argument('--output-dir', type=Path)
     p = sub.add_parser('fetch', help='补取PC2记录，默认最近一轮'); p.add_argument('session', nargs='?')
     args, extra = parser.parse_known_args()
     if extra and (args.command != 'start' or any(':=' not in a for a in extra)):
         parser.error('额外参数仅供start使用，格式如 enable_motion:=true')
-    if args.command == 'view': return view(args.camera, args.mapping)
+    if args.command == 'view': return view(args.camera, args.mapping, args.output_dir)
     config = load_settings()
-    if args.command == 'configure': configure(config); return 0
+    if args.command == 'configure':
+        configure(config)
+        return 0
     if args.command == 'fetch': return fetch(config, args.session or latest_session())
     return start(config, extra)
 

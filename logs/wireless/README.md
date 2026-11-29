@@ -1,6 +1,24 @@
 # 无线会话记录
 
-在自己的电脑、项目根目录使用 `bash scripts/start.sh wireless start`。在启动终端按 **Ctrl+C**，等待 PC2 结束导航并取回记录，打开终端给出的本机 `report.html` 路径。两端使用同一个会话目录名。
+网页操作先完成 [无线连接配置](../../docs/G1_PC2用户使用.md)，在 **PC2 宿主机终端**执行：
+
+```bash
+docker start g1-nav
+docker exec -it -w /home/unitree/g1_nav g1-nav \
+  bash scripts/start.sh web --host 192.168.1.20
+```
+
+自己的电脑浏览器打开 `http://192.168.1.20:8080`。机器人进入可行走状态后，点「启动导航」，发送目标即可行走。点「结束导航」后，浏览器自动下载本轮导航与手臂报告的 ZIP 到默认下载目录；原始 HTML、CSV 和手臂摘要同时保留在 PC2。可点「下载整轮报告」再次下载。退出网页服务用 PC2 启动终端的 Ctrl+C。[网页步骤](../../docs/G1_PC2用户使用.md#网页导航入口)
+
+终端启动导航、手动打开 RViz 均在**自己的电脑、项目根目录**执行：
+
+```bash
+bash scripts/start.sh wireless start enable_motion:=true
+# 另一个本机终端查看 RViz
+bash scripts/start.sh wireless view
+```
+
+在自己的电脑、项目根目录使用 `bash scripts/start.sh wireless start`。在启动终端按 **Ctrl+C**，等待 PC2 结束导航并取回记录。终端分别打印导航和工位动作报告的本机路径。两端使用同一个会话目录名。
 
 ```text
 logs/wireless/<会话>/

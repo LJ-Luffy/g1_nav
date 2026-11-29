@@ -47,6 +47,8 @@ def setup(context):
                 if dimensions else f"{scene['width']:g}×{scene['height']:g} m")
     localization = LaunchConfiguration('localization').perform(context)
     task = LaunchConfiguration('task').perform(context)
+    locomotion = LaunchConfiguration('locomotion').perform(context)
+    evaluation_dir = ROOT / Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
     people_arg=LaunchConfiguration('pedestrians').perform(context).lower()
     moving_people=(task!='mapping') if people_arg=='auto' else boolean(context,'pedestrians')
     moving_people=moving_people and bool(scene['people'])
@@ -70,7 +72,7 @@ def setup(context):
     cache, hardware, profile, urdf, geometry = prepare(
         scene_name=scene['name'], pedestrians=moving_people, localization=localization,
         task=task, map_source=map_source, pedestrian_behavior=pedestrian_behavior,
-        assets=assets, test_case=test_case, viewer=show_gui, doors=doors, door_seed=door_seed)
+        assets=assets, test_case=test_case, viewer=show_gui, doors=doors, door_seed=door_seed, locomotion=locomotion)
     metadata = json.loads((cache/'simulation.json').read_text())
     metadata['pedestrian_seed']=pedestrian_seed
     metadata['pedestrian_model']='primitive_person_and_mobile_robot' if scene['name']=='305' else 'primitive_lab_worker'
@@ -82,8 +84,9 @@ def setup(context):
     config = cache/'config/hardware.yaml'
     params = str(cache/'config/generated/nav2.yaml')
     graphics_env=rendering_environment()
+    arm_args = ['--arm-output-dir', str(evaluation_dir)] if task == 'navigation' and locomotion == 'gr00t_decoupled' else []
     server = ExecuteProcess(cmd=[str(ASSETS/'venv/bin/python3'),str(APP / 'simulation/backends/mujoco_bridge.py'),
-        '--cache',str(cache),*(['--gui'] if show_gui else []),
+        '--cache',str(cache),*(['--gui'] if show_gui else []),*arm_args,
         '--ros-args','-p','use_sim_time:=true'],output='screen',sigterm_timeout='8',
         additional_env=graphics_env)
     adapter = ExecuteProcess(cmd=['/usr/bin/python3', str(APP / 'simulation/bridge.py'),
@@ -144,7 +147,7 @@ def setup(context):
     session = LaunchSession('simulation',
         {key: LaunchConfiguration(key).perform(context) for key in
          ('scene', 'assets', 'pedestrians', 'pedestrian_behavior', 'pedestrian_seed',
-          'gui', 'rviz', 'map_source', 'localization', 'doors', 'door_seed')},
+          'gui', 'rviz', 'map_source', 'localization', 'doors', 'door_seed', 'locomotion')},
         boolean(context, 'evaluation'),
         lambda: context.asyncio_loop.call_soon_threadsafe(context.emit_event_sync,
             Shutdown(reason='网页结束导航并保存报告'))) if task == 'navigation' else None
@@ -187,8 +190,6 @@ def setup(context):
         actions.extend([viewer,RegisterEventHandler(OnProcessExit(target_action=viewer,
             on_exit=[EmitEvent(event=Shutdown(reason='RViz 窗口关闭'))]))])
     if boolean(context,'evaluation') and task == 'navigation':
-        evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
-        if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         actions.append(ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'evaluation/navigation_metrics.py'),
             '--config',str(config),'--mode','mujoco','--use-sim-time',
             '--output-dir',str(evaluation_dir),
@@ -208,6 +209,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('backend',default_value='mujoco',choices=['mujoco'],
                              description='MuJoCo 仿真，可省略此选项'),
+        DeclareLaunchArgument('locomotion', default_value='unitree_29', choices=['unitree_29', 'gr00t_decoupled'],
+                              description='默认 Unitree 29 关节；GR00T 用于工位动作'),
         DeclareLaunchArgument('scene',default_value='normal',
                              description='normal 普通120㎡；complex 复杂384㎡；305 实扫化学实验室'),
         DeclareLaunchArgument('task',default_value='navigation',description='navigation 导航；mapping 建图；walking 仅测试MuJoCo步态'),

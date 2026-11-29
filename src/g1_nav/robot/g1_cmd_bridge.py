@@ -2,12 +2,14 @@
 """检查Nav2速度、传感器时效和刹停轨迹；仅在启用运动时调用G1高层接口。"""
 import json
 import math
+import signal
 import threading
 import time
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from geometry_msgs.msg import Twist, TwistStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from nav_msgs.srv import GetPlan
@@ -501,6 +503,9 @@ class CommandBridge(Node):
             self.last_status = now
 
     def stop(self):
+        self.stop_velocity()
+
+    def stop_velocity(self):
         # 先停发送线程，再停车并释放锁；第二个进程不能与旧发送线程交叠。
         self.output_stop.set()
         for worker in (self.output_thread, self.mode_thread):
@@ -516,17 +521,31 @@ class CommandBridge(Node):
                 self.command_lock = None
 
 
-if __name__ == '__main__':
+def main():
     config, ros_args = read_config_argument()
-    rclpy.init(args=ros_args)
+    stopping = False
+
+    def request_stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, request_stop)
+    rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
     try:
         node = CommandBridge(config)
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+        while not stopping and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.05)
     finally:
         if node is not None:
-            try: node.stop()
-            finally: node.destroy_node()
-        if rclpy.ok(): rclpy.shutdown()
+            try:
+                node.stop()
+            finally:
+                node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

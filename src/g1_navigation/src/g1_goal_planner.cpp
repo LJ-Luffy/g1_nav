@@ -32,6 +32,7 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     if(type!="nav2_smac_planner/SmacPlanner2D"&&type!="nav2_navfn_planner/NavfnPlanner")
       throw std::runtime_error("Unsupported G1 route search");
     // This is the actual local planner footprint, including planning padding.
+    body_.clear();
     for(const auto& p:map_->getRobotFootprint())body_.emplace_back(p.x,p.y);
     if(body_.size()<3)throw std::runtime_error("G1 route footprint is missing");
     nav2_util::declare_parameter_if_not_declared(node,"escape_body_footprint",rclcpp::ParameterValue(std::string{}));
@@ -40,6 +41,7 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
     if(footprint.empty())physical=map_->getRobotFootprint();
     else if(!nav2_costmap_2d::makeFootprintFromString(footprint,physical))
       throw std::runtime_error("Invalid shared body footprint");
+    physical_.clear();
     for(const auto& p:physical)physical_.emplace_back(p.x,p.y);
     loader_=std::make_unique<pluginlib::ClassLoader<nav2_core::GlobalPlanner>>("nav2_core","nav2_core::GlobalPlanner");
     primary_=loader_->createUniqueInstance(type);primary_->configure(parent,name,tf,map);
@@ -144,6 +146,16 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
       const auto blocked=recovery::blockedTransit(grid,body_,points);
       if(blocked.empty()) {
+        const auto centered=recovery::centeredTransit(grid,points);
+        if(centered!=points&&recovery::blockedTransit(grid,body_,centered).empty()) {
+          for(size_t i=1;i+1<plan.poses.size();++i) {
+            auto& p=plan.poses[i].pose;
+            p.position.x=centered[i].first;p.position.y=centered[i].second;
+            const double yaw=std::atan2(centered[i+1].second-centered[i-1].second,
+                                        centered[i+1].first-centered[i-1].first);
+            p.orientation=tf2::toMsg(tf2::Quaternion(0.,0.,std::sin(yaw/2),std::cos(yaw/2)));
+          }
+        }
         plan.poses.insert(plan.poses.begin(),departure.begin(),departure.end());
         for(auto& pose:prefix)pose.header=plan.header;
         plan.poses.insert(plan.poses.begin(),prefix.begin(),prefix.end());

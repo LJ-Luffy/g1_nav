@@ -25,6 +25,7 @@ bash scripts/start.sh --help
 | `bash scripts/start.sh navigation enable_motion:=true` | 定位正常、机器人已进入可行走状态；允许实机行走 | 默认 `logs/evaluation/`；Ctrl+C并等待报告 |
 | `bash scripts/start.sh report` | 已有日常测试；重生成最近一次报告 | 更新该轮 `report.html`，保留CSV |
 | `bash scripts/start.sh report logs/evaluation/某次测试目录` | 重生成指定测试报告，也支持开发或无线报告路径 | 同上 |
+| `bash scripts/start.sh report --output-dir logs/development` | 重生成最近一次开发复测报告 | 更新开发目录中对应的 `report.html` |
 
 同一时间只运行一套实机建图或导航。地图导出选项见 [地图说明](../maps/README.md#保存与重新导出)，完整编译说明见 [build.md](../docs/build.md)。离线检查使用本机隔离 ROS 域85，仿真使用域84。
 
@@ -65,6 +66,16 @@ bash scripts/start.sh --help
 | `--repeat 3` | 1 | 将给定点名序列重复3轮 |
 | `--pause 5` | 2秒 | 每点成功后的停留时间 |
 | `--timeout 180` | 0 | 单点墙钟时限；0沿用导航等待策略 |
+
+## 工位动作
+
+导航空闲且机器人停稳后，在**运行导航的电脑、项目根目录**执行。PC2 在容器内执行。本机仿真在 `run`、`status` 或 `stop` 前加 `--simulation`。
+
+```bash
+bash scripts/start.sh arm-demo run tube_transfer  # 模拟取放试管并收臂
+```
+
+动作也可选 `single_reach`、`dual_reach`、`wrist_sweep`、`dual_grasp`、`hand_over`、`pipette`。`status` 查看状态，`stop` 收臂结束动作，导航继续运行。[工位动作说明](../src/g1_nav/arms/README.md)
 
 ## 上层程序调用
 

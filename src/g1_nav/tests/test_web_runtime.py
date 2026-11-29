@@ -72,6 +72,17 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(events, [('cancel','one'), ('finish','one')])
         self.assertTrue(runtime.zero_confirmed)
 
+    def test_unavailable_stop_service_does_not_prevent_launch_shutdown(self):
+        bridge = Mock(simulation=True)
+        bridge.finish_goals.side_effect = RuntimeError('等待工位动作接口')
+        runtime = Runtime(bridge, self.root)
+        with patch('g1_nav.web.runtime.active_session', return_value={'running': False}), \
+             patch('g1_nav.web.runtime.finish_session') as finish:
+            runtime.work('finish', {'id': 'one'}, None)
+        finish.assert_called_once_with('one')
+        self.assertFalse(runtime.zero_confirmed)
+        self.assertIsNone(runtime.error)
+
     def test_changing_scene_resets_only_the_scene_specific_launch_options(self):
         runtime = Runtime(Mock(simulation=True), self.root)
         previous = dict(scene='305', doors='random', door_seed='42', map_source='slam',
@@ -91,6 +102,33 @@ class SessionTest(unittest.TestCase):
                 self.assertIn('pedestrian_seed:=7', args)
                 for option in ('doors:=random', 'door_seed:=42', 'map_source:=slam'):
                     self.assertEqual(option in args, scene == '305')
+
+    def test_hardware_web_start_enables_motion_and_leaves_rviz_to_the_terminal(self):
+        runtime = Runtime(Mock(simulation=False), self.root)
+        with patch('g1_nav.web.runtime.active_session', return_value={'id': 'new', 'running': True}), \
+                patch('g1_nav.web.runtime.subprocess.run'), \
+                patch('g1_nav.web.runtime.subprocess.Popen') as launch:
+            runtime.work('start', {}, runtime.options({}))
+        self.assertIsNone(runtime.error)
+        args = launch.call_args.args[0]
+        self.assertIn('enable_motion:=true', args)
+        self.assertIn('rviz:=false', args)
+
+    def test_web_restart_enables_motion_after_an_existing_preview_only_session(self):
+        runtime = Runtime(Mock(simulation=False), self.root)
+        previous = {'enable_motion': False, 'rviz': True, 'rviz_on_computer': True, 'camera': False}
+        with patch('g1_nav.web.runtime.active_session', side_effect=[
+                {'id': 'old', 'running': False}, {'id': 'new', 'running': True}]), \
+                patch('g1_nav.web.runtime.finish_session'), \
+                patch('g1_nav.web.runtime.subprocess.run'), \
+                patch('g1_nav.web.runtime.subprocess.Popen') as launch:
+            runtime.work('restart', {'id': 'old', 'options': previous}, runtime.options({}))
+        self.assertIsNone(runtime.error)
+        args = launch.call_args.args[0]
+        self.assertIn('enable_motion:=true', args)
+        self.assertIn('rviz:=false', args)
+        self.assertIn('camera:=false', args)
+        self.assertFalse(any(arg.startswith('rviz_on_computer:=') for arg in args))
 
     def test_browser_cannot_pass_shell_commands_or_select_hardware_in_simulation(self):
         runtime=Runtime(Mock(simulation=True), self.root)

@@ -1,0 +1,50 @@
+# 单臂关节顺序：肩俯仰、肩横滚、肩偏航、肘、腕横滚、腕俯仰、腕偏航。
+# 增益单位 N·m/rad、N·m·s/rad。两侧使用同一组，仿真与 PC2 共用。
+kp: [60, 60, 50, 60, 20, 15, 15]
+kd: [2.0, 2.0, 1.8, 2.0, 0.9, 0.7, 0.7]
+gravity_scale: 1.0
+blend_seconds: 1.0         # 接管上肢
+release_hold_seconds: 0.25 # 收臂到位后保持起始姿势
+release_seconds: 2.0       # 交还上肢控制
+move_seconds: 3.0
+hold_seconds: 2.0
+max_joint_speed: 0.65       # rad/s
+max_joint_acceleration: 1.5 # rad/s²
+reach_right_deg: [-35, -12, 0, 50, 0, 0, 0]
+sweep_m: 0.06               # 右手腕沿躯干横向向外移动，保持腕部朝向。
+
+waist:
+  # 偏航、横滚、俯仰。以动作开始时的实测腰角为目标。
+  kp: [120, 120, 120]
+  kd: [3.0, 3.0, 3.0]
+  gravity_scale: 1.0
+
+tube_transfer:
+  # 起始躯干原点，X 向前、Y 向左、Z 向上。单位米。
+  pick_xyz: [0.390, -0.285, 0.090]
+  place_xyz: [0.390, -0.135, 0.090]
+  lift_m: 0.09
+  approach_m: 0.21          # 抬高后水平前伸的距离，退台时沿相同方向退出。
+  palm_roll_deg: -45
+  pause_seconds: 0.40
+  transfer_seconds: 3.0
+  max_joint_speed: 0.98
+  max_joint_acceleration: 1.9
+
+# 三套演练均使用起始躯干的水平坐标，长度单位为米。
+dual_grasp:
+  pick_xyz: [0.390, -0.025, 0.135]    # 箱体中心
+  place_xyz: [0.435, 0.055, 0.135]
+  width_m: 0.28
+  lift_m: 0.08
+
+hand_over:
+  center_xyz: [0.37, 0.0, 0.21]
+  grip_spacing_m: 0.16
+
+pipette:
+  points_xyz:
+    - [0.40, -0.275, 0.135]
+    - [0.40, -0.225, 0.135]
+    - [0.40, -0.175, 0.135]
+  lift_m: 0.065

@@ -108,6 +108,15 @@ class PlannerConfigurationTests(unittest.TestCase):
                         self.assertEqual(changed['nav2.yaml']['controller_server']['ros__parameters'][key],
                                          original['nav2.yaml']['controller_server']['ros__parameters'][key])
 
+    def test_hardware_approach_settings_reach_both_controller_wrappers(self):
+        for planner in ('mppi', 'rpp'):
+            hardware = copy.deepcopy(self.hardware)
+            hardware['navigation'].update(local_planner=planner, approach_response_time=.4,
+                                          minimum_approach_speed=.12)
+            _, follow = self.parameters(self.generated(hardware))
+            self.assertEqual(follow['heading_response_time'], .4)
+            self.assertEqual(follow['heading_min_translation'], .12)
+
     def test_inactive_planner_sections_do_not_change_effective_parameters(self):
         for global_planner, local_planner in (('smac_2d', 'mppi'), ('navfn', 'rpp')):
             with self.subTest(global_planner=global_planner, local_planner=local_planner):

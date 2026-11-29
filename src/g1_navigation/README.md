@@ -4,7 +4,7 @@
 
 | 实现 | 职责 |
 |---|---|
-| livox_cloud_converter | 点云转换、逐点自身过滤和运动补偿、地面及标障/清障观测 |
+| livox_cloud_converter | 点云转换、逐点自身过滤和运动补偿、近场回波确认、地面及标障/清障观测 |
 | gicp_localizer | 三维地图匹配、质量检查和map→odom定位 |
 | G1RoutePlanner | 包装Smac 2D/NavFn，矩形路线复核及绕路搜索 |
 | G1HeadingController | 衔接MPPI/RPP，受约束站位对齐、末段修正及刹停衔接 |
@@ -32,3 +32,5 @@ bash scripts/start.sh test
 - planners.xml、controllers.xml、critics.xml、behaviors.xml、costmap_layers.xml、rviz_tools.xml：插件注册，与对应实现配套维护。
 
 全局、局部地图默认均使用ConfirmedObstacleLayer；ReliableSimulationObstacleLayer仅为兼容保留。活动参数以生成的nav2.yaml为准，模块关系、算法和保护门槛见 [设计原理](../../设计原理.md)。
+
+近场回波检查覆盖弱信号和中等置信点；用真实连续观测确认新障碍，借用历史的边缘点保留原参考位置。规则与研究依据见 [回波置信度与近场支持](../../设计原理.md#回波置信度与近场支持)，对应回归在 [test_cloud_self_filter.cpp](test/test_cloud_self_filter.cpp)，由上面的 `test` 命令运行。

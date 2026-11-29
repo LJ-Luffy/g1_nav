@@ -20,6 +20,7 @@ import yaml
 ASSETS = Path.home()/'.cache/g1_nav/locomotion'
 UNITREE_COMMIT = '1425b15f73bd4095f0df53709d7c389c3eb9e790'
 REQUIREMENTS = ('numpy==1.24.4', 'onnxruntime==1.20.1', 'mujoco==3.2.7')
+CONTROLLERS = ('unitree_29', 'gr00t_decoupled')
 
 
 def policy_assets():
@@ -33,16 +34,39 @@ def policy_assets():
     return ASSETS, yaml.safe_load((ASSETS/'deploy.yaml').read_text())
 
 
-def install_assets():
+def download_assets(folder, manifest):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, info in manifest.items():
+        path = folder / name
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == info['sha256']:
+            continue
+        print('下载步态策略：' + name, flush=True)
+        with urllib.request.urlopen(info['url'], timeout=45) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != info['sha256']:
+            raise ValueError('下载校验失败：' + name)
+        temporary = path.with_suffix(path.suffix + '.part')
+        temporary.write_bytes(data)
+        temporary.replace(path)
+
+
+def gr00t_assets(install=False):
+    manifest = json.loads((APP / 'simulation/assets/gr00t_assets.json').read_text())
+    folder = ASSETS / 'gr00t_decoupled'
+    if install:
+        download_assets(folder, manifest)
+    for name, info in manifest.items():
+        path = folder / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != info['sha256']:
+            raise ValueError('先运行 bash scripts/start.sh simulation setup --controller gr00t_decoupled')
+    return {name: info['sha256'] for name, info in manifest.items() if name.endswith('.onnx')}
+
+
+def install_assets(controller='unitree_29'):
     """Explicit setup only; startup never downloads executable dependencies."""
-    ASSETS.mkdir(parents=True, exist_ok=True)
-    for name, info in json.loads((APP / 'simulation/assets/policy_assets.json').read_text()).items():
-        path = ASSETS/name
-        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == info['sha256']: continue
-        print('下载步态策略：'+name, flush=True)
-        data = urllib.request.urlopen(info['url'], timeout=45).read()
-        if hashlib.sha256(data).hexdigest() != info['sha256']: raise ValueError('下载校验失败：'+name)
-        temporary = path.with_suffix(path.suffix+'.part');temporary.write_bytes(data);temporary.replace(path)
+    download_assets(ASSETS, json.loads((APP / 'simulation/assets/policy_assets.json').read_text()))
+    if controller == 'gr00t_decoupled':
+        gr00t_assets(install=True)
     # ROS stays in the system environment; only simulator wheels go in this venv.
     # System pip is already available, so Ubuntu's ensurepip is not required.
     venv.create(ASSETS/'venv', system_site_packages=True, with_pip=False, symlinks=True)
@@ -261,6 +285,7 @@ class JointPolicy:
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--prepare',type=Path)
+    parser.add_argument('--controller', choices=CONTROLLERS, default='unitree_29')
     parser.add_argument('--with-viewer',action='store_true');args=parser.parse_args()
     if args.prepare: prepare_model(args.prepare,args.with_viewer)
-    else: install_assets()
+    else: install_assets(args.controller)

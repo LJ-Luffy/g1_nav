@@ -1,15 +1,18 @@
 """Serve the G1 dashboard and its browser-facing navigation API."""
 import argparse
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+from io import BytesIO
 import mimetypes
 import os
 from pathlib import Path
 import signal
 import threading
 import uuid
+from zipfile import ZipFile, ZIP_DEFLATED
 from urllib.parse import quote, unquote, urlsplit
 
 from g1_nav.paths import ROOT
@@ -20,7 +23,8 @@ from g1_nav.bringup.session import CACHE, read_json
 
 ASSETS = {'/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css'}
 REPORT_FILES = {'report.html': 'text/html', 'goals.csv': 'text/csv',
-                'trace.csv': 'text/csv', 'trace.csv.gz': 'application/gzip'}
+                'trace.csv': 'text/csv', 'trace.csv.gz': 'application/gzip',
+                'arm_summary.json': 'application/json'}
 DASHBOARD_POLICY = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 REPORT_POLICY = ("sandbox allow-scripts allow-downloads; default-src 'none'; "
                  "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:")
@@ -57,13 +61,13 @@ class DashboardServer(ThreadingHTTPServer):
         return [{'name': name, 'url': f'/reports/{quote(name, safe="")}/report.html'}
                 for name in sorted(found, reverse=True) if self.report(name)][:30]
 
-    def session_report(self, identifier, filename):
+    def session_report(self, identifier, filename, arms=False):
         try:
             identifier = uuid.UUID(hex=identifier).hex
         except ValueError:
             return None
-        record = read_json(CACHE / identifier / 'report.json')
-        if record.get('phase') != 'ready':
+        record = read_json(CACHE / identifier / ('arm_report.json' if arms else 'report.json'))
+        if not record or (not arms and record.get('phase') != 'ready'):
             return None
         folder = Path(record['directory']).resolve()
         artifact = folder / filename
@@ -71,6 +75,23 @@ class DashboardServer(ThreadingHTTPServer):
                 and artifact.is_file()):
             return artifact
         return None
+
+    def report_bundle(self, identifier):
+        report = self.session_report(identifier, 'report.html')
+        if report is None:
+            return None
+        folders = [report.parent]
+        for summary in report.parent.parent.glob('*/arm_summary.json'):
+            if (read_json(summary) or {}).get('session_id') == identifier:
+                folders.append(summary.parent)
+        output = BytesIO()
+        with ZipFile(output, 'w', compression=ZIP_DEFLATED) as archive:
+            for folder in folders:
+                for name in REPORT_FILES:
+                    path = folder / name
+                    if path.is_file():
+                        archive.write(path, f'{folder.name}/{name}')
+        return output.getvalue()
 
 
 class DashboardRequest(BaseHTTPRequestHandler):
@@ -106,6 +127,12 @@ class DashboardRequest(BaseHTTPRequestHandler):
         if self.authority() not in self.server.authorities:
             return self.error(HTTPStatus.BAD_REQUEST, '请使用服务终端显示的网址')
         path = urlsplit(self.path).path
+        if path.startswith('/session-bundle/') and path.endswith('.zip'):
+            identifier = path.removeprefix('/session-bundle/').removesuffix('.zip')
+            data = self.server.report_bundle(identifier)
+            if data is not None:
+                return self.respond(HTTPStatus.OK, data, 'application/zip', download=f'g1_report_{identifier}.zip')
+            return self.error(HTTPStatus.NOT_FOUND, '本轮报告尚未生成')
         if path == '/api/runtime':
             return self.json_response(HTTPStatus.OK, self.server.runtime.snapshot())
         if path == '/api/settings':
@@ -124,10 +151,10 @@ class DashboardRequest(BaseHTTPRequestHandler):
             content_type = mimetypes.guess_type(asset.name)[0]
             return self.file_response(asset, content_type, DASHBOARD_POLICY)
         parts = path.split('/')
-        if len(parts) == 4 and parts[1] in ('reports', 'session-reports') and parts[3] in REPORT_FILES:
+        if len(parts) == 4 and parts[1] in ('reports', 'session-reports', 'arm-reports') and parts[3] in REPORT_FILES:
             filename = parts[3]
             report = (self.server.report(unquote(parts[2]), filename) if parts[1] == 'reports'
-                      else self.server.session_report(parts[2], filename))
+                      else self.server.session_report(parts[2], filename, arms=parts[1] == 'arm-reports'))
             if report is not None:
                 download = filename if filename != 'report.html' else None
                 return self.file_response(report, REPORT_FILES[filename], REPORT_POLICY, download=download)
@@ -168,6 +195,9 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 return self.json_response(HTTPStatus.OK, result)
             if path == '/api/localize':
                 return self.json_response(HTTPStatus.OK, self.server.bridge.localize(self.body()))
+            if path in ('/api/arms/run', '/api/arms/stop'):
+                return self.json_response(HTTPStatus.OK,
+                    self.server.bridge.arm_action(path.rsplit('/', 1)[1], self.body()))
             if path not in ('/api/preview', '/api/start', '/api/cancel'):
                 return self.error(HTTPStatus.NOT_FOUND, '未找到操作')
             bridge = self.server.bridge
@@ -202,6 +232,29 @@ def ipv4(value):
     return str(address)
 
 
+def existing_dashboard(host, port, simulation):
+    """Recognize a running dashboard before creating another ROS bridge."""
+    if port == 0:
+        return False
+    connection = HTTPConnection(host, port, timeout=1.)
+    try:
+        connection.request('GET', '/api/runtime')
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        state = json.loads(response.read())
+    except (OSError, HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
+    if not isinstance(state, dict) or not {'simulation', 'session', 'can_start'} <= state.keys():
+        return False
+    if state['simulation'] is not simulation:
+        mode = '仿真' if state['simulation'] else '实机'
+        raise ValueError(f'http://{host}:{port} 已运行{mode}网页；另一种模式请使用 --port 8081')
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description='打开 G1 地图、速度诊断和导航任务网页')
     parser.add_argument('--simulation', action='store_true', help='连接本机 MuJoCo 导航')
@@ -212,6 +265,13 @@ def main():
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error('--port 需要在 0～65535 之间')
+    try:
+        if existing_dashboard(args.host, args.port, args.simulation):
+            print(f'网页已在运行：http://{args.host}:{args.port}', flush=True)
+            print('直接打开该网址即可，沿用已有服务的启动设置。', flush=True)
+            return
+    except ValueError as error:
+        parser.exit(1, str(error) + '\n')
 
     from ament_index_python.packages import get_package_share_directory
     import rclpy

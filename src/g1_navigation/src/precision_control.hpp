@@ -52,7 +52,7 @@ struct IneffectiveCommandWindow {
   void reset() {window.reset();have_anchor=used=false;}
   bool update(double now,const std::array<double,3>& pose,
       const std::array<double,3>& requested,const std::array<double,3>& measured,
-      bool tracking,bool near_goal=false) {
+      bool tracking,bool near_goal=false,double weak_speed=.06,double dwell=2.) {
     if(!tracking||!std::isfinite(now)) {reset();return false;}
     for(const auto& values:{pose,requested,measured})
       for(double v:values)if(!std::isfinite(v)){reset();return false;}
@@ -65,10 +65,10 @@ struct IneffectiveCommandWindow {
     const double speed=std::hypot(requested[0],requested[1]);
     // Two weak lateral/forward components can add up to more than .06 m/s
     // at a goal without producing a step. Trust the measured response here.
-    const bool ineffective=(near_goal||(speed<=.06&&std::abs(requested[2])<=.08))&&
+    const bool ineffective=(near_goal||(speed<=weak_speed&&std::abs(requested[2])<=.08))&&
         (speed>.005||std::abs(requested[2])>.01)&&
         std::hypot(measured[0],measured[1])<.02&&std::abs(measured[2])<.05;
-    if(window.update(ineffective,now,2.)&&!used){used=true;return true;}
+    if(window.update(ineffective,now,dwell)&&!used){used=true;return true;}
     return false;
   }
 };

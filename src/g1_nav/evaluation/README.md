@@ -8,7 +8,7 @@
 | [recording.py](recording.py) | 状态订阅、目标关联、采样和异步CSV记录 |
 | [schema.py](schema.py) | CSV字段、状态名称和输出默认值 |
 | [metrics.py](metrics.py) | 到达核验、统计、失败证据及数据读取 |
-| [report.py](report.py) | 关键指标、目标表、单张轨迹图和折叠明细 |
+| [report.py](report.py) | 关键指标、目标表、完整地图上的轨迹图和折叠明细 |
 | [templates/](templates/README.md) | 公共页面样式、统计说明及交互脚本 |
 
 导航和仿真默认自动记录，启动终端Ctrl+C后等待报告。手动重生成在**自己的电脑或记录所在机器、项目根目录**执行：

@@ -2,6 +2,8 @@
 
 PC2运行建图和导航，自己的电脑负责操作和显示。以下项目目录均为 `~/g1_nav`，示例无线IP为 **PC2：192.168.1.20，自己电脑：192.168.1.22**，使用时换成现场地址。PC2安装步骤见[部署说明](G1_PC2无线导航部署.md)。
 
+[终端启动](#从自己电脑启动) · [网页导航](#网页导航入口) · [工位动作](#测试手臂) · [结束导航](#结束导航) · [建图](#5-建图和切换地图) · [报告与日志](#7-查看记录)
+
 ## 执行命令前
 
 本指南会用到三个环境，按每段标注执行：
@@ -107,15 +109,19 @@ bash scripts/start.sh wireless configure
 
 ### 从自己电脑启动
 
-在**自己电脑终端A、项目目录**执行：
+在**自己电脑终端 A、`~/g1_nav`**执行。
 
 ```bash
 bash scripts/start.sh wireless start enable_motion:=true
 ```
 
-这会通过SSH启动PC2导航，收到目标后机器人会行走。导航进程在PC2容器内运行，默认不开相机和PC2端RViz，并保存两端记录。终端A保持连接。
+这会通过 SSH 启动 PC2 导航，收到目标后机器人会行走。导航进程在 PC2 容器内运行，默认关闭相机和 PC2 端 RViz。两端保存本轮记录，终端 A 保持连接。
 
-只检查雷达、定位和规划时，用 `bash scripts/start.sh wireless start`，默认 `enable_motion:=false`，不发送实机行走速度。
+只检查雷达、定位和规划时，用下面的命令启动。默认 `enable_motion:=false`。
+
+```bash
+bash scripts/start.sh wireless start
+```
 
 #### 可选：打开RViz
 
@@ -129,9 +135,7 @@ bash scripts/start.sh wireless view
 
 ### 网页导航入口
 
-网页服务运行在 PC2 的 `g1-nav` 容器，自己的电脑通过 PC2 的 Wi-Fi 地址访问。服务可接入当前导航，也可从页面启动新一轮。
-
-在 **PC2 宿主机终端、`~/g1_nav`**执行，示例 IP 换成 PC2 的 Wi-Fi 地址。
+完成无线配置后，在 **PC2 宿主机终端**执行：
 
 ```bash
 docker start g1-nav
@@ -139,9 +143,21 @@ docker exec -it -w /home/unitree/g1_nav g1-nav \
   bash scripts/start.sh web --host 192.168.1.20
 ```
 
-在**自己的电脑浏览器**打开 `http://192.168.1.20:8080`。默认拟运行，机器人进入原厂行走状态后可勾选「允许实机行走」再启动。地图中选点并拖出目标朝向，点「预览路线」查看规划，点「开始导航」执行。
+保持 PC2 终端运行，在**自己的电脑浏览器**打开 `http://192.168.1.20:8080`。若网页服务已经启动，重复执行命令会显示已有网址。
 
-初始定位、点位保存及访问范围见[网页说明](../src/g1_nav/web/README.md)。网页服务用该终端 `Ctrl+C` 退出；结束导航使用下方说明的页面按钮。
+1. 已有导航时直接接入。开启新一轮时，机器人进入可行走的状态后，在导航控制页下方的「地图与设置」选好地图，点「启动导航」。发送目标后机器人即可行走。
+2. 需要校正定位时，在地图上选机器人实际位置、拖出朝向，展开「设置机器人位置」提交。等待定位匹配。
+3. 在地图上选目标并拖出朝向，点「预览路线」查看规划，再点「开始导航」执行。「保存选点」只保存标定点。
+4. 做工位测试时，使用原厂常规运控。在「工位动作测试」选动作，点「开始测试」启动独立 demo。可与导航同时运行。点「停止测试」收臂，动作结束后点「查看动作报告」。
+5. 点「结束导航 · 保存报告」后，浏览器自动下载包含本轮导航和全部手臂报告的 ZIP。原始记录仍保存在 PC2。详见 [结束导航](#结束导航)。
+
+需要 RViz 时，在**自己的电脑、项目根目录**另开终端执行：
+
+```bash
+bash scripts/start.sh wireless view
+```
+
+RViz 终端按 Ctrl+C 关闭显示，PC2 导航继续运行。
 
 ### 通过SSH在PC2启动
 
@@ -168,9 +184,44 @@ source scripts/env.sh navigation
 rviz2 -d config/rviz/navigation.rviz
 ```
 
+### 测试手臂
+
+使用 G1 原厂常规运控（FSM 500/501），选择留有伸臂空间的位置。可在网页「工位动作测试」启动独立 demo，支持与导航并行，或在**自己的电脑另开终端**进入 PC2 的 `g1-nav` 容器。
+
+```bash
+ssh -t unitree@192.168.1.20 \
+  'docker exec -it -w /home/unitree/g1_nav g1-nav bash'
+```
+
+在**容器内、`/home/unitree/g1_nav`**执行，下面的动作任选一条。
+
+```bash
+bash scripts/start.sh arm-demo run single_reach   # 右臂前伸
+# bash scripts/start.sh arm-demo run dual_reach   # 双臂前伸
+# bash scripts/start.sh arm-demo run wrist_sweep  # 右腕前伸后横移
+# bash scripts/start.sh arm-demo run tube_transfer  # 试管取放演练
+# bash scripts/start.sh arm-demo run dual_grasp  # 双臂夹抱取放
+# bash scripts/start.sh arm-demo run hand_over   # 双手交接
+# bash scripts/start.sh arm-demo run pipette     # 移液点样
+```
+
+另开一个容器终端可查看动作状态。
+
+```bash
+bash scripts/start.sh arm-demo status
+```
+
+提前结束时，在动作终端按 **Ctrl+C**，或在另一容器终端执行下面的命令。机器人收臂、短暂停稳并交还上肢控制后，同一轮导航可继续使用。
+
+```bash
+bash scripts/start.sh arm-demo stop
+```
+
+测试期间保持起始腰姿，动作报告可查看腰部最大偏离。工位演练用空手完成，取放点随站位和台面高度设置。双臂、腰部增益和动作设置在下次启动 demo 时生效。[PC2 参数文件](../config/arms.yaml) · [动作与站位说明](../src/g1_nav/arms/README.md)
+
 ### 结束导航
 
-网页操作时，点「结束导航 · 保存报告」，等待生成后点「查看本次报告」。关闭浏览器标签页后，当前导航继续运行。
+网页操作时，点「结束导航 · 保存报告」。报告生成后自动下载 `g1_report_<会话ID>.zip`，包含本轮导航和所有手臂动作的原始报告与采样文件，保存到浏览器默认下载目录。可点「下载整轮报告」再次下载；等电脑收到报告后再关闭机器人。关闭浏览器标签页后，当前导航继续运行。退出网页服务用 PC2 的启动终端 **Ctrl+C**。
 
 命令启动时，在启动导航的终端按 **Ctrl+C**，等待退出和报告生成。无线断开或关闭RViz不等于取消目标，PC2可能继续执行；需要停止导航时使用其启动终端。用 `wireless start` 启动时会自动取回记录，看到“两端记录已保留”后即可关机。关闭RViz只关闭显示；紧急停车使用现场遥控器。
 
@@ -365,7 +416,9 @@ Ctrl+C结束。bag保存在执行录制的电脑上；导航记录默认只保�
 
 ## 7. 查看记录
 
-`wireless start` 结束并取回记录后，直接打开终端给出的本机 `report.html` 路径。报告及 `goals.csv`、`trace.csv.gz` 在 `logs/wireless/本轮目录/pc2/evaluation/测试目录/`，控制台和 ROS 日志集中在该会话的 `pc2/diagnostics.tar.gz`。两端项目同步更新后，新会话采用此归档方式。文件和补取说明见[无线会话记录](../logs/wireless/README.md)。
+从网页启动的导航原始记录保存在 PC2 项目的 `logs/evaluation/`；结束导航后，导航和手臂报告打包下载到电脑的浏览器下载目录。导航报告点「查看本次报告」，工位动作完成后点「查看动作报告」。
+
+用 `wireless start` 启动时，结束后会取回记录并打印本机 `report.html` 路径。导航和工位动作报告都在 `logs/wireless/<本轮目录>/pc2/evaluation/`，控制台和 ROS 日志在该会话的 `pc2/diagnostics.tar.gz`。[无线会话记录](../logs/wireless/README.md)
 
 记录没有取回时，在**自己电脑、项目目录**补取：
 

@@ -28,9 +28,9 @@
 #include <tf2_ros/transform_listener.h>
 
 namespace {
-// A signal-five return in the recorded near-body pair needed confirmation
-// too. Supported dark surfaces still pass immediately.
-constexpr uint8_t near_field_weak_signal=5;
+// Both passes through the door contained isolated Tag=0 returns with signal
+// 6 or 7. Treat those as uncertain near the body, too.
+constexpr uint8_t near_field_weak_signal=7;
 // Keep genuine obstacles outside the configured standing footprint.
 bool inside_footprint(double x, double y, const std::vector<double>& polygon) {
   bool inside = false;
@@ -156,6 +156,13 @@ struct NavigationFilter {
 
 enum class NavigationCloud { All, Marking, Clearing };
 
+double near_body_range(const livox_ros_driver2::msg::CustomPoint& p,const NavigationFilter* filter) {
+  const tf2::Vector3 sensor(p.x,p.y,p.z);
+  if(!filter)return sensor.length();
+  const auto body=filter->sensor_to_core.value_or(filter->sensor_to_base)*sensor;
+  return std::hypot(body.x(),body.y());
+}
+
 bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
                  double fraction,double /*height*/) {
   // Test the body at the instant of the return, BEFORE ego-motion deskew.
@@ -178,7 +185,8 @@ bool self_return(const NavigationFilter& filter,const tf2::Vector3& sensor,
 // and glue points (0..1). Low/reserved in ANY group invalidates the whole ray.
 // Keep a normal thin chair leg immediately. A medium-confidence return needs
 // spatial support in THIS scan: a normal return or three distinct other
-// returns within 5 cm. No waiting across scans and no enlarged blind radius.
+// returns within 5 cm. NearFieldSupport then checks cross-scan evidence for
+// uncertain near returns.
 // Reject the whole unsupported measurement: it cannot clear space either.
 std::vector<uint8_t> navigation_return_mask(
     const livox_ros_driver2::msg::CustomMsg& input, double min_range, double max_range,
@@ -223,16 +231,12 @@ std::vector<uint8_t> navigation_return_mask(
       if (size_t(j) == at || !external[j]) continue;
       const auto& p = input.points[originals[j]];
       if ((p.tag & 0x3f) == 0) {
-        // Near-field weak signals still need independent confirmation below.
-        // It cannot first authorize ambiguous neighbours which then authorize
-        // that same weak point. This is not an additional rejection of Tag=0.
-        const double squared=double(p.x)*p.x+double(p.y)*p.y+double(p.z)*p.z;
-        if(p.reflectivity<=near_field_weak_signal && squared<tracking_min_range*tracking_min_range)continue;
-        normal = true; break;
+        if(p.reflectivity>near_field_weak_signal || near_body_range(p,filter)>=tracking_min_range) {
+          normal = true; break;
+        }
       }
-      // A low-confidence rain/dust/glue classification cannot vouch for
-      // another weak return. Keep the raw branch's legacy policy separate.
-      if ((p.tag & 0x03) >= 2 || ((p.tag >> 2) & 0x03) >= 2) continue;
+      // Weak near returns contribute to a cluster, not an immediate normal
+      // anchor. NearFieldSupport confirms that cluster across scans.
       const auto& aligned=(*cloud)[j];
       const tf2::Vector3 point(aligned.x,aligned.y,aligned.z);
       // Repeated copies of a single return do not establish a surface.
@@ -248,9 +252,10 @@ std::vector<uint8_t> navigation_return_mask(
 
 // Tag=0 alone does not establish a reliable surface. In the recorded chair
 // cases, isolated weak points and low-signal pairs created near-body obstacles.
-// Apply the PCL radius-neighbour principle only to these very weak returns
-// inside the existing tracking crop. Real supported dark surfaces pass in
-// this scan; a new isolated dark point needs three consecutive observations.
+// Apply neighbourhood support to weak or medium-confidence near returns.
+// A normal-confidence, normal-strength neighbour confirms a surface immediately.
+// Uncertain clusters need a second scan; isolated weak points need three.
+// A cluster in one scan cannot confirm its own echoes.
 // Work in odom using the measured per-return trajectory, never
 // sensor coordinates that move with the robot. No old points are republished.
 class NearFieldSupport {
@@ -273,7 +278,7 @@ class NearFieldSupport {
     for(size_t i=0;i<input.points.size();++i) {
       if(!filter.valid_returns[i])continue;
       const auto& p=input.points[i];const tf2::Vector3 sensor(p.x,p.y,p.z);
-      const double range=sensor.length();
+      const double range=near_body_range(p,&filter);
       if(range>tracking_min_range+spatial_radius_)continue;
       const double f=filter.scan_duration_ns?double(p.offset_time)/filter.scan_duration_ns:0.;
       const auto aligned=filter.motion.at(f)*sensor;
@@ -291,10 +296,12 @@ class NearFieldSupport {
       const auto contact=filter.sensor_to_core.value_or(filter.sensor_to_base)*sensor;
       if(inside_core(contact.x(),contact.y(),filter.footprint,filter.self_padding))continue;
       const auto world=filter.motion.end_in_odom*aligned;
-      if(p.reflectivity<=near_field_weak_signal && range<tracking_min_range)candidates.push_back(cloud->size());
+      if(range<tracking_min_range && (p.reflectivity<=near_field_weak_signal || (p.tag&0x3f)!=0))
+        candidates.push_back(cloud->size());
       cloud->emplace_back(world.x(),world.y(),world.z());originals.push_back(i);
     }
     stats.candidates=candidates.size();
+    auto references=*cloud;
     if(!candidates.empty()) {
       pcl::KdTreeFLANN<pcl::PointXYZ> spatial;spatial.setInputCloud(cloud);
       auto previous=pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
@@ -306,9 +313,11 @@ class NearFieldSupport {
       const double consecutive_gap=std::min(window_,1.5*period);
       for(const auto& frame:history_)*previous+=*frame.confirmed;
       const bool consecutive=!history_.empty()&&now-history_.back().stamp<=consecutive_gap;
-      if(consecutive)*previous+=*history_.back().twice;
       pcl::KdTreeFLANN<pcl::PointXYZ> temporal;
       if(!previous->empty())temporal.setInputCloud(previous);
+      pcl::KdTreeFLANN<pcl::PointXYZ> repeated;
+      const bool has_twice=consecutive&&!history_.back().twice->empty();
+      if(has_twice)repeated.setInputCloud(history_.back().twice);
       pcl::KdTreeFLANN<pcl::PointXYZ> pending;
       if(consecutive&&!history_.back().points->empty())pending.setInputCloud(history_.back().points);
       std::vector<int> neighbours;std::vector<float> distances;
@@ -318,33 +327,57 @@ class NearFieldSupport {
         for(size_t n=0;n<neighbours.size();++n) {
           if(size_t(neighbours[n])==at || distances[n]<1e-6f)continue;
           const auto& p=input.points[originals[neighbours[n]]];
-          if(p.reflectivity>near_field_weak_signal){supported=true;break;}
+          if(p.reflectivity>near_field_weak_signal && (p.tag&0x3f)==0){supported=true;break;}
+          if(weak_neighbours.size()>=3)continue;
           const auto& q=(*cloud)[neighbours[n]];const tf2::Vector3 point(q.x,q.y,q.z);
           if(std::none_of(weak_neighbours.begin(),weak_neighbours.end(),[&](const auto& other){
               return (point-other).length2()<1e-6;
             }))weak_neighbours.push_back(point);
-          if(weak_neighbours.size()>=3){supported=true;break;}
+        }
+        // Permit motion of a dark surface between scans (up to 0.8 m/s at
+        // 10 Hz). This is evidence matching, not expansion of marked cells.
+        if(!supported && weak_neighbours.size()>=3 && consecutive && !history_.back().points->empty()) {
+          pending.radiusSearch((*cloud)[at],std::min(.08,period*.8),neighbours,distances);
+          std::vector<tf2::Vector3> independent;
+          for(int index:neighbours) {
+            const auto& p=(*history_.back().points)[index];const tf2::Vector3 point(p.x,p.y,p.z);
+            if(std::none_of(independent.begin(),independent.end(),[&](const auto& other){
+                return (point-other).length2()<1e-6;
+              }))independent.push_back(point);
+            if(independent.size()>=3){supported=true;break;}
+          }
         }
         if(supported)++stats.spatial;
-        else if(!previous->empty() && temporal.radiusSearch(
+        else if(has_twice && repeated.radiusSearch(
             (*cloud)[at],temporal_radius_,neighbours,distances,1)>0) {
           supported=true;++stats.temporal;
         }
+        else if(!previous->empty() && temporal.radiusSearch(
+            (*cloud)[at],temporal_radius_,neighbours,distances,1)>0) {
+          supported=true;++stats.temporal;
+          // A return borrowing an existing surface keeps THAT reference's
+          // position: successive boundary points cannot walk it into free space.
+          references[at]=(*previous)[neighbours.front()];
+        }
+        // Count actual uncertain observations even when an existing surface
+        // already supports this return. A normal neighbour is a spatial anchor,
+        // not a previous observation of the uncertain point itself.
+        if(consecutive&&!history_.back().points->empty()&&pending.radiusSearch(
+            (*cloud)[at],temporal_radius_,neighbours,distances,1)>0)
+          twice->push_back((*cloud)[at]);
         if(!supported) {
-          if(consecutive&&!history_.back().points->empty()&&pending.radiusSearch(
-              (*cloud)[at],temporal_radius_,neighbours,distances,1)>0)
-            twice->push_back((*cloud)[at]);
           filter.valid_returns[originals[at]]=0;++stats.rejected;
         }
       }
     }
-    // Keep original eligible measurements, including a first unconfirmed dark
-    // point. Independent consecutive observations may validate it. Copies within
-    // one scan and duplicate timestamps cannot confirm themselves.
+    // Track uncertain measurements separately from confirmed surface references.
+    // Only current measurements are published; these clouds provide evidence.
     auto confirmed=pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
     for(size_t i=0;i<cloud->size();++i)if(filter.valid_returns[originals[i]])
-      confirmed->push_back((*cloud)[i]);
-    history_.push_back({now,cloud,confirmed,twice});
+      confirmed->push_back(references[i]);
+    auto uncertain=pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
+    for(size_t at:candidates)uncertain->push_back((*cloud)[at]);
+    history_.push_back({now,uncertain,confirmed,twice});
     while(history_.size()>8)history_.pop_front();
     return stats;
   }
@@ -762,6 +795,11 @@ class LivoxCloudConverter final : public rclcpp::Node {
                     self_bounds_.size(), filter_.self_padding);
       }
       max_cloud_age_ = declare_parameter("max_navigation_cloud_age", 0.4);
+      // Confirmation follows distance to the robot in XY. The mapping
+      // blind range describes a different geometric quantity.
+      near_support_range_ = declare_parameter("near_body_support_range", .8);
+      if(!std::isfinite(near_support_range_)||near_support_range_<=0)
+        throw std::runtime_error("near_body_support_range must be positive");
       if (!std::isfinite(max_cloud_age_) || max_cloud_age_ <= 0) {
         throw std::runtime_error("max_navigation_cloud_age must be positive");
       }
@@ -996,13 +1034,13 @@ class LivoxCloudConverter final : public rclcpp::Node {
       std::string failure;
       const int64_t covered=rclcpp::Time(filter_.motion.stamp).nanoseconds()-
           rclcpp::Time(input.header.stamp).nanoseconds();
-      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_, covered,&filter_,min_range_);
+      filter_.valid_returns = navigation_return_mask(input, navigation_min_range_, max_range_, covered,&filter_,near_support_range_);
       const size_t weak_rejected = std::count(filter_.valid_returns.begin(), filter_.valid_returns.end(), uint8_t(0));
       auto aligned=make_cloud(input,navigation_min_range_,max_range_,&filter_,NavigationCloud::All);
       if (!fit_ground(*aligned, filter_, support, &failure)) {
         throw std::runtime_error(failure);
       }
-      const auto near=near_field_support_.apply(input,filter_,min_range_);
+      const auto near=near_field_support_.apply(input,filter_,near_support_range_);
       const double diagnostic_time=now().seconds();
       if(diagnostic_time<last_near_evidence_ || diagnostic_time-last_near_evidence_>=10.) {
         const auto evidence=near_return_evidence(input,filter_);
@@ -1057,6 +1095,7 @@ class LivoxCloudConverter final : public rclcpp::Node {
   }
 
   double min_range_, navigation_min_range_, max_range_;
+  double near_support_range_=.8;
   bool navigation_filter_;
   double max_cloud_age_ = 0.4;
   NavigationFilter filter_;

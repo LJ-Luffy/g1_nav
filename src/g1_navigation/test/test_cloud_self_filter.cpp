@@ -28,7 +28,7 @@ TEST(ScanReference, UnsupportedTailCannotMarkClearOrSupportAnotherPoint) {
   auto scan=livox_ros_driver2::msg::CustomMsg();scan.header.stamp.sec=10;
   for(uint32_t offset:{90000000u,97719000u,99000000u,100000000u}) {
     livox_ros_driver2::msg::CustomPoint p;p.x=.35;p.y=float(offset)*1e-10;p.z=.2;
-    p.offset_time=offset;p.reflectivity=6;scan.points.push_back(p);
+    p.offset_time=offset;p.reflectivity=8;scan.points.push_back(p);
   }
   auto f=nearFilter(10.097719);f.scan_duration_ns=100000000;
   f.valid_returns=navigation_return_mask(scan,.2,12.,97719000);
@@ -98,10 +98,18 @@ TEST(NearFieldSupport, IsolatedTagZeroWeakReturnNeitherMarksNorInventsFreeSpace)
   EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u); // Mapping input is independent.
 }
 TEST(NearFieldSupport, BrightThinObjectAndMoreDistantDarkObjectAreImmediate) {
-  auto scan=darkPoint(.35,0,0,6);scan.points.push_back(darkPoint(.6).points.front());
+  auto scan=darkPoint(.35,0,0,8);scan.points.push_back(darkPoint(.6).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).candidates,0u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1}));
+}
+TEST(NearFieldSupport, RecordedSignalSixAndSevenDoorSpecklesNeedConfirmation) {
+  for(const auto& point:{darkPoint(.226f,.406f,.074f,7),darkPoint(.212f,.408f,.032f,6)}) {
+    auto f=nearFilter(10.);validMask(point,f);NearFieldSupport support;
+    EXPECT_EQ(support.apply(point,f,.8).rejected,1u);
+    EXPECT_EQ(make_cloud(point,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+    EXPECT_EQ(make_cloud(point,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+  }
 }
 TEST(NearFieldSupport, RecordedWeakPairCannotEstablishANearBodyObstacle) {
   // Two sampled returns at 1795006965.944 are only 3.3 cm apart. Signal 5
@@ -112,6 +120,31 @@ TEST(NearFieldSupport, RecordedWeakPairCannotEstablishANearBodyObstacle) {
   EXPECT_EQ(support.apply(scan,f,.5).rejected,2u);
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+}
+TEST(NearFieldSupport, RecordedUpperBodyEchoUsesHorizontalDistanceRatherThanMappingBlindRange) {
+  // Live MID-360 return: sensor range 0.536 m, but only 0.40 m from the
+  // robot centre in XY. It previously bypassed the 0.5 m spherical gate.
+  auto scan=darkPoint(.116f,-.387f,.352f,3);auto f=nearFilter(40.);
+  tf2::Quaternion q;q.setRPY(M_PI,0.,0.);
+  f.sensor_to_base=tf2::Transform(q,{-.02,0.,1.265});
+  f.sensor_to_core=f.sensor_to_base;
+  validMask(scan,f);NearFieldSupport support;
+  EXPECT_GT(tf2::Vector3(.116,-.387,.352).length(),.5);
+  EXPECT_LT(near_body_range(scan.points[0],&f),.5);
+  EXPECT_EQ(support.apply(scan,f,.8).rejected,1u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.5,12.)->width,1u);
+}
+TEST(NearFieldSupport, ExtendedNearBodyRegionRetainsARealDarkSurfaceAcrossScans) {
+  auto scan=darkPoint(.65f,0.f,.40f,4);
+  for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.65f,y,.40f,4).points.front());
+  NearFieldSupport support;
+  auto f=nearFilter(40.);validMask(scan,f);
+  EXPECT_EQ(support.apply(scan,f,.8).rejected,4u);
+  f=nearFilter(40.1);validMask(scan,f);
+  EXPECT_EQ(support.apply(scan,f,.8).spatial,4u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,4u);
 }
 TEST(NearFieldSupport, IsolatedSignalFourNeedsIndependentSupportWithoutChangingMapping) {
   auto scan=darkPoint(.35,0.,.2,4);NearFieldSupport support;
@@ -125,15 +158,17 @@ TEST(NearFieldSupport, IsolatedSignalFourNeedsIndependentSupportWithoutChangingM
     EXPECT_EQ(make_cloud(scan,.2,12.)->width,1u);
   }
 }
-TEST(NearFieldSupport, SignalFourSurfaceAndStrongerThinReturnsRemainImmediate) {
+TEST(NearFieldSupport, WeakSurfaceNeedsASecondScanWhileStrongerThinReturnsAreImmediate) {
   auto scan=darkPoint(.35,0.,0.,4);
   for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.35,y,0.,4).points.front());
   auto f=nearFilter(30.);validMask(scan,f);NearFieldSupport surface;
+  EXPECT_EQ(surface.apply(scan,f,.5).rejected,4u);
+  f=nearFilter(30.1);validMask(scan,f);
   EXPECT_EQ(surface.apply(scan,f,.5).spatial,4u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
   // A thin normal-strength return, its dark boundary, and a distant dark
   // return do not acquire an extra delay from the one-level adjustment.
-  scan=darkPoint(.35,0.,0.,6);
+  scan=darkPoint(.35,0.,0.,8);
   scan.points.push_back(darkPoint(.35,.02,0.,4).points.front());
   scan.points.push_back(darkPoint(.6,0.,0.,4).points.front());
   f=nearFilter(31.);validMask(scan,f);NearFieldSupport edge;
@@ -164,16 +199,20 @@ TEST(NearFieldSupport, RecordedIsolatedSignalThreeDoorReturnNeedsIndependentEvid
   }
   for(float y:{.274f,.284f,.294f})scan.points.push_back(darkPoint(.143f,y,.040f,3).points.front());
   auto f=nearFilter(21.);validMask(scan,f);NearFieldSupport surface;
+  EXPECT_EQ(surface.apply(scan,f,.5).rejected,4u);
+  f=nearFilter(21.1);validMask(scan,f);
   EXPECT_EQ(surface.apply(scan,f,.5).spatial,4u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
-TEST(NearFieldSupport, SignalTwoSurfaceIsImmediateButTwoSpecklesCannotVouchForEachOther) {
+TEST(NearFieldSupport, TwoWeakSpecklesCannotConfirmANewCluster) {
   auto scan=darkPoint(.35,0.,0.,2);
   scan.points.push_back(darkPoint(.35,.01,0.,2).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).rejected,2u);
   for(float y:{.02f,.03f})scan.points.push_back(darkPoint(.35,y,0.,2).points.front());
   f=nearFilter(10.1);validMask(scan,f);
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,4u);
+  f=nearFilter(10.2);validMask(scan,f);
   EXPECT_EQ(support.apply(scan,f,.5).spatial,4u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
@@ -185,16 +224,85 @@ TEST(NearFieldSupport, PersistentSignalTwoThinObjectConfirmsInWorldCoordinates) 
     EXPECT_EQ(f.valid_returns[0],frame==2?1:0);
   }
 }
-TEST(NearFieldSupport, SpatiallySupportedDarkSurfaceNeedsNoExtraFrame) {
+TEST(NearFieldSupport, SpatiallySupportedDarkSurfaceConfirmsOnTheSecondFrame) {
   auto scan=darkPoint();for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.35,y).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,4u);
+  f=nearFilter(10.1);validMask(scan,f);
   const auto stats=support.apply(scan,f,.5);EXPECT_EQ(stats.spatial,4u);EXPECT_EQ(stats.rejected,0u);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
 TEST(NearFieldSupport, AStrongNeighbourPreservesAWeakBoundaryPointImmediately) {
-  auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02,0,6).points.front());
+  auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02,0,8).points.front());
   auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
   EXPECT_EQ(support.apply(scan,f,.5).spatial,1u);EXPECT_EQ(f.valid_returns[0],1);
+}
+TEST(NearFieldSupport, MediumConfidenceClusterDoesNotVouchForANearbyWeakPointInItsFirstScan) {
+  for(uint8_t tag:{uint8_t(0x10),uint8_t(0x04),uint8_t(0x01)}) {
+    SCOPED_TRACE(int(tag));
+    auto scan=darkPoint(.35,0.,0.,1);
+    for(int i=1;i<=4;++i) {
+      auto point=darkPoint(.35,.008*i,0.,6).points.front();
+      point.tag=tag;scan.points.push_back(point);
+    }
+    auto f=nearFilter(10.);validMask(scan,f);NearFieldSupport support;
+    support.apply(scan,f,.5);
+    EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{0,0,0,0,0}));
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+    EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+    f=nearFilter(10.1);validMask(scan,f);support.apply(scan,f,.5);
+    EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1,1}));
+  }
+}
+TEST(NearFieldSupport, MixedConfidenceDarkSurfaceConfirmsOnTheSecondFrame) {
+  for(uint8_t tag:{uint8_t(0x10),uint8_t(0x04),uint8_t(0x01)}) {
+    SCOPED_TRACE(int(tag));
+    auto scan=darkPoint(.35,0.,.2,1);
+    for(int i=1;i<=3;++i) {
+      auto point=darkPoint(.35,.01*i,.2,2).points.front();
+      point.tag=tag;scan.points.push_back(point);
+    }
+    NearFieldSupport support;
+    for(int frame=0;frame<2;++frame) {
+      auto f=nearFilter(10.+.1*frame);validMask(scan,f);support.apply(scan,f,.5);
+      EXPECT_EQ(f.valid_returns,std::vector<uint8_t>(4,frame?1:0));
+      EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,frame?4u:0u);
+    }
+  }
+}
+TEST(NearFieldSupport, BorrowedHistoryDoesNotMoveTheReferenceTowardTheRobot) {
+  auto surface=darkPoint(.45,0.,0.,10);
+  auto f=nearFilter(10.);validMask(surface,f);NearFieldSupport support;
+  support.apply(surface,f,.5);
+  auto edge=darkPoint(.425,0.,0.,1);
+  f=nearFilter(10.1);validMask(edge,f);support.apply(edge,f,.5);
+  EXPECT_EQ(f.valid_returns[0],1); // A measured boundary near a confirmed surface.
+  auto extension=darkPoint(.40,0.,0.,1);
+  f=nearFilter(10.2);validMask(extension,f);support.apply(extension,f,.5);
+  EXPECT_EQ(f.valid_returns[0],0); // The borrowed boundary is not a new reference.
+  EXPECT_EQ(make_cloud(extension,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+}
+TEST(NearFieldSupport, ReobservedBoundaryCanMaintainItsOriginalReferenceAcrossASamplingGap) {
+  auto surface=darkPoint(.45,0.,0.,10);
+  auto f=nearFilter(10.);validMask(surface,f);NearFieldSupport support;
+  support.apply(surface,f,.5);
+  auto edge=darkPoint(.425,0.,0.,1);
+  for(int frame=1;frame<=6;++frame) {
+    const auto scan=frame%2?edge:livox_ros_driver2::msg::CustomMsg();
+    f=nearFilter(10.+.1*frame);validMask(scan,f);support.apply(scan,f,.5);
+    if(frame%2){EXPECT_EQ(f.valid_returns[0],1);}
+  }
+  auto extension=darkPoint(.40,0.,0.,1);
+  f=nearFilter(10.7);validMask(extension,f);support.apply(extension,f,.5);
+  EXPECT_EQ(f.valid_returns[0],0);
+}
+TEST(NearFieldSupport, MovingSparseWeakObjectConfirmsFromActualConsecutiveObservations) {
+  NearFieldSupport support;
+  for(int frame=0;frame<6;++frame) {
+    auto scan=darkPoint(.45-.025*frame,0.,0.,1);
+    auto f=nearFilter(10.+.1*frame);validMask(scan,f);support.apply(scan,f,.5);
+    EXPECT_EQ(f.valid_returns[0],frame>=2?1:0);
+  }
 }
 TEST(NearFieldSupport, RecordedDoorClusterCannotUseAnUnconfirmedWeakPointAsItsReference) {
   // The signal=1 / Tag=0 point caused the 1794844497.82 braking stop.
@@ -214,7 +322,7 @@ TEST(NearFieldSupport, RecordedDoorClusterCannotUseAnUnconfirmedWeakPointAsItsRe
   EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
   // The same geometry backed by a normal-strength real surface remains an
   // immediate obstacle, including its weak boundary returns.
-  scan.points.front().reflectivity=6;validMask(scan,f);NearFieldSupport genuine;
+  scan.points.front().reflectivity=8;validMask(scan,f);NearFieldSupport genuine;
   f.motion.stamp=rclcpp::Time(int64_t(10.1e9));genuine.apply(scan,f,.5);
   EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
 }
@@ -267,15 +375,32 @@ TEST(NearFieldSupport, RecordedGaitDeskewCannotExemptExternalWeakReturns) {
     EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,1u);
   }
 }
-TEST(NearFieldSupport, MovingDarkSurfaceIsNotForcedToWaitForTemporalConfirmation) {
+TEST(NearFieldSupport, MovingDarkSurfaceConfirmsAcrossScansWithoutAssumingItIsStationary) {
   NearFieldSupport support;
   for(int frame=0;frame<3;++frame) {
     auto scan=darkPoint(.30f+.06f*frame);
     for(float y:{.01f,.02f,.03f})scan.points.push_back(darkPoint(.30f+.06f*frame,y).points.front());
     auto f=nearFilter(10.+frame*.1);validMask(scan,f);
-    EXPECT_EQ(support.apply(scan,f,.5).spatial,4u);
-    EXPECT_EQ(f.valid_returns,(std::vector<uint8_t>{1,1,1,1}));
+    EXPECT_EQ(support.apply(scan,f,.5).spatial,frame?4u:0u);
+    EXPECT_EQ(f.valid_returns,std::vector<uint8_t>(4,frame?1:0));
   }
+}
+
+TEST(NearFieldSupport, RecordedDoorWeakClusterCannotConfirmItselfInOneScan) {
+  livox_ros_driver2::msg::CustomMsg scan;
+  for(const auto& p:std::vector<std::array<float,4>>{
+      {.167f,.204f,.243f,1},{.175f,.210f,.227f,1},
+      {.191f,.233f,.262f,2},{.193f,.234f,.245f,1}})
+    scan.points.push_back(darkPoint(p[0],p[1],p[2],p[3]).points.front());
+  auto f=nearFilter(10.);tf2::Quaternion rotation;rotation.setRPY(M_PI,0.,0.);
+  f.sensor_to_base=f.sensor_to_footprint=tf2::Transform(rotation,{0.,0.,1.2654});
+  validMask(scan,f);NearFieldSupport support;
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,4u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Marking)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.,&f,NavigationCloud::Clearing)->width,0u);
+  EXPECT_EQ(make_cloud(scan,.2,12.)->width,4u);
+  f.motion.stamp=rclcpp::Time(int64_t(10.1e9));validMask(scan,f);
+  EXPECT_EQ(support.apply(scan,f,.5).rejected,0u); // Persistent real geometry remains observable.
 }
 TEST(NearFieldSupport, TwoWeakSpecklesAndIntermittentHitsCannotSelfValidate) {
   auto scan=darkPoint();scan.points.push_back(darkPoint(.35,.02).points.front());

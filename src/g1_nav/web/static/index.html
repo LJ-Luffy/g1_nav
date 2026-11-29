@@ -33,11 +33,11 @@ G1 · 29 DOF
 导航控制
 </a>
 <a data-view="diagnostics" href="#diagnostics"><span aria-hidden="true">≋</span>趋势与诊断</a>
-<a data-view="settings" href="#settings"><span aria-hidden="true">⚙</span>地图与设置</a><a data-view="reports" href="#reports">
+<a data-view="reports" href="#reports">
 <span aria-hidden="true">
 ▤
 </span>
-导航报告
+测试报告
 </a>
 <a data-view="guide" href="#guide">
 <span aria-hidden="true">
@@ -69,9 +69,9 @@ G1 · 29 DOF
 <button class="session-finish" id="session-finish" type="button" disabled hidden>结束导航 · 保存报告</button>
 </div>
 </header>
-<div class="session-strip" aria-live="polite"><span id="session-state">正在读取导航状态</span><a id="session-report" target="_blank" rel="noopener" hidden>查看本次报告 ↗</a><a href="#settings">启动设置</a></div>
+<div class="session-strip" aria-live="polite"><span id="session-state">正在读取导航状态</span><a id="session-report" target="_blank" rel="noopener" hidden>查看本次报告 ↗</a><a id="session-download" hidden>下载整轮报告</a><a href="#settings">地图与设置 ↓</a></div>
 <section class="view" id="view-navigation"><section aria-label="机器人当前位姿" class="pose-bar">
-<div class="live-map"><span>当前地图</span><strong id="scene">等待连接</strong><a href="#settings">更换 / 设置 ↗</a></div>
+<div class="live-map"><span>当前地图</span><strong id="scene">等待连接</strong><a href="#settings">更换 / 设置 ↓</a></div>
 <div><span>X 坐标 <small>m</small></span><strong id="pose-x">—</strong></div>
 <div><span>Y 坐标 <small>m</small></span><strong id="pose-y">—</strong></div>
 <div><span>当前朝向 <small>°</small></span><strong id="pose-yaw">—</strong><svg aria-hidden="true" class="heading-compass" viewbox="0 0 40 40"><circle cx="20" cy="20" r="17"></circle><path d="M20 1v4M20 35v4M1 20h4M35 20h4"></path><g id="pose-heading"><path d="M9 20h20l-7 -6m7 6l-7 6"></path></g></svg></div>
@@ -259,6 +259,31 @@ m
 <p class="task-detail" id="control-hint">等待导航连接</p>
 <p aria-live="polite" class="feedback" hidden="" id="feedback">
 </p>
+<div class="arm-panel" id="arm-panel" hidden>
+<h3>工位动作测试</h3>
+<label for="arm-demo">选择动作</label>
+<select id="arm-demo">
+<optgroup label="基础动作">
+<option value="single_reach">单臂前伸</option>
+<option value="dual_reach">双臂前伸</option>
+<option value="wrist_sweep">腕部横移</option>
+</optgroup>
+<optgroup label="工位演练">
+<option value="tube_transfer">试管取放演练</option>
+<option value="dual_grasp">双臂夹抱取放</option>
+<option value="hand_over">双手交接</option>
+<option value="pipette">移液点样</option>
+</optgroup>
+</select>
+<p class="task-detail" id="arm-state" role="status"></p>
+<div class="task-buttons">
+<button class="primary" id="arm-start" type="button" disabled>开始测试</button>
+<button id="arm-stop" type="button" disabled>停止测试</button>
+</div>
+<p class="task-detail" id="arm-metrics" hidden></p>
+<a id="arm-report" hidden target="_blank" rel="noopener">查看动作报告</a>
+<p aria-live="polite" class="feedback" hidden id="arm-feedback"></p>
+</div>
 </div>
 </section>
 <section aria-labelledby="speed-title" class="panel speed-panel">
@@ -380,6 +405,57 @@ rad/s
 等待速度数据
 </span></section></div>
 </div>
+<section class="navigation-settings" id="settings" aria-labelledby="settings-title">
+  <div class="view-intro">
+    <h2 id="settings-title">地图与设置</h2>
+    <p>保存的参数在重启导航后生效。</p>
+  </div>
+  <form class="settings-grid" id="settings-form">
+    <section class="panel settings-card runtime-settings">
+      <h3>地图与启动</h3>
+      <div id="hardware-map-settings">
+        <label for="saved-map">实机地图</label>
+        <select id="saved-map" required></select>
+      </div>
+      <div id="simulation-scene-settings">
+        <label for="simulation-scene">仿真场景</label>
+        <select id="simulation-scene">
+          <option value="normal">普通场景</option>
+          <option value="complex">复杂场景</option>
+          <option value="305">305 实验室</option>
+        </select>
+        <p id="simulation-map-path"></p>
+      </div>
+      <label id="runtime-locomotion-label" for="runtime-locomotion">仿真控制器</label>
+      <select id="runtime-locomotion"><option value="unitree_29">常规导航 · Unitree 29 关节</option><option value="gr00t_decoupled">工位动作 · GR00T</option></select>
+      <div class="runtime-options" id="runtime-simulation-options">
+        <label id="runtime-people-label"><input id="runtime-people" type="checkbox" checked>动态行人</label>
+        <label id="runtime-gui-label"><input id="runtime-gui" type="checkbox">MuJoCo 三维窗口</label>
+      </div>
+      <div class="button-row">
+        <button class="primary" id="session-apply" type="button">启动导航</button>
+        <span id="runtime-feedback" role="status"></span>
+      </div>
+    </section>
+    <section class="panel settings-card">
+      <h3>速度与规划器</h3>
+      <p id="settings-limits"></p>
+      <div class="parameter-fields">
+        <label>前进上限 · m/s<input id="setting-max_forward_speed" required min="0.01" step="0.01" type="number"></label>
+        <label>横移上限 · m/s<input id="setting-max_lateral_speed" required min="0.01" step="0.01" type="number"></label>
+        <label>转向上限 · rad/s<input id="setting-max_yaw_speed" required min="0.01" step="0.01" type="number"></label>
+        <label>全局规划器<select id="setting-global_planner"><option value="smac_2d">Smac 2D</option><option value="navfn">NavFn</option></select></label>
+        <label>局部规划器<select id="setting-local_planner"><option value="mppi">MPPI</option><option value="rpp">RPP</option></select></label>
+      </div>
+      <div class="settings-actions">
+        <button class="primary" id="save-settings" type="submit">保存设置</button>
+        <button id="reload-settings" type="button">重新读取</button>
+        <span>保存位置 <code>config/hardware.yaml</code></span>
+        <p aria-live="polite" class="feedback" hidden id="settings-feedback"></p>
+      </div>
+    </section>
+  </form>
+</section>
 </section>
 <section class="view" hidden="" id="view-diagnostics">
 <div class="view-intro">
@@ -605,25 +681,7 @@ SDK 发送频率
 </dl>
 </section>
 </section>
-<section class="view" hidden="" id="view-settings">
-<div class="view-intro"><h2>地图与导航参数</h2><p>保存到共用配置，重启导航后生效。当前任务继续使用启动时的配置。</p></div>
-<form class="settings-grid" id="settings-form"><section class="panel settings-card"><div id="hardware-map-settings"><h2>实机地图</h2><label for="saved-map">选择已建好的地图</label><select id="saved-map" required=""></select><p>列表来自项目 maps/，每张地图包含二维占据图和定位点云。</p></div><div id="simulation-scene-settings"><h2>仿真场景</h2><select aria-label="仿真场景" id="simulation-scene"><option value="normal">普通场景</option><option value="complex">复杂场景</option><option value="305">305 实验室</option></select><p>选择场景后点「启动仿真」或「应用并重启」。步行和转向参数与实机共用。</p><p id="simulation-map-path"></p></div></section>
-<section class="panel settings-card"><h2>速度与规划器</h2><p id="settings-limits"></p><div class="parameter-fields">
-<label>前进上限 · m/s<input id="setting-max_forward_speed" required min="0.01" step="0.01" type="number"></label>
-<label>横移上限 · m/s<input id="setting-max_lateral_speed" required min="0.01" step="0.01" type="number"></label>
-<label>转向上限 · rad/s<input id="setting-max_yaw_speed" required min="0.01" step="0.01" type="number"></label>
-<label>全局规划器<select id="setting-global_planner"><option value="smac_2d">Smac 2D</option><option value="navfn">NavFn</option></select></label>
-<label>局部规划器<select id="setting-local_planner"><option value="mppi">MPPI</option><option value="rpp">RPP</option></select></label>
-</div></section><div class="settings-actions"><button class="primary" id="save-settings" type="submit">保存设置</button><button id="reload-settings" type="button">重新读取</button><span>保存位置：config/hardware.yaml</span><p aria-live="polite" class="feedback" hidden="" id="settings-feedback"></p></div></form>
-<section class="panel settings-card runtime-settings"><h2>启动导航</h2>
-<div class="runtime-options"><label id="runtime-people-label"><input id="runtime-people" type="checkbox" checked>动态行人</label>
-<label id="runtime-gui-label"><input id="runtime-gui" type="checkbox">MuJoCo 三维窗口</label>
-<label><input id="runtime-rviz" type="checkbox">同时打开 RViz</label>
-<label id="runtime-motion-label" hidden><input id="runtime-motion" type="checkbox">允许实机行走</label></div>
-<p id="runtime-help">网页会启动所选场景；更换场景或应用已保存的参数，用「应用并重启」。</p>
-<div class="button-row"><button class="primary" id="session-apply" type="button">启动导航</button><span id="runtime-feedback" role="status"></span></div>
-</section>
-</section><section class="view" hidden="" id="view-reports">
+<section class="view" hidden="" id="view-reports">
 <div class="view-intro">
 <h2>
 查看每轮导航的结果
@@ -635,7 +693,7 @@ SDK 发送频率
 <section aria-labelledby="reports-title" class="panel reports-panel">
 <header class="panel-head">
 <h2 id="reports-title">
-导航报告
+测试报告
 </h2>
 <button class="ghost-button compact" id="refresh-reports" type="button">
 刷新
@@ -674,7 +732,7 @@ bash scripts/start.sh web --simulation</pre></div>
 <p>保持这个终端运行。它会显示网页地址。</p></article>
 <article class="panel guide-card"><span class="terminal-label">2 · 打开浏览器</span><h3>访问 <a href="http://127.0.0.1:8080" target="_blank" rel="noopener">127.0.0.1:8080</a></h3>
 <p>在运行仿真的这台电脑打开上方地址。127.0.0.1 就是本机，8080 是网页端口。</p>
-<p>点「启动仿真」。想换场景，先到「地图与设置」选择普通、复杂或 305，再启动。需要三维窗口或 RViz 时勾选相应选项。</p></article></div>
+<p>点「启动仿真」。想换场景，在导航控制页下方的「地图与设置」选择普通、复杂或 305，再启动。需要三维窗口或 RViz 时勾选相应选项。</p></article></div>
 <article class="panel guide-card browser-step"><span class="terminal-label">3 · 等地图出现</span><h3>选目标，开始导航</h3>
 <p>定位匹配后，在地图选目标，点「开始导航」。也可以先点「预览路线」。地图上方显示当前目标和结果。用右上角「结束导航 · 保存报告」结束本轮，再点「查看本次报告」。</p>
 <p>MuJoCo 三维窗口按 F 跟随机器人，按 O 俯瞰，滚轮缩放。</p>
@@ -682,19 +740,19 @@ bash scripts/start.sh web --simulation</pre></div>
 <p>已在终端运行仿真时，网页会直接连接，也可以结束这轮。首次安装见仓库 <code>src/g1_nav/simulation/README.md</code>。</p></article>
 </div>
 <div aria-labelledby="tab-hardware" hidden id="guide-hardware" role="tabpanel">
-<p class="guide-context">PC2 运行导航和网页服务。你在自己的电脑上打开网页，两台设备需要连入可互访的网络。</p>
+<p class="guide-context">PC2 运行网页和导航，自己的电脑通过浏览器操作，两台设备连入可互访的网络。</p>
 <div class="guide-columns">
-<article class="panel guide-card"><span class="terminal-label">1 · PC2 的终端</span><h3>启动网页服务</h3>
-<p>在 PC2 执行 <code>ip -br -4 addr</code>，把下面的示例 IP 换成 PC2 的 Wi-Fi 地址。</p>
+<article class="panel guide-card"><span class="terminal-label">1 · PC2 宿主机终端</span><h3>启动网页</h3>
 <div class="code-box"><button data-copy="real-web-command" type="button">复制</button><pre id="real-web-command">docker start g1-nav
 docker exec -it -w /home/unitree/g1_nav g1-nav \
   bash scripts/start.sh web --host 192.168.1.20</pre></div>
-<p>保持终端运行，记下它打印的网址。</p></article>
+<p>保持这个 PC2 终端运行。</p></article>
 <article class="panel guide-card"><span class="terminal-label">2 · 自己的电脑</span><h3>打开网页，启动导航</h3>
-<p>在自己的浏览器打开 PC2 打印的网址，例如 <code>http://192.168.1.20:8080</code>。在「地图与设置」选择已建地图，保存设置，再点「启动导航」。默认计算拟发送速度。</p>
-<p>机器人进入原厂行走状态后，在启动设置勾选「允许实机行走」，再启动导航。定位需要初始化时，在地图选中实际位置、拖出当前朝向，展开「设置机器人位置」并提交，也可以使用 RViz 的 <strong>2D Pose Estimate</strong>。等待「已匹配」后选择导航目标。</p>
+<p>在自己的浏览器打开 <code>http://192.168.1.20:8080</code>。机器人进入原厂行走状态后，选择已建地图、保存设置并点「启动导航」。发送目标后机器人即可行走。</p>
+<p>定位需要初始化时，在地图选中实际位置、拖出当前朝向，展开「设置机器人位置」并提交。等待「已匹配」后选择导航目标。</p>
 <p>结束本轮用右上角「结束导航 · 保存报告」。取消任务只结束当前目标；关闭浏览器标签页不会结束导航。</p></article></div>
-<p class="guide-context">日常实机报告在 PC2 的 <code>logs/evaluation/</code>。通过 <code>wireless start</code> 启动时，结束后报告会取回到自己的电脑，终端打印本机文件路径。</p>
+<p class="guide-context">结束导航后，浏览器自动下载本轮导航和手臂报告 ZIP 到下载目录，PC2 同时保留原始记录。需要 RViz 时，在自己电脑的项目目录另开终端执行：</p>
+<div class="code-box"><button data-copy="real-rviz-command" type="button">复制</button><pre id="real-rviz-command">bash scripts/start.sh wireless view</pre></div>
 </div>
 <article class="panel guide-card">
 <h3>
@@ -709,10 +767,11 @@ docker exec -it -w /home/unitree/g1_nav g1-nav \
 选工位时让目标虚线轮廓落在桌外的通行地面上。地图上方显示剩余距离、到达结果和已确认的失败原因。需要提前停止时点「取消当前任务」。
 </li>
 </ol>
+<p>仿真启动前选择「工位动作 · GR00T」，实机使用常规运控。点击测试才启动独立 demo，结束后归还双臂和腰部控制权并退出。可原地测试，也可与导航同时运行。实机手臂测试会驱动上肢，各动作按空载演练设计。停止测试会收臂，动作报告可在卡片下方打开。</p>
 <p>标注点可反复使用。选好地图位置和朝向后点「保存选点」，或点「保存当前位置」记录机器人的定位与朝向。填入名称并保存。删除时打开「标注点」，选中后点「删除所选」。这些操作只更新当前地图的点位。</p>
 <p>向左侧 1 米处导航时，点「按方向走」，选「左侧 90°」，距离填 1，点「生成目标」，再预览并开始。勾选「保持目标朝向与当前一致」，可为侧面或身后的目标保留当前朝向。距离填 0 并取消勾选可生成原地转向目标。</p>
 <p>看地图：「全图」显示整张地图；「跟随 G1」持续居中显示机器人，再点一次或手动拖动地图结束跟随。「轨迹」显示最近两分钟的实际运动，箭头指向机器人前方。</p>
-<p>更换地图、调整速度或选择仿真场景，打开「地图与设置」。保存的参数在重启导航后生效，启动入口读取相同的 hardware.yaml。</p></article>
+<p>更换地图、调整速度或选择仿真场景，用导航控制页下方的「地图与设置」。保存的参数在重启导航后生效。</p></article>
 <div class="guide-columns">
 <article class="panel guide-card">
 <h3>

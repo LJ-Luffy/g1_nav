@@ -1,16 +1,19 @@
 """Loopback HTTP checks using a stand-in for the ROS bridge."""
 from http.client import HTTPConnection
 import gzip
+from io import BytesIO
 import json
+import sys
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
+from zipfile import ZipFile
 
 from g1_nav.paths import LOGS
-from g1_nav.web.server import DashboardServer
+from g1_nav.web.server import DashboardServer, existing_dashboard, main
 
 
 class DashboardHttpTest(unittest.TestCase):
@@ -52,6 +55,46 @@ class DashboardHttpTest(unittest.TestCase):
     def test_page_can_read_state_and_map(self):
         self.assertEqual(json.loads(self.request('/api/state')[2])['session']['mode'], 'dry_run')
         self.assertEqual(json.loads(self.request('/api/map')[2])['revision'], 1)
+
+    def test_session_download_includes_original_navigation_and_all_matching_arm_reports(self):
+        identifier = uuid4().hex
+        nav = self.reports/'navigation';nav.mkdir()
+        (nav/'report.html').write_bytes(b'<html>original</html>')
+        (nav/'trace.csv.gz').write_bytes(b'original compressed data')
+        for name, session in [('arm1', identifier), ('arm2', identifier), ('other', uuid4().hex)]:
+            folder = self.reports/name;folder.mkdir()
+            (folder/'arm_summary.json').write_text(json.dumps({'session_id':session}))
+            (folder/'report.html').write_bytes(name.encode())
+        with patch.object(self.server, 'session_report', return_value=nav/'report.html'):
+            status, headers, data = self.request('/session-bundle/'+identifier+'.zip')
+        self.assertEqual(status, 200)
+        self.assertIn('attachment', headers['Content-Disposition'])
+        with ZipFile(BytesIO(data)) as archive:
+            self.assertEqual(archive.read('navigation/trace.csv.gz'), b'original compressed data')
+            self.assertEqual(archive.read('arm1/report.html'), b'arm1')
+            self.assertEqual(archive.read('arm2/report.html'), b'arm2')
+            self.assertFalse(any(name.startswith('other/') for name in archive.namelist()))
+
+    def test_repeated_start_reuses_the_running_page_without_creating_a_bridge(self):
+        self.server.runtime = Mock()
+        self.server.runtime.snapshot.return_value = dict(simulation=False, session={}, can_start=True)
+        with patch.object(sys, 'argv', ['web', '--port', str(self.port)]), \
+                patch('g1_nav.web.server.DashboardServer') as create, patch('builtins.print') as output:
+            main()
+        create.assert_not_called()
+        self.bridge.cancel.assert_not_called()
+        self.assertIn(self.origin, output.call_args_list[0].args[0])
+
+    def test_an_existing_hardware_page_is_not_reused_as_simulation(self):
+        self.server.runtime = Mock()
+        self.server.runtime.snapshot.return_value = dict(simulation=False, session={}, can_start=True)
+        with self.assertRaisesRegex(ValueError, '已运行实机网页'):
+            existing_dashboard('127.0.0.1', self.port, True)
+
+    def test_unrelated_http_response_is_not_a_running_dashboard(self):
+        self.server.runtime = Mock()
+        self.server.runtime.snapshot.return_value = {'status': 'ok'}
+        self.assertFalse(existing_dashboard('127.0.0.1', self.port, False))
 
     def test_preview_submit_and_scoped_cancel_need_no_login(self):
         goal = {'x': 1, 'y': 2, 'yaw': 0}

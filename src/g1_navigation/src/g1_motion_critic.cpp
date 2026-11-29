@@ -15,6 +15,8 @@
 #include <nav2_mppi_controller/tools/utils.hpp>
 #include <pluginlib/class_list_macros.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
+#include "moving_obstacles.hpp"
 #include "precision_control.hpp"
 
 namespace mppi::critics {
@@ -33,6 +35,7 @@ class G1MotionCritic final : public CriticFunction {
     get(lateral_fade_distance_, "lateral_fade_distance", 0.8f, ParameterType::Static);
     get(obstacle_relax_distance_, "obstacle_relax_distance", 0.8f, ParameterType::Static);
     get(cruise_weight_, "cruise_cost_weight", 0.8f, ParameterType::Static);
+    get(moving_weight_, "moving_obstacle_weight", 22.0f, ParameterType::Static);
     auto get_parent = parameters_handler_->getParamGetter(parent_name_);
     get_parent(max_forward_speed_, "vx_max", 0.5f, ParameterType::Static);
     if (!std::isfinite(smooth_weight_) || smooth_weight_ < 0 ||
@@ -42,6 +45,7 @@ class G1MotionCritic final : public CriticFunction {
         !std::isfinite(lateral_fade_distance_) || lateral_fade_distance_ <= near_goal_distance_ ||
         !std::isfinite(obstacle_relax_distance_) || obstacle_relax_distance_ <= 0 ||
         !std::isfinite(cruise_weight_) || cruise_weight_ < 0 ||
+        !std::isfinite(moving_weight_) || moving_weight_ < 0 ||
         !std::isfinite(max_forward_speed_) || max_forward_speed_ <= 0) {
       throw std::runtime_error("invalid G1 motion critic parameters");
     }
@@ -57,6 +61,11 @@ class G1MotionCritic final : public CriticFunction {
           approved_={float(v.linear.x),float(v.linear.y),float(v.angular.z)};
           approved_stamp_=rclcpp::Time(msg->header.stamp).nanoseconds();
         });
+    if (moving_weight_>0.f) {
+      cloud_sub_=parent_.lock()->create_subscription<sensor_msgs::msg::PointCloud2>(
+          "/livox/obstacle_marking_points",rclcpp::SensorDataQoS().keep_last(1),
+          [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud){observe(*cloud);});
+    }
   }
 
   void score(CriticData& data) override {
@@ -84,6 +93,15 @@ class G1MotionCritic final : public CriticFunction {
       previous=approved_;
     }
     const auto& pose = data.state.pose.pose;
+    std::vector<g1_navigation::MovingObstacle> moving;
+    double age=0.;
+    {
+      std::lock_guard<std::mutex> lock(moving_mutex_);
+      robot_={float(pose.position.x),float(pose.position.y)};
+      have_pose_=true;
+      age=parent_.lock()->now().seconds()-observed_at_;
+      if (age>=0.&&age<=.35) moving=observed_;
+    }
     // Humble's prediction model has no acceleration constraints. Prefer
     // candidate changes that the existing downstream smoother can follow;
     // never clamp the selected command after its collision prediction.
@@ -131,7 +149,7 @@ class G1MotionCritic final : public CriticFunction {
     // Keep normal transit forward, but let actual near-obstacle clearance
     // relax the extra lateral preference fully. A fixed minimum penalty can
     // otherwise discourage the short side-step needed at a bench corner.
-    const float natural_scale = std::clamp(clearance / obstacle_relax_distance_, 0.0f, 1.0f);
+    float natural_scale = std::clamp(clearance / obstacle_relax_distance_, 0.0f, 1.0f);
     const float goal_distance = std::hypot(data.path.x(data.path.x.size() - 1) - pose.position.x,
                                            data.path.y(data.path.y.size() - 1) - pose.position.y);
     const float lateral_scale = std::clamp((goal_distance - near_goal_distance_) /
@@ -154,6 +172,51 @@ class G1MotionCritic final : public CriticFunction {
     }
     const float bearing = std::atan2(data.path.y(target) - pose.position.y,
                                      data.path.x(target) - pose.position.x);
+    struct Forecast { size_t step; float x,y,clearance_sq; };
+    std::vector<Forecast> forecasts;
+    const float forward_x=std::cos(bearing),forward_y=std::sin(bearing);
+    bool crossing=false;
+    float passing_side=0.f,closest_crossing=1.65f;
+    for (const auto& obstacle:moving) {
+      const float separation=radius+obstacle.radius+.14f;
+      for (size_t step=1;step<steps && step*dt<=1.6f;step+=2) {
+        const float t=age+(step+1)*dt;
+        const float x=obstacle.x+obstacle.vx*t,y=obstacle.y+obstacle.vy*t;
+        const float dx=x-pose.position.x,dy=y-pose.position.y;
+        const float along=dx*forward_x+dy*forward_y;
+        const float across=-dx*forward_y+dy*forward_x;
+        if (along>-.18f&&along<1.65f&&std::abs(across)<separation) {
+          crossing=true;
+          const float side_speed=-obstacle.vx*forward_y+obstacle.vy*forward_x;
+          if (along>.12f&&along<closest_crossing&&std::abs(side_speed)>.16f) {
+            closest_crossing=along;
+            passing_side=std::copysign(1.f,-side_speed);
+          }
+        }
+        forecasts.push_back({step,x,y,separation*separation});
+      }
+    }
+    if (crossing) {
+      natural_scale*=.25f;
+      RCLCPP_INFO_THROTTLE(logger_,*parent_.lock()->get_clock(),2000,
+          "Moving obstacle crosses the route preview; scoring earlier lateral clearance");
+    }
+    // Pass behind the moving object when the available side has room. The
+    // ordinary footprint and moving clearance scores still compare every
+    // candidate; the lane preference helps choose an arc over stepping back.
+    if (passing_side!=0.f) {
+      for (float fraction:{.35f,.70f,1.f}) {
+        const float wx=pose.position.x+fraction*(.44f*forward_x-.38f*passing_side*forward_y);
+        const float wy=pose.position.y+fraction*(.44f*forward_y+.38f*passing_side*forward_x);
+        unsigned mx,my;
+        if (!costmap_->worldToMap(wx,wy,mx,my)||
+            costmap_->getCost(mx,my)>=nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE) {
+          passing_side=0.f;
+          break;
+        }
+      }
+    }
+    const size_t passing_step=std::min(steps-1,size_t(1.3f/dt));
     const auto angle_error = [](float from, float to) {
       return std::atan2(std::sin(to - from), std::cos(to - from));
     };
@@ -182,7 +245,7 @@ class G1MotionCritic final : public CriticFunction {
     const float cruise_speed=.7f*max_forward_speed_;
     const float measured_progress=data.state.speed.linear.x*std::cos(initial_error)+
                                    data.state.speed.linear.y*std::sin(initial_error);
-    const float cruise_scale=preview_free && preview>=.3f ?
+    const float cruise_scale=preview_free && preview>=.3f && !crossing ?
         g1_navigation::cruisePreferenceScale(clearance,initial_error,
             angle_error(bearing,future_bearing),goal_distance) *
         g1_navigation::steadyCruiseScale(measured_progress,data.state.speed.angular.z,cruise_speed) : 0.f;
@@ -215,18 +278,61 @@ class G1MotionCritic final : public CriticFunction {
       data.costs(row) += natural_scale * lateral_weight_ * lateral_scale *
                         lateral * (steps-1)/total_weight;
       data.costs(row)+=cruise_weight_*cruise_scale*cruise/total_weight;
+      float conflict=0.f;
+      for (const auto& future:forecasts) {
+        conflict=std::max(conflict,g1_navigation::movingClearanceCost(
+            data.trajectories.x(row,future.step),data.trajectories.y(row,future.step),
+            future.x,future.y,future.clearance_sq));
+      }
+      data.costs(row)+=moving_weight_*conflict;
+      if (passing_side!=0.f) {
+        const float dx=data.trajectories.x(row,passing_step)-pose.position.x;
+        const float dy=data.trajectories.y(row,passing_step)-pose.position.y;
+        const float side=passing_side*(-dx*forward_y+dy*forward_x);
+        const float progress=dx*forward_x+dy*forward_y;
+        const float lateral_shortfall=std::clamp(1.f-side/.30f,0.f,2.f);
+        const float progress_shortfall=std::clamp(1.f-progress/.28f,0.f,2.f);
+        data.costs(row)+=5.f*lateral_shortfall*lateral_shortfall+2.f*progress_shortfall*progress_shortfall;
+      }
     }
   }
 
  private:
+  void observe(const sensor_msgs::msg::PointCloud2& cloud) {
+    if (cloud.header.frame_id!=costmap_ros_->getGlobalFrameID()) return;
+    const double stamp=rclcpp::Time(cloud.header.stamp).seconds();
+    g1_navigation::ObstacleMotion::XY robot;
+    {
+      std::lock_guard<std::mutex> lock(moving_mutex_);
+      if (!have_pose_) return;
+      robot=robot_;
+    }
+    std::vector<g1_navigation::ObstacleMotion::XY> points;
+    points.reserve(cloud.width);
+    sensor_msgs::PointCloud2ConstIterator<float> x(cloud,"x"),y(cloud,"y");
+    for (auto end=x.end();x!=end;++x,++y) points.push_back({*x,*y});
+    auto observed=motion_.update(stamp,robot,points);
+    std::lock_guard<std::mutex> lock(moving_mutex_);
+    observed_at_=stamp;
+    observed_=std::move(observed);
+  }
+
   std::mutex approved_mutex_;
   std::array<float,3> approved_{};int64_t approved_stamp_=0;
   rclcpp::Subscription<geometry_msgs::msg::TwistStamped>::SharedPtr approved_sub_;
+  std::mutex moving_mutex_;
+  g1_navigation::ObstacleMotion motion_;
+  g1_navigation::ObstacleMotion::XY robot_{};
+  std::vector<g1_navigation::MovingObstacle> observed_;
+  double observed_at_=0.;
+  bool have_pose_=false;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
   float smooth_weight_ = .05f, acc_x_=.5f, acc_y_=.4f, acc_w_=.5f;
   float near_goal_distance_ = 0.5f;
   float lateral_weight_ = 0.0f, lateral_fade_distance_ = 0.8f;
   float obstacle_relax_distance_ = 0.8f;
   float cruise_weight_=0.8f, max_forward_speed_=0.5f;
+  float moving_weight_=22.0f;
 };
 }  // namespace mppi::critics
 

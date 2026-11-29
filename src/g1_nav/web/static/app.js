@@ -61,7 +61,7 @@ let mapSize = null;
 let axis = 0;
 const samples = [];
 const layers = { path: true, stations: true, obstacles: true, trail: true };
-const viewTitles = { navigation: "导航控制", diagnostics: "趋势与诊断", settings: "地图与设置", reports: "导航报告", guide: "使用指南" };
+const viewTitles = { navigation: "导航控制", diagnostics: "趋势与诊断", reports: "测试报告", guide: "使用指南" };
 let currentView = "navigation";
 
 function selectView() {
@@ -73,13 +73,14 @@ function selectView() {
     else link.removeAttribute("aria-current");
   }
   showText("page-title", viewTitles[currentView]);
-  window.scrollTo(0, 0);
+  if (requested !== "settings") window.scrollTo(0, 0);
   if (currentView === "reports") loadReports();
-  if (currentView === "settings" && !savedSettings) loadSettings();
+  if (currentView === "navigation" && !savedSettings) loadSettings();
   requestAnimationFrame(() => {
     if (currentView === "navigation" && grid && !camera) fitMap();
     else drawMap();
     drawTrend();
+    if (requested === "settings") element("settings").scrollIntoView();
   });
 }
 window.addEventListener("hashchange", selectView);
@@ -307,6 +308,7 @@ function updateSpeed(values) {
 }
 
 function updateDashboard() {
+  updateArms();
   const data = online ? snapshot : {};
   const session = data.session;
   showText("connection", !online ? "连接已断开" : session?.valid ? "已连接导航" : "等待导航");
@@ -925,24 +927,27 @@ function updateRuntime() {
   element("session-finish").disabled = !online || !runtime.can_finish || !!busy;
   element("session-apply").disabled = !online || !!busy;
   element("session-apply").textContent = session.running ? "应用并重启" : (runtime.simulation ? "启动仿真" : "启动导航");
-  element("runtime-motion-label").hidden = runtime.simulation;
+  element("runtime-simulation-options").hidden = !runtime.simulation;
+  element("runtime-locomotion-label").hidden = !runtime.simulation;
+  element("runtime-locomotion").hidden = !runtime.simulation;
   element("runtime-people-label").hidden = !runtime.simulation;
   element("runtime-gui-label").hidden = !runtime.simulation;
   element("simulation-scene-settings").hidden = !runtime.simulation;
   element("hardware-map-settings").hidden = runtime.simulation;
   element("saved-map").disabled = runtime.simulation;
-  showText("simulation-map-path", "地图文件：maps/simulation_" + element("simulation-scene").value + "/");
   if (!runtimeInitialized) {
     const options = session.options || {};
-    for (const [id, key] of [["runtime-people", "pedestrians"], ["runtime-gui", "gui"], ["runtime-rviz", "rviz"], ["runtime-motion", "enable_motion"]]) {
+    for (const [id, key] of [["runtime-people", "pedestrians"], ["runtime-gui", "gui"]]) {
       if (options[key] != null) element(id).checked = options[key] === true || options[key] === "true" || options[key] === "auto";
     }
     if (options.scene) element("simulation-scene").value = options.scene;
+    if (options.locomotion) element("runtime-locomotion").value = options.locomotion;
     runtimeInitialized = true;
   }
+  showText("simulation-map-path", "地图文件：maps/simulation_" + element("simulation-scene").value + "/");
   const report = session.report || {};
   let label = session.running ? "导航运行中" : "导航未启动";
-  if (session.id && !session.running) label = report.phase === "ready" ? "本轮已结束 · 报告已保存" : (session.report_enabled ? "本轮已结束 · 正在生成报告" : "本轮已结束");
+  if (session.id && !session.running) label = report.phase === "ready" ? "本轮已结束 · 报告已生成" : (session.report_enabled ? "本轮已结束 · 正在生成报告" : "本轮已结束");
   if (report.phase === "failed") label = "本轮已结束 · 报告生成失败：" + report.error;
   if (busy) label = runtime.operation === "starting" ? "正在启动导航…" : "正在停止导航并保存报告…";
   if (runtime.error) label = runtime.error;
@@ -951,13 +956,22 @@ function updateRuntime() {
   const link = element("session-report");
   link.hidden = !report.url || !!busy || session.running;
   if (report.url) link.href = report.url;
-  showText("runtime-help", runtime.simulation ? "更换场景或应用已保存的参数，用「应用并重启」。新一轮等待你选择目标。" :
-    "先保存地图和参数，再启动或重启。勾选「允许实机行走」后会调用 G1 原厂速度接口；不勾选只做定位和指令预览。");
+  const download = element("session-download");
+  download.hidden = link.hidden;
+  if (report.url && session.id) {
+    download.href = "/session-bundle/" + session.id + ".zip";
+    download.download = "g1_report_" + session.id + ".zip";
+    if (!download.hidden && sessionStorage.getItem("report-download-session") === session.id) {
+      download.click();
+      sessionStorage.removeItem("report-download-session");
+      feedback("runtime-feedback", "报告已生成，已发起下载");
+    }
+  }
 }
 function runtimeOptions() {
   return snapshot.runtime.simulation ? {scene: element("simulation-scene").value,
-    pedestrians: element("runtime-people").checked, gui: element("runtime-gui").checked, rviz: element("runtime-rviz").checked} :
-    {enable_motion: element("runtime-motion").checked, rviz: element("runtime-rviz").checked};
+    locomotion: element("runtime-locomotion").value, pedestrians: element("runtime-people").checked,
+    gui: element("runtime-gui").checked} : {};
 }
 async function sessionAction(action) {
   const runtime = snapshot.runtime;
@@ -966,6 +980,8 @@ async function sessionAction(action) {
   for (const id of ["session-start", "session-finish", "session-apply"]) element(id).disabled = true;
   try {
     await request("/api/session/" + action, {session_id: runtime.session?.id, options: runtimeOptions()});
+    if (action === "finish" && runtime.session?.id && !runtime.simulation)
+      sessionStorage.setItem("report-download-session", runtime.session.id);
     setTarget(null);
     feedback("runtime-feedback", action === "finish" ? "正在结束本轮导航" : "正在应用启动设置");
   } catch (error) { feedback("runtime-feedback", error.message, true); feedback("feedback", error.message, true); }
@@ -974,6 +990,44 @@ async function sessionAction(action) {
 element("session-start").addEventListener("click", () => sessionAction("start"));
 element("session-finish").addEventListener("click", () => sessionAction("finish"));
 element("session-apply").addEventListener("click", () => sessionAction(snapshot.runtime?.session?.running ? "restart" : "start"));
+
+const armPhases = {takeover: "接管双臂和腰部", reach: "前伸", sweep: "腕部横移", hold: "保持",
+  approach: "移到取管位上方", align: "下探对准", grasp: "模拟取管", transfer: "提起并移到放置位",
+  place: "模拟放管", withdraw: "抬手离台", backoff: "退出桌沿",
+  return: "收臂", release: "释放控制权"};
+const armResults = {succeeded: "测试完成", stopped: "测试已停止", interrupted: "测试已中断"};
+let armPending = false;
+function updateArms() {
+  const arm = snapshot.arms || {};
+  const panel = element("arm-panel");
+  panel.hidden = !arm.session_id;
+  if (panel.hidden) return;
+  const changingSession = sessionPending || Boolean(snapshot.runtime?.operation);
+  element("arm-start").disabled = !online || !arm.ready || armPending || changingSession;
+  element("arm-stop").disabled = !online || !arm.active || armPending;
+  element("arm-demo").disabled = arm.active || armPending;
+  showText("arm-state", arm.active ? (arm.phase_label || armPhases[arm.phase] || "测试中") :
+    (arm.ready ? (armResults[arm.result] || "可启动独立手臂测试") : arm.reason));
+  if (arm.result === "interrupted" && arm.message) showText("arm-state", "测试已中断：" + arm.message);
+  const metrics = arm.metrics;
+  element("arm-metrics").hidden = !metrics;
+  if (metrics) showText("arm-metrics", `最大倾角 ${metrics.peak_tilt_deg.toFixed(1)}° · 最大偏移 ${metrics.peak_drift_cm.toFixed(1)} cm`);
+  const report = element("arm-report");
+  report.hidden = !arm.report || arm.active;
+  if (!report.hidden) report.href = `/arm-reports/${encodeURIComponent(arm.session_id)}/report.html`;
+}
+
+async function armAction(action) {
+  armPending = true;
+  updateArms();
+  try {
+    await request(`/api/arms/${action}`, {session_id: snapshot.arms.session_id, demo: element("arm-demo").value});
+    element("arm-feedback").hidden = true;
+  } catch (error) { feedback("arm-feedback", error.message, true); }
+  finally { armPending = false; await refreshState(); }
+}
+element("arm-start").addEventListener("click", () => armAction("run"));
+element("arm-stop").addEventListener("click", () => armAction("stop"));
 
 function goalPayload(pose, name) {
   return {

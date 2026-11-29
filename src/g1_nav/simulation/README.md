@@ -47,6 +47,8 @@ bash scripts/start.sh simulation scene:=complex gui:=true
 
 也可通过[网页入口](../web/README.md#启动)启动同一套 MuJoCo 导航，在浏览器查看地图和选点。终端启动的仿真也可以由网页接入。
 
+做上肢测试时，先执行 `bash scripts/start.sh simulation setup --controller gr00t_decoupled`，再在仿真启动时加 `locomotion:=gr00t_decoupled`。可以原地测试，也可以与导航同时执行。普通导航默认 `unitree_29`。[终端和网页操作](../arms/README.md#仿真)
+
 ## 建图与保存
 
 默认导航读取传感器SLAM地图。缺少地图、场景或地图校验变化时会提示重建。例如MuJoCo普通实验室：
@@ -154,6 +156,7 @@ bash scripts/start.sh simulation drive 0.20 0 0 5
 |---|---|
 | `scene:=normal` | 普通实验室。可选 `complex` 或 `305` |
 | `task:=navigation` | 默认导航；mapping建图，walking仅MuJoCo步态 |
+| `locomotion:=unitree_29` | 默认 Unitree 29 关节步态。工位动作选择 `gr00t_decoupled` |
 | `gui:=true` / `rviz:=false` | 打开三维窗口 / 关闭RViz；默认只开RViz |
 | `duration:=120` | 120个墙钟秒后退出，默认0不限时 |
 | `evaluation:=false` | 不记录导航评价；仿真默认true |

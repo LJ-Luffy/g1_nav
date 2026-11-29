@@ -21,10 +21,12 @@ g1_usage() {
                simulation assets 安装化学仪器模型；simulation scan 导出305实扫导航地图
                scene:=305 使用305实测布局；固定模板仅作 map_source:=scene 对照
   camera       PC2 相机：setup / start / stop / restart / status / logs
-  wireless     无线操作PC2：configure / start / view / fetch；view --mapping 查看PC2建图
+  wireless     无线操作PC2：configure / start / view / fetch
                记录存入 logs/wireless/
   report       重新生成最近一次导航评价报告；可传入某次测试目录
   points       地图标定点：teach / capture / set / list / go；仿真在子命令前加 --simulation
+  arm-demo     按需测试上肢，可与导航并行：run <动作>、stop、status；run --help 查看动作名
+               仿真在 run、stop 或 status 前加 --simulation
 USAGE
 }
 if [ "$#" -lt 1 ]; then
@@ -55,6 +57,9 @@ case "$G1_START_MODE" in
   points)
     source "$G1_START_ROOT/scripts/env.sh" navigation
     exec /usr/bin/python3 -m g1_nav.stations.stations "$@" ;;
+  arm-demo)
+    source "$G1_START_ROOT/scripts/env.sh" navigation
+    exec /usr/bin/python3 -m g1_nav.arms.cli "$@" ;;
   web)
     export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
     # 网页先加载 ROS，按所选模式建立通信，随后可从页面启动导航。

@@ -41,6 +41,38 @@ TEST(IneffectiveCommand, NearGoalDetectsRecordedDiagonalRequestBeforeProgressTim
   EXPECT_LT(stalled_at,2.3);
 }
 
+TEST(IneffectiveCommand, RealTurnExitRecognizesTheRecordedNonzeroRequestWithoutMotion) {
+  g1_navigation::IneffectiveCommandWindow window;
+  int resumes=0;
+  for (int i=0;i<25;++i)
+    resumes+=window.update(100.+i*.1,{.44,-3.65,1.296},{.073,.019,.042},{.003,0.,0.},
+                           true,false,.10,1.);
+  EXPECT_EQ(resumes,1);
+  window.reset();
+  for (int i=0;i<25;++i)
+    EXPECT_FALSE(window.update(200.+i*.1,{.44,-3.65,1.296},{0.,0.,0.},{0.,0.,0.},
+                               true,false,.10,1.));
+}
+
+TEST(RouteCentering, BothDirectionsTakeTheMiddleOfANarrowOpening) {
+  Grid grid;grid.width=100;grid.height=60;grid.resolution=.05;grid.x=0.;grid.y=-1.5;
+  grid.cells.assign(grid.width*grid.height,0);
+  for (int y=0;y<60;++y) for (int x=25;x<65;++x) {
+    const double center=-1.5+(y+.5)*.05;
+    if (std::abs(center)>.5)grid.cells[y*100+x]=65;
+  }
+  std::vector<Point> path;
+  for (int i=0;i<85;++i)path.emplace_back(.4+.05*i,.16);
+  const auto forward=centeredTransit(grid,path);
+  auto reverse=path;std::reverse(reverse.begin(),reverse.end());
+  reverse=centeredTransit(grid,reverse);std::reverse(reverse.begin(),reverse.end());
+  EXPECT_EQ(forward.front(),path.front());EXPECT_EQ(forward.back(),path.back());
+  EXPECT_NEAR(forward[42].second,0.,.024);EXPECT_NEAR(reverse[42].second,0.,.024);
+  const std::vector<Point> body{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  EXPECT_TRUE(blockedTransit(grid,body,forward).empty());
+  EXPECT_TRUE(blockedTransit(grid,body,reverse).empty());
+}
+
 TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection) {
   EscapeAttempts budget;
   EXPECT_TRUE(budget.available(2,10.));
@@ -291,6 +323,18 @@ TEST(EscapeGeometry, TenCentimetreExitFitsWhenLongerTranslationsHitTheOppositeWa
   EXPECT_LT(choices.front().dx,0.);
 }
 
+TEST(EscapeGeometry, OpenRetreatUsesAQuarterMetreInsteadOfTheFirstTenCentimetres) {
+  auto grid=freeMap();grid.occupied=254;grid.unknown=255;
+  for(unsigned y=0;y<grid.height;++y)grid.cells[y*grid.width+43]=254;
+  const std::vector<Point> body{{.1,.225},{.1,-.225},{-.1,-.225},{-.1,.225}};
+  const std::vector<Point> padded{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
+  const auto choices=escapeCandidates(grid,body,padded,2.,2.,0.,{3.,2.});
+  ASSERT_FALSE(choices.empty());
+  EXPECT_NEAR(std::hypot(choices.front().dx,choices.front().dy),.25,1e-9);
+  EXPECT_LT(choices.front().dx,0.);
+  EXPECT_TRUE(escapePathFree(grid,body,padded,2.,2.,0.,choices.front().dx,choices.front().dy,0.,nullptr,true));
+}
+
 TEST(EscapeGeometry, FinalHeadingEntryOutranksShortMovesThatOnlyFaceTheGoal) {
   auto grid=freeMap();grid.occupied=254;grid.unknown=255;
   for(unsigned y=38;y<76;++y) {
@@ -302,8 +346,8 @@ TEST(EscapeGeometry, FinalHeadingEntryOutranksShortMovesThatOnlyFaceTheGoal) {
   const Point goal{2.,3.};
   const auto old=escapeCandidates(grid,body,padded,2.,2.,M_PI_2,goal);
   ASSERT_FALSE(old.empty());
-  EXPECT_NEAR(std::hypot(old.front().dx,old.front().dy),.1,1e-6);
-  EXPECT_FALSE(turnFree(grid,padded,2.+old.front().dx,2.+old.front().dy,M_PI_2,0.));
+  EXPECT_NEAR(std::hypot(old.front().dx,old.front().dy),.25,1e-6);
+  EXPECT_FALSE(turnFree(grid,padded,2.,1.9,M_PI_2,0.)); // A 10 cm retreat is still too short.
   const auto choices=escapeCandidates(grid,body,padded,2.,2.,M_PI_2,goal,nullptr,0.);
   ASSERT_FALSE(choices.empty());const auto c=choices.front();
   EXPECT_GT(std::hypot(c.dx,c.dy),.1);EXPECT_LT(c.dy,-.1);
@@ -387,7 +431,7 @@ TEST(EscapeGeometry, CapturedParallelWallNeedsAnExitThatCanTurnBackTowardTheGoal
   EXPECT_FALSE(turnFree(grid,padded,dx,dy,yaw,std::atan2(-dy,.3-dx)));
   const auto selected=selectEscape(grid,actualBody,padded,0.,0.,yaw,{.3,0.});
   ASSERT_TRUE(selected);
-  EXPECT_NEAR(std::hypot(selected->dx,selected->dy),.15,1e-8);
+  EXPECT_NEAR(std::hypot(selected->dx,selected->dy),.25,1e-8);
   EXPECT_TRUE(turnFree(grid,padded,selected->dx,selected->dy,yaw,
       std::atan2(-selected->dy,.3-selected->dx)));
 }

@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace g1_navigation::recovery {
-inline constexpr double escapeMinDistance=.10,escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.15;
+inline constexpr double escapeMinDistance=.10,escapePreferredDistance=.25,escapeMaxDistance=.50,escapeMaxTime=8.,escapeMaxSpeed=.15;
 // Watch actual closing toward the fixed escape endpoint, not requested speed
 // or arbitrary stance motion. The default four seconds covers walking startup
 // and stance transfer; final-pose control can reuse its existing longer timeout.
@@ -286,7 +286,7 @@ inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<P
     return {};
   }
   std::vector<Escape> choices;
-  for(double distance:{escapeMinDistance,.15,.20,.30,.40,escapeMaxDistance})for(double angle:{0.,M_PI,M_PI_2,-M_PI_2,M_PI/4,-M_PI/4,3*M_PI/4,-3*M_PI/4}) {
+  for(double distance:{escapeMinDistance,.15,.20,escapePreferredDistance,.30,.40,escapeMaxDistance})for(double angle:{0.,M_PI,M_PI_2,-M_PI_2,M_PI/4,-M_PI/4,3*M_PI/4,-3*M_PI/4}) {
     const double dx=distance*std::cos(yaw+angle),dy=distance*std::sin(yaw+angle);
     if(!escapePathFree(grid,body,padded,x,y,yaw,dx,dy,0.,nullptr,true))continue;
     const double ex=x+dx,ey=y+dy;double clearance=.75;
@@ -300,7 +300,8 @@ inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<P
     choices.push_back(Escape{dx,dy,score});
   }
   std::stable_sort(choices.begin(),choices.end(),[](const auto& a,const auto& b){
-    const double da=std::hypot(a.dx,a.dy),db=std::hypot(b.dx,b.dy);
+    const double da=std::abs(std::hypot(a.dx,a.dy)-escapePreferredDistance);
+    const double db=std::abs(std::hypot(b.dx,b.dy)-escapePreferredDistance);
     return std::abs(da-db)>.01 ? da<db : a.score>b.score;
   });
   // Prefer room to resume forward tracking, rather than immediately needing
@@ -309,8 +310,8 @@ inline std::vector<Escape> escapeCandidates(const Grid& grid,const std::vector<P
     return turnFree(grid,padded,x+c.dx,y+c.dy,yaw,
         std::atan2(goal.second-y-c.dy,goal.first-x-c.dx));
   });
-  // A short exit that can face the goal position may still be unable to
-  // enter its stand. Prefer the shortest exit with a checked final-heading
+  // An exit that can face the goal position may still be unable to
+  // enter its stand. Prefer a useful step with a checked final-heading
   // turn AND connection; retain ordinary exits when no direct entry fits.
   if(std::isfinite(goal_yaw))std::stable_partition(choices.begin(),choices.end(),[&](const auto& c) {
     const double ex=x+c.dx,ey=y+c.dy;
@@ -354,6 +355,54 @@ inline std::vector<Point> blockedTransit(const Grid& grid, const std::vector<Poi
     }
   }
   return blocked;
+}
+
+// Move the middle of a narrow, two-sided passage toward equal clearance.
+// Use metre-based windows so the result is independent of waypoint spacing.
+inline std::vector<Point> centeredTransit(const Grid& grid,const std::vector<Point>& path) {
+  if (path.size()<3) return path;
+  std::vector<double> arc(path.size());
+  for (size_t i=1;i<path.size();++i)
+    arc[i]=arc[i-1]+std::hypot(path[i].first-path[i-1].first,path[i].second-path[i-1].second);
+  const double step=std::min(grid.resolution/2,.025);
+  std::vector<Point> offsets(path.size(),{0.,0.});
+  for (size_t i=1;i+1<path.size();++i) {
+    if (arc[i]<.25||arc.back()-arc[i]<.55) continue;
+    const auto before=std::lower_bound(arc.begin(),arc.end(),arc[i]-.23)-arc.begin();
+    const auto after=std::min(path.size()-1,size_t(std::lower_bound(arc.begin(),arc.end(),arc[i]+.23)-arc.begin()));
+    const double x=path[i].first,y=path[i].second;
+    const double dx=path[after].first-path[before].first,dy=path[after].second-path[before].second;
+    const double length=std::hypot(dx,dy);
+    if (length<.10) continue;
+    const Point normal{-dy/length,dx/length};
+    const auto side=[&](double sign) {
+      for (double d=step;d<=.85;d+=step) {
+        const int k=grid.index(x+sign*d*normal.first,y+sign*d*normal.second);
+        if (k<0||grid.cells[k]==grid.unknown) break;
+        if (grid.blocked(k)) return d;
+      }
+      return 0.;
+    };
+    const double left=side(1.),right=side(-1.);
+    if (left==0.||right==0.) continue;
+    const double scale=std::clamp((1.35-left-right)/.25,0.,1.);
+    const double shift=scale*std::clamp(.5*(left-right),-.22,.22);
+    offsets[i]={normal.first*shift,normal.second*shift};
+  }
+  auto route=path;
+  for (size_t i=1;i+1<path.size();++i) {
+    const double fade=std::clamp(std::min((arc[i]-.22)/.36,(arc.back()-arc[i]-.5)/.36),0.,1.);
+    if (fade==0.) continue;
+    Point shift{0.,0.};double weight=0.;
+    for (auto it=std::lower_bound(arc.begin(),arc.end(),arc[i]-.32);
+         it!=arc.end()&&*it<arc[i]+.32;++it) {
+      const double w=1.-std::abs(*it-arc[i])/.32;
+      const auto& p=offsets[it-arc.begin()];
+      shift.first+=w*p.first;shift.second+=w*p.second;weight+=w;
+    }
+    route[i].first+=fade*shift.first/weight;route[i].second+=fade*shift.second/weight;
+  }
+  return route;
 }
 
 enum class GoalState {Valid, Outside, Unknown, Occupied, FootprintBlocked};

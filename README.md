@@ -1,18 +1,20 @@
 # G1 建图与导航
 
-面向宇树 **G1 29DOF + MID360S** 的 ROS 2 项目，提供雷达建图、地图定位、定点导航与动态避障，也支持地图标定点、D435i 画面、导航评价及 MuJoCo 仿真。
+面向宇树 **G1 29DOF + MID360S** 的 ROS 2 项目，提供雷达建图、地图定位、定点导航与动态避障，也支持标定点、工位动作、D435i 画面、导航评价及 MuJoCo 仿真。
 
 ## 先选择运行方式
 
 | 方式 | 导航运行在哪里 | 从哪里开始 |
 |---|---|---|
-| 外接电脑有线连接 G1 | 自己的 Ubuntu 22.04 + ROS 2 Humble 电脑 | 按本文第1～6节操作 |
-| PC2 机载运行，无线操作 | G1 PC2 的 Humble 容器；自己的电脑负责操作和可选显示 | 首次看 [PC2部署](docs/G1_PC2无线导航部署.md)，日常看 [PC2使用](docs/G1_PC2用户使用.md) |
-| 仿真 | 自己的 Ubuntu 22.04 + ROS 2 Humble 电脑 | 完成编译后看 [第7节](#7-仿真)，无需连接机器人 |
+| 有线实机 | 外接电脑通过网线连接 G1 | [有线终端与 RViz](#4-实机导航) · [本机网页](#网页操作) |
+| PC2 无线 | G1 PC2 的 Humble 容器 | [首次部署](docs/G1_PC2无线导航部署.md) · [无线终端](docs/G1_PC2用户使用.md#从自己电脑启动) · [PC2 网页](docs/G1_PC2用户使用.md#网页导航入口) |
+| 本机仿真 | 自己的 Ubuntu 22.04 + ROS 2 Humble 电脑 | [MuJoCo 终端与 RViz](#7-仿真) · [本机网页](#仿真网页) |
 
-**本文命令默认在自己的导航电脑、`~/g1_nav` 目录执行。** 新终端先执行 `cd ~/g1_nav`；`scripts/start.sh` 自动加载 ROS 和当前项目的工作空间。PC2 命令按无线指南执行，注意区分宿主机、容器和自己的电脑。
+**本文命令在自己的电脑、`~/g1_nav` 目录执行。** 新终端先进入该目录，`scripts/start.sh` 会加载 ROS 和当前项目的工作空间。
 
-[首次部署](#1-首次部署) · [配置](#2-连接与配置) · [建图](#3-建图与保存) · [导航](#4-实机导航) · [标定点](#5-保存和使用标定点) · [相机](#6-相机) · [仿真](#7-仿真) · [报告](#8-查看测试报告) · [网页](#网页操作)
+[首次部署](#1-首次部署) · [配置](#2-连接与配置) · [建图](#3-建图与保存) · [实机导航](#4-实机导航) · [网页](#网页操作) · [标定点](#5-保存和使用标定点) · [相机](#6-相机) · [仿真](#7-仿真) · [报告](#8-查看测试报告)
+
+工位动作可直接跳到[有线实机](#工位动作测试)、[仿真](#仿真工位动作)或 [PC2 无线](docs/G1_PC2用户使用.md#测试手臂)。
 
 ## 1. 首次部署
 
@@ -94,7 +96,7 @@ bash scripts/start.sh save
 
 已有数据库只需重导二维图时，**先退出建图**，再运行 `bash scripts/start.sh save --offline`。地图切换、导出选项和点位失效规则见 [地图说明](maps/README.md)。
 
-PC2 机载建图的容器启动、地图保存及两端同步见 [无线建图步骤](docs/G1_PC2用户使用.md#5-建图和切换地图)；自己的电脑用 `bash scripts/start.sh wireless view --mapping` 查看实时地图。
+PC2 机载建图、无线查看和地图同步见 [无线建图步骤](docs/G1_PC2用户使用.md#5-建图和切换地图)。
 
 ## 4. 实机导航
 
@@ -125,6 +127,67 @@ bash scripts/start.sh navigation enable_motion:=true
 | `evaluation:=false` | 不记录本轮评价 |
 
 结束时在**启动导航的终端**按 **Ctrl+C**，等待报告生成后再关闭终端。已经运行的 PC2 相机需单独停止。界面工具见 [RViz说明](config/rviz/README.md)，定位与到达机制见 [设计原理](设计原理.md)。
+
+### 工位动作测试
+
+使用 G1 原厂常规运控（FSM 500/501）启动实机行走导航。demo 与导航独立，可在导航运行期间测试。在**有线导航电脑的另一终端、`~/g1_nav`**执行。下面的动作任选一条。
+
+```bash
+bash scripts/start.sh arm-demo run single_reach   # 右臂前伸
+# bash scripts/start.sh arm-demo run dual_reach   # 双臂前伸
+# bash scripts/start.sh arm-demo run wrist_sweep  # 右腕前伸后横移
+# bash scripts/start.sh arm-demo run tube_transfer  # 试管取放演练
+# bash scripts/start.sh arm-demo run dual_grasp  # 双臂夹抱取放
+# bash scripts/start.sh arm-demo run hand_over   # 右手交给左手
+# bash scripts/start.sh arm-demo run pipette     # 左手托盘，右手多点点样
+```
+
+「试管取放演练」用右手空载完成伸手、对准、提起横移、放下和收臂。取放点和抬手高度可按台面调整。[动作参数说明](src/g1_nav/arms/README.md#试管取放演练)
+
+「双臂夹抱取放」「双手交接」「移液点样」分别演练两手一起搬、右手送左手接、左手稳住右手连续点样。[站位和参数](src/g1_nav/arms/README.md#双臂与移液演练)
+
+在另一终端查看动作状态。
+
+```bash
+bash scripts/start.sh arm-demo status
+```
+
+提前收臂时，在动作终端按 **Ctrl+C**，或在另一终端执行下面的命令。收臂到位后短暂停稳，再用约 2 秒交还上肢控制，测试进程随后退出。
+
+```bash
+bash scripts/start.sh arm-demo stop
+```
+
+动作期间保持开始时的腰部姿势，报告会显示腰部最大偏离。双臂和腰的增益、重力补偿和动作速度在 [config/arms.yaml](config/arms.yaml) 中设置。实机下次启动 demo 时生效；仿真重启后生效。导航本身不启动 demo 的反馈订阅或上肢控制发布者；原有只读关节反馈用于雷达自身过滤。网页操作见下节。
+
+## 网页操作
+
+### 有线实机网页
+
+完成有线连接、配置和建图后，在**连接 G1 的外接电脑、`~/g1_nav`**启动网页服务。
+
+```bash
+bash scripts/start.sh web
+```
+
+用同一台电脑打开 `http://127.0.0.1:8080`。已运行的导航可以直接接入。机器人进入可行走的运控状态后，在导航控制页下方选择地图并点「启动导航」，再发送目标即可行走。实机网页结束导航后自动下载本轮报告。PC2 上开网页及电脑终端启动 RViz 见 [PC2 网页导航](docs/G1_PC2用户使用.md#网页导航入口)。
+
+### 仿真网页
+
+完成 [MuJoCo 安装](#7-仿真)后，在**自己的电脑、`~/g1_nav`**启动网页服务。
+
+```bash
+bash scripts/start.sh web --simulation
+```
+
+打开 `http://127.0.0.1:8080`。在导航控制页下方的「地图与设置」选择场景，再点「启动仿真」。默认普通场景、Unitree 29 关节控制器、动态行人开启。三维窗口和 RViz 按需勾选。需要测试伸臂时，先准备权重并在启动前选择 GR00T。[仿真工位动作](#仿真工位动作)
+
+### 在页面上导航和测试
+
+1. 等地图和定位就绪。实机需要校正时，在地图上选实际位置、拖出朝向，再展开「设置机器人位置」提交。
+2. 拖出目标和朝向，点「预览路线」查看规划，点「开始导航」执行。「保存选点」只保存标定点。
+3. 工位动作使用实机常规运控或仿真 GR00T。在「工位动作测试」选动作并点「开始测试」。demo 按需启动，可原地测试，也可与导航同时运行。点「停止测试」可提前收臂，动作结束后点「查看动作报告」。
+4. 点「结束导航 · 保存报告」结束整轮。若工位动作正在运行，先等双臂收回，再点「查看本次报告」。关闭浏览器标签页后导航继续运行，网页服务用它的启动终端 **Ctrl+C** 退出。
 
 ## 5. 保存和使用标定点
 
@@ -209,6 +272,48 @@ bash scripts/start.sh simulation scene:=305 gui:=true
 
 等待定位和导航激活后，用 RViz 的 **2D Goal Pose** 发目标，或用 `points --simulation` 保存、执行点位。每次只开一套，切换前按 **Ctrl+C** 退出并等待报告。去掉 `gui:=true` 只开 RViz；加 `rviz:=false` 可关闭 RViz。MuJoCo 窗口中 **F** 跟随、**O** 俯瞰；终端实时倍率 `0.50×` 表示仿真1秒需要现实2秒。
 
+### 仿真工位动作
+
+首次测试前在**自己的电脑、`~/g1_nav`**准备 GR00T 权重。
+
+```bash
+bash scripts/start.sh simulation setup --controller gr00t_decoupled
+```
+
+**终端启动**。下面以 305 场景为例。保留启动终端，等机器人站稳即可测试。需要走到工位时，在 RViz 发导航目标。
+
+```bash
+bash scripts/start.sh simulation scene:=305 locomotion:=gr00t_decoupled gui:=true
+```
+
+**网页启动**。按[仿真网页](#仿真网页)启动服务，到导航控制页下方的「地图与设置」，将「仿真控制器」选为「工位动作 · GR00T」。启动后在「工位动作测试」选动作、点「开始测试」。
+
+也可在**同一电脑的另一终端、`~/g1_nav`**执行动作。下面的动作任选一条。
+
+```bash
+bash scripts/start.sh arm-demo --simulation run single_reach   # 右臂前伸
+# bash scripts/start.sh arm-demo --simulation run dual_reach   # 双臂前伸
+# bash scripts/start.sh arm-demo --simulation run wrist_sweep  # 右腕前伸后横移
+# bash scripts/start.sh arm-demo --simulation run tube_transfer  # 试管取放演练
+# bash scripts/start.sh arm-demo --simulation run dual_grasp  # 双臂夹抱取放
+# bash scripts/start.sh arm-demo --simulation run hand_over   # 双手交接
+# bash scripts/start.sh arm-demo --simulation run pipette     # 移液点样
+```
+
+在另一终端查看状态。
+
+```bash
+bash scripts/start.sh arm-demo --simulation status
+```
+
+在动作终端按 **Ctrl+C** 可提前收臂，或在另一终端执行下面的命令。动作结束后可以继续本轮仿真导航。
+
+```bash
+bash scripts/start.sh arm-demo --simulation stop
+```
+
+仿真和实机共用 [config/arms.yaml](config/arms.yaml)，修改后重启仿真。
+
 ### 建图或更新仿真地图
 
 缺少地图、校验不匹配或修改了静态布局时，先建图。以下以 MuJoCo 普通场景为例：
@@ -238,45 +343,22 @@ bash scripts/start.sh simulation save
 
 ## 8. 查看测试报告
 
-在启动终端按 **Ctrl+C** 结束导航，等终端给出路径后打开 `report.html`。目标表分别显示位置误差（厘米）和朝向误差（度），按最右列的“展开”可查看该目标的明细。下方轨迹图标出起点、终点和各编号目标。目标数据在 `goals.csv`，过程采样在 `trace.csv`，无线启动结束后压缩为 `trace.csv.gz`。
+在启动终端按 **Ctrl+C** 后按提示打开 `report.html`，或在网页用「结束导航 · 保存报告」。目标表分别显示位置误差（厘米）和朝向误差（度），按最右列的「展开」查看该目标明细。下方轨迹图标出起点、终点和各编号目标。目标数据在 `goals.csv`，过程采样在 `trace.csv` 或 `trace.csv.gz`。
 
 | 启动方式 | 默认保存位置 |
 |---|---|
 | 本机实机导航、仿真 | `logs/evaluation/<本轮目录>/` |
-| `wireless start` | 两端 `logs/wireless/<本轮目录>/`，报告在 `pc2/evaluation/` 下 |
+| 工位动作 | 动作完成即生成 `logs/evaluation/<时间>_工位动作/report.html` |
+| PC2 无线 | [PC2 记录与取回](docs/G1_PC2用户使用.md#7-查看记录) |
 | 开发复测 | 显式追加 `evaluation_dir:=logs/development` |
 
 ```bash
 bash scripts/start.sh report                              # 重生成最近一次日常测试报告
 bash scripts/start.sh report logs/evaluation/某次测试目录   # 重生成指定报告
+bash scripts/start.sh report --output-dir logs/development # 重生成最近一次开发复测报告
 ```
 
 仿真报告同时列出现实用时、仿真用时和实时倍率，`1.00×` 表示二者同步。位置和朝向误差各自标明是仿真真值、定位估计还是独立实测。解释和实测补填方法见[评价说明](logs/evaluation/README.md)。
-
-## 网页操作
-
-终端、RViz 和无线启动步骤继续适用。网页是新增的导航入口，可查看地图和轨迹、选点导航、保存点位、设置初始位置、调整常用参数及查看报告。
-
-**本机仿真**先完成第7节依赖安装，在自己的电脑、项目根目录执行。
-
-```bash
-cd ~/g1_nav
-bash scripts/start.sh web --simulation
-```
-
-浏览器打开 `http://127.0.0.1:8080`，点击「启动仿真」。默认普通场景、动态行人开启、桌面窗口关闭，场景和窗口在「地图与设置」选择。网页只控制虚拟 G1。
-
-**PC2 实机**先完成[无线部署](docs/G1_PC2无线导航部署.md)及建图，在 PC2 宿主机终端执行，示例 IP 换成 PC2 的 Wi-Fi 地址。
-
-```bash
-docker start g1-nav
-docker exec -it -w /home/unitree/g1_nav g1-nav \
-  bash scripts/start.sh web --host 192.168.1.20
-```
-
-自己的电脑打开 `http://192.168.1.20:8080`。可连接已运行的导航，也可从页面启动。默认拟运行，勾选「允许实机行走」后启动的导航可驱动机器人。需要初始定位时，选中实际位置和朝向，展开「设置机器人位置」提交，再等待定位匹配。
-
-在地图拖出目标朝向，点「开始导航」执行。「保存选点」只保存点位。「结束导航 · 保存报告」结束整轮并显示报告链接。网页启动的报告默认保存在服务所在电脑的 `logs/evaluation/`。网页服务用它的终端 `Ctrl+C` 退出，关闭浏览器标签页后导航继续运行。完整操作、原有会话接入及开发目录设置见[网页说明](src/g1_nav/web/README.md)。
 
 ## 9. 文件入口与常见问题
 
@@ -284,6 +366,7 @@ docker exec -it -w /home/unitree/g1_nav g1-nav \
 |---|---|
 | 改速度、容差、轮廓、规划器、DDS | [配置说明](config/README.md) |
 | 查完整命令及上层调用示例 | [操作脚本](scripts/README.md) |
+| 查网页设置、诊断和报告选项 | [网页说明](src/g1_nav/web/README.md) |
 | 查编译、离线检查 | [构建说明](docs/build.md) |
 | 找实现模块及上游依赖 | [源码索引](src/README.md)、[上游依赖](third_party/README.md) |
 | 查地图、点位、导出选项 | [地图说明](maps/README.md) |

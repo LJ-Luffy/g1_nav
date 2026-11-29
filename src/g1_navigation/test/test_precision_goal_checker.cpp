@@ -33,7 +33,7 @@ class PrecisionPlugin : public testing::Test {
     geometry_msgs::msg::Pose p;p.position.x=x;p.position.y=y;
     p.orientation=tf2::toMsg(tf2::Quaternion(0,0,std::sin(yaw/2),std::cos(yaw/2)));return p;
   }
-  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> tracking() {
+  std::shared_ptr<nav2_costmap_2d::Costmap2DROS> tracking(bool hardware=false) {
     node->declare_parameter("controller_frequency",10.);
     node->declare_parameter("FollowPath.motion_model",std::string("Omni"));
     node->declare_parameter("FollowPath.model_dt",.1);
@@ -43,6 +43,8 @@ class PrecisionPlugin : public testing::Test {
     node->declare_parameter("FollowPath.vx_min",-.25);
     node->declare_parameter("FollowPath.vy_max",.25);
     node->declare_parameter("FollowPath.wz_max",.5);
+    node->declare_parameter("FollowPath.heading_response_time",hardware?.35:1.2);
+    node->declare_parameter("FollowPath.heading_min_translation",hardware?.10:0.);
     node->declare_parameter("FollowPath.vx_std",.12);
     node->declare_parameter("FollowPath.vy_std",.10);
     node->declare_parameter("FollowPath.wz_std",.16);
@@ -190,6 +192,176 @@ TEST_F(PrecisionPlugin, LastElevenCentimetresCloseDespiteLowSpeedAttenuationAndD
   finish(map);
 }
 
+TEST_F(PrecisionPlugin, DelayedLateralStepsSettleWithoutRepeatedGoalCrossings) {
+  auto map=tracking();target();
+  for(const double initial:{.14,.40}) {
+    SCOPED_TRACE(initial);
+    double y=initial;bool reached=false;int crossings=0;double previous=y;
+    geometry_msgs::msg::Twist measured;
+    // The hardware trace's lateral response follows the requested speed by
+    // roughly one second. A short goal must settle with that gait response.
+    std::deque<geometry_msgs::msg::Twist> queued(8);
+    for(int i=0;i<200&&!reached;++i) {
+      const auto c=command(80.+i*.1,0.,y,0.,measured);
+      reached=checker->isGoalReached(pose(0.,y),pose(0.,0.),measured);
+      queued.push_back(c);const auto request=queued.front();queued.pop_front();
+      measured.linear.y+=(request.linear.y-measured.linear.y)*.3;
+      y+=measured.linear.y*.1;
+      if(y*previous<0.)++crossings;
+      previous=y;
+    }
+    EXPECT_TRUE(reached);EXPECT_LE(crossings,1);EXPECT_LT(std::abs(y),.05);
+  }
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, FinalSevenCentimetresOvercomeWalkingDeadbandAndDelay) {
+  auto map=tracking();target();
+  double x=.035,y=.058;bool reached=false;
+  geometry_msgs::msg::Twist measured;
+  std::deque<geometry_msgs::msg::Twist> queued(8);
+  for(int i=0;i<200&&!reached;++i) {
+    auto c=command(80.+i*.1,x,y,0.,measured);
+    reached=checker->isGoalReached(pose(x,y),pose(0.,0.),measured);
+    // Recorded final commands around 5 cm/s produced no actual walking.
+    if(std::hypot(c.linear.x,c.linear.y)<.065)c.linear.x=c.linear.y=0.;
+    queued.push_back(c);const auto request=queued.front();queued.pop_front();
+    measured.linear.x+=(request.linear.x-measured.linear.x)*.3;
+    measured.linear.y+=(request.linear.y-measured.linear.y)*.3;
+    x+=measured.linear.x*.1;y+=measured.linear.y*.1;
+  }
+  EXPECT_TRUE(reached);EXPECT_LT(std::hypot(x,y),.05);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, QuickWalkingResponseDoesNotKeepStoppingOutsideArrival) {
+  auto map=tracking();target();
+  double x=.30;bool reached=false;int starts=0;bool walking=false;
+  geometry_msgs::msg::Twist measured;
+  std::deque<geometry_msgs::msg::Twist> queued(2);
+  int i=0;
+  for(;i<120&&!reached;++i) {
+    auto c=command(80.+i*.1,x,0.,0.,measured);
+    const bool requested=std::abs(c.linear.x)>.065;
+    if(requested&&!walking)++starts;
+    walking=requested;
+    if(!requested)c.linear.x=0.;
+    reached=checker->isGoalReached(pose(x,0.),pose(0.,0.),measured);
+    queued.push_back(c);const auto request=queued.front();queued.pop_front();
+    measured.linear.x+=(request.linear.x-measured.linear.x)*.3;
+    x+=measured.linear.x*.1;
+  }
+  RecordProperty("arrival_seconds",i*.1);RecordProperty("walking_starts",starts);
+  EXPECT_TRUE(reached);EXPECT_LE(starts,2);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, HardwareApproachCrossesMeasuredDeadbandInEveryDirection) {
+  auto map=tracking(true);
+  for(const double direction:{0.,.6,M_PI_2,2.8}) {
+    target();checker->reset();
+    double x=.24*std::cos(direction),y=.24*std::sin(direction);bool reached=false;
+    geometry_msgs::msg::Twist measured;
+    std::deque<geometry_msgs::msg::Twist> queued(2);
+    int i=0;
+    for(;i<160&&!reached;++i) {
+      auto c=command(200.+direction*100.+i*.1,x,y,0.,measured);
+      reached=checker->isGoalReached(pose(x,y),pose(0.,0.),measured);
+      // This live session stayed still at 0.066 m/s; 0.10--0.15 m/s moved.
+      if(std::hypot(c.linear.x,c.linear.y)<.09)c.linear.x=c.linear.y=0.;
+      queued.push_back(c);const auto request=queued.front();queued.pop_front();
+      measured.linear.x+=(request.linear.x-measured.linear.x)*.5;
+      measured.linear.y+=(request.linear.y-measured.linear.y)*.5;
+      x+=measured.linear.x*.1;y+=measured.linear.y*.1;
+    }
+    EXPECT_TRUE(reached)<<direction;EXPECT_LT(i*.1,8.);EXPECT_LT(std::hypot(x,y),.05);
+  }
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, GaitVelocityRippleKeepsTheFinalApproachContinuous) {
+  auto map=tracking();target();
+  double centre=.30,sway=0.,amplitude=0.,mean_velocity=0.;
+  bool reached=false,walking=false;int starts=0,steps=0;
+  geometry_msgs::msg::Twist measured,smoothed;
+  for(;steps<120&&!reached;++steps) {
+    const double x=centre+sway;
+    const auto c=command(80.+steps*.1,x,0.,0.,measured);
+    reached=checker->isGoalReached(pose(x,0.),pose(0.,0.),measured);
+    const bool next=std::abs(c.linear.x)>.03;
+    if(next&&!walking)++starts;
+    walking=next;
+    smoothed.linear.x+=std::clamp(c.linear.x-smoothed.linear.x,-.05,.05);
+    mean_velocity+=(smoothed.linear.x-mean_velocity)*(1.-std::exp(-.1/.25));
+    centre+=mean_velocity*.1;
+    amplitude+=(.012*std::min(1.,std::abs(smoothed.linear.x)/.1)-amplitude)*.35;
+    const double next_sway=amplitude*std::sin(2*M_PI*(steps+1)*.1/.5);
+    measured.linear.x=mean_velocity+(next_sway-sway)/.1;
+    sway=next_sway;
+  }
+  RecordProperty("arrival_seconds",steps*.1);RecordProperty("walking_starts",starts);
+  EXPECT_TRUE(reached);EXPECT_LE(starts,2);EXPECT_LT(steps*.1,6.);
+  EXPECT_LT(std::abs(centre+sway),.05);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, SettlingBodySwayDoesNotTriggerAnotherWalkingStep) {
+  auto map=tracking();target();
+  command(40.,.035,0.,0.,stopped);
+  for(int i=1;i<=8;++i) {
+    const double x=i%2?.056:.035;
+    const auto c=command(40.+i*.1,x,0.,0.,stopped);
+    EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);
+    EXPECT_FALSE(checker->isGoalReached(pose(x,0.),pose(0.,0.),stopped));
+  }
+  bool reached=false;
+  for(int i=9;i<=19;++i) {
+    command(40.+i*.1,.035,0.,0.,stopped);
+    reached|=checker->isGoalReached(pose(.035,0.),pose(0.,0.),stopped);
+  }
+  EXPECT_TRUE(reached);finish(map);
+}
+
+TEST_F(PrecisionPlugin, DelayedFinalTurnStopsOnHeadingWithoutRepeatedReversals) {
+  auto map=tracking();target();
+  double x=.14,y=0.,heading=-M_PI_2,overshoot=0.;bool reached=false;
+  int direction=0,reversals=0,steps=0;
+  geometry_msgs::msg::Twist measured,smoothed;
+  // Fit to the 2026-11-29 simulation output/odometry: angular response
+  // time constant about 0.45 s. The normal velocity smoother also ramps
+  // zero requests, so returning zero does not stop the physical turn.
+  for(;steps<200&&!reached;++steps) {
+    const auto c=command(80.+steps*.1,x,y,heading,measured);
+    reached=checker->isGoalReached(pose(x,y,heading),pose(0.,0.),measured);
+    if(std::abs(c.angular.z)>.04) {
+      const int next=c.angular.z>0?1:-1;
+      if(direction&&direction!=next)++reversals;
+      direction=next;
+    }
+    smoothed.linear.x+=std::clamp(c.linear.x-smoothed.linear.x,-.05,.05);
+    smoothed.linear.y+=std::clamp(c.linear.y-smoothed.linear.y,-.04,.04);
+    smoothed.angular.z+=std::clamp(c.angular.z-smoothed.angular.z,-.05,.05);
+    measured.linear.x+=(smoothed.linear.x-measured.linear.x)*(1-std::exp(-.1/.3));
+    measured.linear.y+=(smoothed.linear.y-measured.linear.y)*(1-std::exp(-.1/.3));
+    measured.angular.z+=(smoothed.angular.z-measured.angular.z)*(1-std::exp(-.1/.45));
+    x+=(std::cos(heading)*measured.linear.x-std::sin(heading)*measured.linear.y)*.1;
+    y+=(std::sin(heading)*measured.linear.x+std::cos(heading)*measured.linear.y)*.1;
+    heading+=measured.angular.z*.1;overshoot=std::max(overshoot,heading);
+  }
+  RecordProperty("arrival_seconds",steps*.1);RecordProperty("turn_reversals",reversals);
+  RecordProperty("overshoot_degrees",overshoot*180/M_PI);
+  EXPECT_TRUE(reached);EXPECT_LE(reversals,1);EXPECT_LT(overshoot,.10);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, ModerateFinalTurnStartsBeforeTheLastTwentyCentimetres) {
+  auto map=tracking();target(0.,0.,1.4);
+  const auto c=command(80.,.5,0.,0.,stopped);
+  EXPECT_GE(c.angular.z,.049); // One 0.1 s acceleration step toward the goal heading.
+  EXPECT_GT(std::hypot(c.linear.x,c.linear.y),0.);
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, NearBenchClosingChoosesAStandThatFitsItsRemainingTurn) {
   auto map=tracking();auto* costs=map->getCostmap();
   for(unsigned y=0;y<costs->getSizeInCellsY();++y)
@@ -219,7 +391,9 @@ TEST_F(PrecisionPlugin, PrealignedApproachContinuesBeyondTheShortEscapeDistance)
   target(0.,.153,-M_PI_2);
   EXPECT_LT(command(80.,.4,.35,0.,stopped).angular.z,0.);
   geometry_msgs::msg::Twist correction;
-  EXPECT_NO_THROW(correction=command(80.1,.58,.155,-M_PI_2+.04,stopped));
+  // Allow the commanded turn to ramp down before checking translation speed.
+  for(int i=1;i<=5;++i)
+    EXPECT_NO_THROW(correction=command(80.+.1*i,.58,.155,-M_PI_2+.04,stopped));
   const double heading=-M_PI_2+.04;
   EXPECT_LT(std::cos(heading)*correction.linear.x-std::sin(heading)*correction.linear.y,-.01);
   EXPECT_GT(std::sin(heading)*correction.linear.x+std::cos(heading)*correction.linear.y,0.);
@@ -310,9 +484,26 @@ TEST_F(PrecisionPlugin, StalledDiagonalApproachStartsCheckedClosingBeforeProgres
 TEST_F(PrecisionPlugin, ConfiguredFiveCentimetreGoalDoesNotHideASmallerArrivalCircle) {
   auto map=tracking();target();bool reached=false;
   for(int i=0;i<=10;++i) {
-    const auto c=command(80.+i*.1,.035,0.,0.,stopped);
+    const auto c=command(80.+i*.1,.045,0.,0.,stopped);
     EXPECT_DOUBLE_EQ(c.linear.x,0.);EXPECT_DOUBLE_EQ(c.linear.y,0.);
-    reached|=checker->isGoalReached(pose(.035,0.),pose(0.,0.),stopped);
+    reached|=checker->isGoalReached(pose(.045,0.),pose(0.,0.),stopped);
+  }
+  EXPECT_TRUE(reached);finish(map);
+}
+
+TEST_F(PrecisionPlugin, MovingApproachLeavesRoomForTheBodyToSettle) {
+  auto map=tracking();target();
+  geometry_msgs::msg::Twist moving;moving.linear.x=.07;
+  const auto approach=command(80.,-.043,0.,0.,moving);
+  EXPECT_GT(approach.linear.x,0.);
+  EXPECT_FALSE(checker->isGoalReached(pose(-.043,0.),pose(0.,0.),moving));
+  const auto stop=command(80.1,-.032,0.,0.,moving);
+  EXPECT_DOUBLE_EQ(stop.linear.x,0.);
+  bool reached=false;
+  for(int i=2;i<=12;++i) {
+    const auto c=command(80.+i*.1,-.043,0.,0.,stopped);
+    EXPECT_DOUBLE_EQ(c.linear.x,0.);
+    reached|=checker->isGoalReached(pose(-.043,0.),pose(0.,0.),stopped);
   }
   EXPECT_TRUE(reached);finish(map);
 }
@@ -535,13 +726,13 @@ TEST_F(PrecisionPlugin, ConstrainedPrealignmentLeavesYawRoomAfterChoosingAStand)
   finish(map);
 }
 
-TEST_F(PrecisionPlugin, ExcursionResumesFeedbackWithoutASecondSettleTimer) {
+TEST_F(PrecisionPlugin, PersistentStoppedExcursionResumesPositionFeedback) {
   auto map=tracking();target();
   command(40.,.035,0.,0.,stopped);
   for(int i=1;i<8;++i) {
     target(); // Ordinary replans must not interrupt completion of the last step.
     const auto c=command(40.+i*.1,.055,0.,0.,stopped);
-    EXPECT_LT(c.linear.x,0.);
+    if(i>=3) { EXPECT_LT(c.linear.x,0.); }
     EXPECT_DOUBLE_EQ(c.linear.y,0.);
     EXPECT_FALSE(checker->isGoalReached(pose(.055,0.,0.),pose(0.,0.),stopped));
   }
@@ -571,8 +762,9 @@ TEST_F(PrecisionPlugin, BrakingExcursionDoesNotRestartWalkingBeforeMotionEnds) {
   }
   EXPECT_TRUE(reached);
   c=command(61.7,.056,0.,0.,stopped);
-  EXPECT_LT(c.linear.x,0.); // A stopped excursion resumes position feedback.
   EXPECT_FALSE(checker->isGoalReached(pose(.056,0.),pose(0.,0.),stopped));
+  for(int i=18;i<=21;++i)c=command(60.+i*.1,.056,0.,0.,stopped);
+  EXPECT_LT(c.linear.x,0.); // A persistent stopped offset resumes feedback.
   finish(map);
 }
 
@@ -619,11 +811,15 @@ TEST_F(PrecisionPlugin, ClearedTemporaryObstacleReclaimsArrivalRoomFromCachedSta
   auto map=tracking();auto* grid=map->getCostmap();
   for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,254);
   target(.65,0.,M_PI_2);
-  for(int i=0;i<8;++i)command(90.+i*.1,.595,.005,M_PI_2,stopped);
+  geometry_msgs::msg::Twist constrained;
+  for(int i=0;i<8;++i)constrained=command(90.+i*.1,.595,.005,M_PI_2,stopped);
+  EXPECT_LT(std::hypot(constrained.linear.x,constrained.linear.y),.065);
   for(unsigned y=0;y<grid->getSizeInCellsY();++y)grid->setCost(58,y,0);
   geometry_msgs::msg::Twist c;
   for(int i=0;i<8;++i)c=command(91.+i*.1,.595,.005,M_PI_2,stopped);
-  EXPECT_GT(std::hypot(c.linear.x,c.linear.y),.10);
+  EXPECT_GT(std::hypot(c.linear.x,c.linear.y),.065);
+  // The direction now points to the original centre, not the cached stand.
+  EXPECT_NEAR(c.linear.x*.055-c.linear.y*.005,0.,1e-6);
   EXPECT_LT(c.linear.y,0.); // Toward the now-free original centre.
   finish(map);
 }

@@ -10,6 +10,7 @@
 | [camera.yaml](camera.yaml) | PC2登录、相机工作空间、采集数据流、接收和显示参数 | 执行camera restart；首次先setup |
 | [wireless.yaml](wireless.yaml) | 两端无线IP、PC2项目路径和容器名 | 结束导航后执行wireless configure |
 | [robot_models.yaml](robot_models.yaml) | 官方URDF、关节映射和只读反馈校验 | 核对对应型号，重启相关程序 |
+| [arms.yaml](arms.yaml) | 仿真与实机共用的手臂增益、重力补偿、速度及交接时长。`waist` 设置腰部保持参数，各演练段设置取放点、间距或高度 | 重启本轮导航，见 [工位动作](../src/g1_nav/arms/README.md#参数与报告) |
 | [pc2.Dockerfile](pc2.Dockerfile) | PC2所需Humble容器的安装清单 | 按 [部署指南](../docs/G1_PC2无线导航部署.md)构建环境 |
 | [bt/](bt/README.md) | 单目标、多点行为树 | 修改后重启导航 |
 | [rviz/](rviz/README.md) | 建图和导航显示布局 | 在RViz重载或重新启动 |
@@ -41,6 +42,7 @@ bash scripts/start.sh config
 | `gicp.min_height` / `gicp.max_height` | 定位高度范围，当前12～200 cm，与实时避障独立 |
 | `max_forward_speed` / `max_yaw_speed` | 速度上限，当前0.50 m/s / 0.50 rad/s；实际行走会按路线和障碍减速 |
 | `navigation.xy_goal_tolerance` / `yaw_goal_tolerance` | 脚下导航中心的位置 / 最终朝向容差，当前5 cm / 0.1 rad；还需连续停稳0.8秒 |
+| `navigation.approach_response_time` / `minimum_approach_speed` | 实机末段响应时间 / 有效平移请求下限，当前0.35秒 / 0.10 m/s；仿真按速度策略单独生成 |
 | `navigation.blocked_wait_timeout` | 堵路等待秒数；0持续等待，可取消或换目标 |
 | `navigation.enable_backtrack_recovery` | 是否允许持续卡住后的受保护短移脱困 |
 | `evaluation.enabled` / `sample_rate` | 是否记录 / 采样Hz；采样率支持1～10，不改变控制频率 |

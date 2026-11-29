@@ -676,9 +676,10 @@ def main():
     args = parser.parse_args()
     if args.report is not None:
         if args.report == 'latest':
-            candidates = [path.parent for path in OUTPUT.glob('*/goals.csv')]
+            root = args.output_dir.expanduser()
+            candidates = [path.parent for path in root.glob('*/goals.csv')]
             if not candidates:
-                parser.error('项目 logs/evaluation/ 中还没有测试记录')
+                parser.error(f'{root} 下还没有导航测试记录')
             directory = max(candidates, key=session_sort_key)
         else:
             directory = Path(args.report).expanduser()

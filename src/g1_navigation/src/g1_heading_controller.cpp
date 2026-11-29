@@ -54,9 +54,14 @@ class G1HeadingController final : public nav2_core::Controller {
     max_y_=read("vy_max",.25);max_yaw_=read("wz_max",.5);
     ax_=read("heading_linear_acceleration",.5);ay_=read("heading_lateral_acceleration",.4);
     aw_=read("heading_angular_acceleration",.5);
+    response_time_=read("heading_response_time",.35);
+    min_translation_=read("heading_min_translation",.10);
     dt_=1./node->get_parameter("controller_frequency").as_double();
     for(double value:{max_x_,max_y_,max_yaw_,ax_,ay_,aw_,dt_,reset_period_,approach_distance_,goal_distance_})
       if(!std::isfinite(value)||value<=0)throw std::runtime_error("Invalid G1 controller parameter");
+    if(!std::isfinite(response_time_)||response_time_<=0 ||
+        !std::isfinite(min_translation_)||min_translation_<0||min_translation_>recovery::escapeMaxSpeed)
+      throw std::runtime_error("Invalid G1 approach response parameter");
     nav2_util::declare_parameter_if_not_declared(node,name+".primary_controller",
         rclcpp::ParameterValue(std::string("nav2_mppi_controller::MPPIController")));
     const auto type=node->get_parameter(name+".primary_controller").as_string();
@@ -95,6 +100,7 @@ class G1HeadingController final : public nav2_core::Controller {
       nav2_core::GoalChecker* checker) override {
     std::lock_guard<std::mutex> lock(mutex_);
     const double now=clock_->now().seconds();
+    const double elapsed=now-last_time_;
     if(now<last_time_||now-last_time_>reset_period_) {resetTask();last_command_=velocity;}
     last_time_=now;
     if(!std::isfinite(task_started_))task_started_=now;
@@ -112,17 +118,25 @@ class G1HeadingController final : public nav2_core::Controller {
       distance=std::hypot(goal.position.x-robot.pose.position.x,goal.position.y-robot.pose.position.y);
       const double heading=tf2::getYaw(robot.pose.orientation);
       const double ex=goal.position.x-robot.pose.position.x,ey=goal.position.y-robot.pose.position.y;
+      if(!have_mean_error_) {mean_error_={ex,ey};have_mean_error_=true;}
+      else {
+        const double blend=-std::expm1(-elapsed/.2);
+        mean_error_[0]+=blend*(ex-mean_error_[0]);
+        mean_error_[1]+=blend*(ey-mean_error_[1]);
+      }
       dx=std::cos(heading)*ex+std::sin(heading)*ey;dy=-std::sin(heading)*ex+std::cos(heading)*ey;
       angle=angles::shortest_angular_distance(heading,tf2::getYaw(goal.orientation));
       yaw=std::abs(angle);if(arrival)arrival->setGoalError(distance,angle);
     }
     const bool mppi_tracking=is_mppi_&&!path_.poses.empty();
     const bool near_goal=distance<=approach_distance_+.20;
+    const bool real_transit=!near_goal&&min_translation_>0.;
     const bool stalled=ineffective_.update(now,
         {pose.pose.position.x,pose.pose.position.y,tf2::getYaw(pose.pose.orientation)},
         {last_command_.linear.x,last_command_.linear.y,last_command_.angular.z},
         {velocity.linear.x,velocity.linear.y,velocity.angular.z},
-        mppi_tracking&&last_mppi_command_&&speed_scale_>0.,near_goal);
+        mppi_tracking&&last_mppi_command_&&speed_scale_>0.,near_goal,
+        real_transit?min_translation_:.06,real_transit?1.:2.);
     last_mppi_command_=false;
     closing_after_stall_=near_goal&&(closing_after_stall_||stalled);
     const auto zero=[&]() {
@@ -152,9 +166,10 @@ class G1HeadingController final : public nav2_core::Controller {
         const double closing_angle=angles::normalize_angle(angle+stand_angle);
         const double closing_yaw=std::abs(closing_angle);
         const double align_yaw_tolerance=.5*std::max(0.,yaw_tolerance-std::abs(stand_angle));
-        // Control and arrival share the user's circle. Do not introduce a
-        // hidden smaller position threshold beside a legitimate tight stand.
+        // Arrival uses the configured circle. A moving approach leaves
+        // settling room where the selected stand has space for it.
         const double position_limit=tolerance.position.x;
+        const double landing_radius=stand_?std::min(position_limit,.7*position_limit+stand_offset):position_limit;
         if(arrival)arrival->setGoalError(distance,angle,position_limit);
         // Finish a requested stop before sending another walking step. A
         // transient excursion during the last step is not a stopped pose.
@@ -162,7 +177,10 @@ class G1HeadingController final : public nav2_core::Controller {
         if(stopping_) {
           if(std::hypot(velocity.linear.x,velocity.linear.y)>stopped.linear.x ||
              std::abs(velocity.angular.z)>stopped.angular.z)return zero();
-          if(distance<=position_limit&&yaw<=yaw_tolerance)return zero();
+          // Let a body sway return before starting another step. Arrival
+          // still uses the current, unfiltered pose and measured velocity.
+          if((distance<=position_limit||std::hypot(mean_error_[0],mean_error_[1])<=position_limit)&&
+              yaw<=yaw_tolerance)return zero();
           stopping_=false;
         }
         if(prealigning_&&closing_yaw<=align_yaw_tolerance) {prealigning_=false;prealigned_=true;}
@@ -170,7 +188,7 @@ class G1HeadingController final : public nav2_core::Controller {
         constexpr double max_turn_approach=1.10;
         const double turning_lead=std::clamp(recovery::escapeMaxSpeed*closing_yaw/(.8*max_yaw_),
             aligned_range,max_turn_approach);
-        const bool big_turn_in_range=closing_yaw>=M_PI_2&&distance<=turning_lead;
+        const bool turn_in_range=closing_yaw>2*yaw_tolerance&&distance<=turning_lead;
         bool stand_can_turn=closing_yaw<=2*yaw_tolerance;
         if(!prealigned_&&!prealigning_&&distance<=entry_distance&&distance>tolerance.position.x&&
             closing_yaw>2*yaw_tolerance) {
@@ -182,7 +200,7 @@ class G1HeadingController final : public nav2_core::Controller {
           const double sx=stopping(velocity.linear.x,ax_),sy=stopping(velocity.linear.y,ay_);
           prealign_pose_.pose.position.x+=std::cos(heading)*sx-std::sin(heading)*sy;
           prealign_pose_.pose.position.y+=std::sin(heading)*sx+std::cos(heading)*sy;
-          const bool early_turn=distance>turning_range&&(distance<=aligned_range||big_turn_in_range);
+          const bool early_turn=distance>turning_range&&(distance<=aligned_range||turn_in_range);
           prealigning_=needsPrealignment(prealign_pose_,pose,stand_?*stand_:path_.poses.back(),
               early_turn,stand_can_turn);
           if(prealigning_)RCLCPP_INFO_THROTTLE(logger_,*clock_,2000,
@@ -196,8 +214,7 @@ class G1HeadingController final : public nav2_core::Controller {
           const double ey=prealign_pose_.pose.position.y-pose.pose.position.y;
           correction.twist.linear.x=std::clamp(1.5*(std::cos(heading)*ex+std::sin(heading)*ey),-.12,.12);
           correction.twist.linear.y=std::clamp(1.5*(-std::sin(heading)*ex+std::cos(heading)*ey),-.12,.12);
-          correction.twist.angular.z=std::copysign(std::min(max_yaw_*speed_scale_,
-              std::sqrt(2*aw_*std::max(0.,closing_yaw-align_yaw_tolerance))),closing_angle);
+          correction.twist.angular.z=closingTurn(closing_angle,velocity.angular.z);
           boundCorrection(correction.twist);
           if(prepareCorrection(pose,velocity,correction.twist)) {last_command_=correction.twist;return correction;}
           prealigning_=false;
@@ -205,7 +222,11 @@ class G1HeadingController final : public nav2_core::Controller {
         const bool inside=distance<=position_limit&&yaw<=std::abs(tf2::getYaw(tolerance.orientation));
         // The checker owns the single stopped interval; braking does not
         // count as arrival. Reassess the closing target after motion ends.
-        if(inside){stopping_=true;return zero();}
+        const bool stationary=std::hypot(velocity.linear.x,velocity.linear.y)<=stopped.linear.x&&
+            std::hypot(last_command_.linear.x,last_command_.linear.y)<=stopped.linear.x;
+        // A moving approach leaves room for the body to settle. An already
+        // stationary pose uses the complete configured arrival circle.
+        if(inside&&(stationary||distance<=landing_radius)){stopping_=true;return zero();}
         // A few cm/s of MPPI sample averaging may never activate a walking
         // step. Keep the existing checked closing after an early turn so
         // ordinary path tracking cannot undo alignment near the goal. A
@@ -214,7 +235,7 @@ class G1HeadingController final : public nav2_core::Controller {
         // Room to turn at the stand leaves a checked option if walking and
         // yaw do not progress together exactly as predicted.
         const bool walk_and_turn=stand_can_turn&&distance<=max_turn_approach&&
-            (turn_while_walking_||big_turn_in_range);
+            (turn_while_walking_||turn_in_range);
         if(prealigned_||distance<=closing_range||closing_after_stall_||walk_and_turn) {
           if(stand_) {
             auto robot=pose;
@@ -225,25 +246,36 @@ class G1HeadingController final : public nav2_core::Controller {
             dx=std::cos(h)*ex+std::sin(h)*ey;dy=-std::sin(h)*ex+std::cos(h)*ey;
           }
           const double closing_distance=std::max(1e-8,std::hypot(dx,dy));
-          // Brake for the measured closing motion, rather than assuming the
-          // robot is stationary until its pose crosses the tolerance boundary.
-          const double closing=std::max(0.,(dx*velocity.linear.x+dy*velocity.linear.y)/closing_distance);
           const double acceleration=std::min(ax_,ay_);
           // Brake against the point we actually steer toward. A shifted
           // stand can be 5 cm from the requested centre: using the centre's
           // error here kept asking for a full step millimetres from the stand.
           const double stopping_radius=.5*std::max(0.,position_limit-stand_offset);
-          const double remaining=closing_distance-stopping_radius-
-              closing*dt_-closing*closing/(2*acceleration);
-          // Keep the delayed walking response from chasing each centimetre
-          // of stance motion with another large correction. The speed cap,
-          // measured braking distance and complete sweep remain shared.
-          const double speed=std::min({recovery::escapeMaxSpeed,max_x_*speed_scale_,2.*closing_distance,
-              std::sqrt(2*acceleration*std::max(0.,remaining))});
+          const double remaining=std::max(0.,closing_distance-stopping_radius);
+          // Solve v*response + v²/(2*a) = remaining for a continuous speed
+          // envelope. Instantaneous gait velocity no longer latches a stop
+          // outside the arrival circle. Small corrections retain step authority;
+          // a constrained stand still uses its own remaining distance.
+          const double response=response_time_;
+          const double braking_speed=std::sqrt(std::pow(acceleration*response,2)+
+              2*acceleration*remaining)-acceleration*response;
+          const double landing_speed=std::max(min_translation_,std::sqrt(std::pow(acceleration*response,2)+
+              2*acceleration*(position_limit+landing_radius))-acceleration*response);
+          const double approach_speed=closing_distance<=aligned_range?
+              std::min(recovery::escapeMaxSpeed,landing_speed):recovery::escapeMaxSpeed;
+          double speed=remaining>0.?std::min({approach_speed,max_x_*speed_scale_,
+              std::max(min_translation_,2.*closing_distance),std::max({min_translation_,.08,braking_speed})}):0.;
+          if(closing_distance>turning_range&&closing_yaw>yaw_tolerance) {
+            // Give the remaining turn time to finish during the approach.
+            // The inner position loop retains full drift correction authority.
+            const double turn_rate=.8*max_yaw_*speed_scale_;
+            const double turn_time=closing_yaw/turn_rate+turn_rate/aw_;
+            speed=std::min(speed,closing_distance/turn_time);
+          }
           geometry_msgs::msg::TwistStamped correction;correction.header=pose.header;
           correction.twist.linear.x=speed*dx/closing_distance;correction.twist.linear.y=speed*dy/closing_distance;
           correction.twist.linear.y=std::clamp(correction.twist.linear.y,-max_y_*speed_scale_,max_y_*speed_scale_);
-          correction.twist.angular.z=std::clamp(3.*closing_angle,-max_yaw_*speed_scale_,max_yaw_*speed_scale_);
+          correction.twist.angular.z=closingTurn(closing_angle,velocity.angular.z);
           boundCorrection(correction.twist);
           if(prepareCorrection(pose,velocity,correction.twist,stand_?&*stand_:&path_.poses.back())) {
             if(walk_and_turn&&!turn_while_walking_)RCLCPP_INFO_THROTTLE(logger_,*clock_,3000,
@@ -263,10 +295,25 @@ class G1HeadingController final : public nav2_core::Controller {
     // critics. Retain the checked approach only while it can keep executing.
     closing_after_stall_=false;turn_while_walking_=false;
     if(mppi_tracking) {
+      // After a turn the original gait can remain stationary at 5--8 cm/s.
+      // Reuse the checked route departure for one step, then return to MPPI.
+      if(real_transit&&(stalled||now<resume_until_)) {
+        if(stalled)resume_until_=now+.8;
+        if(auto departure=checkedDeparture(pose,velocity,true)) {
+          if(stalled) {
+            static_cast<nav2_mppi_controller::MPPIController&>(*primary_).reset();
+            primary_->setPlan(path_);
+            RCLCPP_INFO(logger_,"Resuming the walk along a checked route after ineffective low speed");
+          }
+          last_command_=departure->twist;
+          return *departure;
+        }
+        resume_until_=0.;
+      }
       if(stalled) {
         static_cast<nav2_mppi_controller::MPPIController&>(*primary_).reset();
         primary_->setPlan(path_);
-        RCLCPP_WARN(logger_,"No pose progress for 2 s; reseeding MPPI once");
+        RCLCPP_WARN(logger_,"No pose progress at low speed; reseeding MPPI once");
       }
       const double approach=distance>=approach_distance_?1.:
           std::clamp(std::max(distance/approach_distance_,std::min(.6,yaw/.8)),.40,1.);
@@ -290,8 +337,17 @@ class G1HeadingController final : public nav2_core::Controller {
     }
   }
  private:
+  double closingTurn(double angle,double measured_rate) const {
+    // Account for the gait response before applying the angular stopping
+    // envelope. The downstream smoother also ramps a zero-speed request.
+    const double toward=std::max(0.,std::copysign(1.,angle)*measured_rate);
+    const double remaining=std::max(0.,std::abs(angle)-.5*toward);
+    return std::copysign(std::min({max_yaw_*speed_scale_,3.*remaining,
+        std::sqrt(2*aw_*remaining)}),angle);
+  }
   std::optional<geometry_msgs::msg::TwistStamped> checkedDeparture(
-      const geometry_msgs::msg::PoseStamped& pose,const geometry_msgs::msg::Twist& velocity) {
+      const geometry_msgs::msg::PoseStamped& pose,const geometry_msgs::msg::Twist& velocity,
+      bool resume_walk=false) {
     auto current=pose;
     if(current.header.frame_id!=path_.header.frame_id&&!nav2_util::transformPoseInTargetFrame(
         pose,current,*tf_,path_.header.frame_id))return {};
@@ -317,7 +373,7 @@ class G1HeadingController final : public nav2_core::Controller {
       command.twist.linear.x*=recovery::escapeMaxSpeed/magnitude;
       command.twist.linear.y*=recovery::escapeMaxSpeed/magnitude;
     }
-    if(!prepareCorrection(pose,velocity,command.twist,&endpoint,true))return {};
+    if(!prepareCorrection(pose,velocity,command.twist,&endpoint,true,resume_walk))return {};
     return command;
   }
   std::optional<geometry_msgs::msg::PoseStamped> goalStand(
@@ -414,7 +470,8 @@ class G1HeadingController final : public nav2_core::Controller {
   }
   bool prepareCorrection(const geometry_msgs::msg::PoseStamped& pose,
       const geometry_msgs::msg::Twist& measured,geometry_msgs::msg::Twist& command,
-      const geometry_msgs::msg::PoseStamped* closing_target=nullptr,bool require_body_clear=false) {
+      const geometry_msgs::msg::PoseStamped* closing_target=nullptr,bool require_body_clear=false,
+      bool require_margin_clear=false) {
     auto current=pose;
     if(current.header.frame_id!=costmap_->getGlobalFrameID()&&!nav2_util::transformPoseInTargetFrame(
         pose,current,*tf_,costmap_->getGlobalFrameID()))return false;
@@ -428,7 +485,7 @@ class G1HeadingController final : public nav2_core::Controller {
     if(require_body_clear&&!recovery::poseFree(grid,body_,start[0],start[1],start[2]))return false;
     const bool leaving_margin=!recovery::poseFree(grid,body,start[0],start[1],start[2]);
     if(leaving_margin) {
-      if(!closing_target)return false;
+      if(!closing_target||require_margin_clear)return false;
       // Same low-speed receding bounds as the existing raw-point guard.
       command.angular.z=std::clamp(command.angular.z,-.12,.12);
     }
@@ -467,6 +524,8 @@ class G1HeadingController final : public nav2_core::Controller {
     prealigning_=false;prealigned_=false;stopping_=false;
     closing_after_stall_=false;turn_while_walking_=false;last_mppi_command_=false;
     task_started_=std::numeric_limits<double>::quiet_NaN();stand_.reset();ineffective_.reset();
+    have_mean_error_=false;
+    resume_until_=0.;
   }
   std::mutex mutex_;
   pluginlib::ClassLoader<nav2_core::Controller> loader_{"nav2_core","nav2_core::Controller"};
@@ -477,13 +536,17 @@ class G1HeadingController final : public nav2_core::Controller {
   std::shared_ptr<nav2_costmap_2d::Costmap2DROS> costmap_;
   std::vector<recovery::Point> body_;
   geometry_msgs::msg::Twist last_command_;
+  std::array<double,2> mean_error_{};
+  bool have_mean_error_=false;
   IneffectiveCommandWindow ineffective_;
   geometry_msgs::msg::PoseStamped prealign_pose_;
   std::optional<geometry_msgs::msg::PoseStamped> stand_;
   nav_msgs::msg::Path path_;
   double speed_scale_=1.,max_x_=.5,reset_period_=1.,approach_distance_=.6;
   double max_y_=.25,max_yaw_=.5,ax_=.5,ay_=.4,aw_=.5,dt_=.1,goal_distance_=.8;
+  double response_time_=.35,min_translation_=.10;
   double last_time_=-std::numeric_limits<double>::infinity();
+  double resume_until_=0.;
   double task_started_=std::numeric_limits<double>::quiet_NaN();
   bool is_mppi_=false,prealigning_=false,prealigned_=false,stopping_=false;
   bool last_mppi_command_=false,closing_after_stall_=false,turn_while_walking_=false;

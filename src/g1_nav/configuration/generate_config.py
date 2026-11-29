@@ -238,13 +238,16 @@ def generate(root, nav_template, source_root=None):
                             'threshold_to_consider': 0.15},
         'PathAlignCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['path_align_weight']),
                             'max_path_occupancy_ratio': 0.05,
-                            'trajectory_point_step': 4, 'threshold_to_consider': 0.5,
-                            'offset_from_furthest': 12},
+                            # A slow start or a corner still needs route guidance.
+                            # At 5 cm path spacing, 12 points left the first 60 cm
+                            # without this cost and let endpoint attraction cut in.
+                            'trajectory_point_step': 2, 'threshold_to_consider': 0.5,
+                            'offset_from_furthest': 2},
         'PathFollowCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': float(mppi['path_follow_weight']),
                              # Keep following the detour until the precision
                              # region. Euclidean distance <1.4 m does not mean
                              # the remaining route is a clear straight line.
-                             'offset_from_furthest': 5, 'threshold_to_consider': 0.5},
+                             'offset_from_furthest': 2, 'threshold_to_consider': 0.5},
         'TwirlingCritic': {'enabled': True, 'cost_power': 1, 'cost_weight': 1.0 if natural else 4.0},
         # 保留指令连续性和净空直线巡航；路线与末段位姿交给原生评分。
         'G1MotionCritic': {'enabled': True,
@@ -291,6 +294,11 @@ def generate(root, nav_template, source_root=None):
             'use_rotate_to_heading': True, 'allow_reversing': False,
             'max_angular_accel': acc_yaw, 'rotate_to_heading_angular_vel': max_yaw,
             'max_robot_pose_search_dist': 5.0, 'vx_max': max_x}
+
+    if controller['FollowPath']['plugin'] == 'g1_navigation::G1HeadingController':
+        controller['FollowPath'].update(
+            heading_response_time=float(navigation['approach_response_time']),
+            heading_min_translation=float(navigation['minimum_approach_speed']))
 
     # 全局和局部共用去地面后的观测，让全局重规划也能绕过新障碍。
     for name in ['local_costmap', 'global_costmap']:

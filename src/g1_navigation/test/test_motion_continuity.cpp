@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <rcl/time.h>
 #include <thread>
+#include <pluginlib/class_loader.hpp>
 #include "../src/g1_motion_critic.cpp"
 
 class MotionContinuity : public testing::Test {
@@ -88,6 +89,31 @@ TEST_F(MotionContinuity, ExpiredOrInvalidFeedbackFallsBackToMeasuredMotion) {
 TEST_F(MotionContinuity, AStopDoesNotRetainTheOldDirectionalPreference) {
   approved(-.2);approved(0.);const auto costs=score();EXPECT_NEAR(costs[0],costs[1],1e-5f);
 }
+
+TEST_F(MotionContinuity, SlowCornerAlreadyScoresTheRouteBeforeSixtyCentimetresOfPrediction) {
+  pluginlib::ClassLoader<mppi::critics::CriticFunction> loader("nav2_mppi_controller","mppi::critics::CriticFunction");
+  auto align=loader.createSharedInstance("mppi::critics::PathAlignCritic");
+  node->declare_parameter("FollowPath.PathAlignCritic.offset_from_furthest",2);
+  node->declare_parameter("FollowPath.PathAlignCritic.trajectory_point_step",2);
+  align->on_configure(node,"FollowPath","FollowPath.PathAlignCritic",map,parameters.get());
+  mppi::models::State state;state.reset(2,10);state.pose.pose.orientation.w=1.;
+  mppi::models::Trajectories trajectories;trajectories.reset(2,10);
+  mppi::models::Path path;path.reset(25);
+  for(size_t i=0;i<25;++i){path.x(i)=.05f*std::min(i,size_t(3));path.y(i)=.05f*std::max(0,int(i)-3);}
+  for(size_t i=0;i<10;++i) {
+    const float progress=.025f*i;
+    trajectories.x(0,i)=std::min(.15f,progress);trajectories.y(0,i)=std::max(0.f,progress-.15f);
+    trajectories.x(1,i)=progress*.7071f;trajectories.y(1,i)=progress*.7071f;
+  }
+  xt::xtensor<float,1> costs=xt::zeros<float>({2});float dt=.1f;
+  mppi::CriticData data{state,trajectories,path,costs,dt,false,nullptr,nullptr,std::vector<bool>(25,true),size_t(5)};
+  align->score(data);
+  EXPECT_GT(costs(1),costs(0)+.15f);
+  // A blocked local path must still permit a detour, rather than forcing
+  // the robot to track an obstacle that appeared on the old route.
+  costs.fill(0.f);data.path_pts_valid=std::vector<bool>(25,false);align->score(data);
+  EXPECT_NEAR(costs(0),costs(1),1e-6f);
+}
 TEST_F(MotionContinuity, NearCabinetRelaxesExtraLateralPreferenceAndGoalCanSideStep) {
   const float clear=sideCost(2.f,false),near=sideCost(2.f,true),at_margin=sideCost(2.f,true,.05);
   EXPECT_NEAR(clear,.2f,1e-5f);
@@ -101,4 +127,31 @@ TEST_F(MotionContinuity, DoNotKeepDeferringForwardAlignmentToTheEndOfEveryPredic
   // costs measured inside the goal region, where lateral preference fades.
   const float crab_now=transit[0]-terminal[0],crab_later=transit[1]-terminal[1];
   EXPECT_GT(crab_now,3.f*crab_later);EXPECT_GT(crab_later,0.f);
+}
+
+TEST(ObstacleMotion, StationsDoNotMoveAndCrossingHasAConsistentLead) {
+  using Tracker=g1_navigation::ObstacleMotion;
+  Tracker tracker;
+  std::vector<Tracker::XY> points;
+  float y=-.55f;
+  std::vector<g1_navigation::MovingObstacle> moving;
+  for (int frame=0;frame<7;++frame) {
+    points.clear();
+    for (int i=0;i<4;++i) for (int j=0;j<4;++j) {
+      points.push_back({1.f+.075f*i,y+.075f*j});
+      points.push_back({-.8f+.075f*i,.7f+.075f*j});
+    }
+    moving=tracker.update(10.+frame*.1,{0.f,0.f},points);
+    if(frame<2){
+      EXPECT_TRUE(moving.empty());
+    }
+    y+=.055f;
+  }
+  ASSERT_EQ(moving.size(),1u);
+  EXPECT_NEAR(moving[0].vx,0.f,.01f);
+  EXPECT_GT(moving[0].vy,.28f);
+  const float future_y=moving[0].y+moving[0].vy*.8f;
+  EXPECT_GT(g1_navigation::movingClearanceCost(.95f,future_y,moving[0].x,future_y,.36f),
+            g1_navigation::movingClearanceCost(.95f,-.55f,moving[0].x,future_y,.36f));
+  EXPECT_TRUE(tracker.update(11.,{0.f,0.f},points).empty());
 }

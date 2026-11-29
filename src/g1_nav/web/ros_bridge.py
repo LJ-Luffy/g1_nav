@@ -29,11 +29,14 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException
 from unique_identifier_msgs.msg import UUID
 from visualization_msgs.msg import Marker, MarkerArray
 
+from g1_nav.arms.motion import DEMOS
+from g1_nav.arms.service import PREFIX as ARM_PREFIX, STATUS as ARM_STATUS
 from g1_nav.configuration.common import rotation_from_quaternion
 from g1_nav.evaluation.metrics import heading, stamp_seconds
 from g1_nav.evaluation.schema import TERMINAL_REASONS
@@ -173,6 +176,7 @@ class DashboardBridge(Node):
             ('/localization_status', lambda m: self.record('localization', json_object(m)), qos_profile_sensor_data),
             ('/g1_navigation/recovery_status', self.on_recovery, latched),
             ('/g1_cmd_status', lambda m: self.record('command', json_object(m)), qos_profile_sensor_data),
+            (ARM_STATUS, lambda m: self.record('arms', json_object(m)), latched),
         ]:
             self.create_subscription(String, name, callback, qos)
         self.create_subscription(MarkerArray, '/g1_navigation/stations', self.on_stations, latched)
@@ -200,6 +204,8 @@ class DashboardBridge(Node):
         self.through_cancel = self.create_client(CancelGoal, '/navigate_through_poses/_action/cancel_goal')
         self.lifecycle = self.create_client(GetState, '/bt_navigator/get_state')
         self.map_client = self.create_client(GetMap, '/map_server/map')
+        self.arm_clients = {name: self.create_client(Trigger, ARM_PREFIX + '/run/' + name) for name in DEMOS}
+        self.arm_clients['stop'] = self.create_client(Trigger, ARM_PREFIX + '/stop')
         self.wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(.5, self.poll_navigation, clock=self.wall_clock)
 
@@ -410,6 +416,12 @@ class DashboardBridge(Node):
                          and command and not unavailable and self.fresh('active', 1.5)
                          and self.planner.server_is_ready() and self.navigator.server_is_ready()
                          and (self.ending_session is None or session.get('id') != self.ending_session))
+            arms = self.fresh('arms', 2.) or {}
+            if not session or arms.get('session_id') != session.get('id'):
+                arms = {}
+            if not arms and session and session.get('mode') in ('hardware', 'dry_run'):
+                from g1_nav.arms.runtime import snapshot as arm_snapshot
+                arms = arm_snapshot(session['id'])
             idle = not self.navigation_busy() and self.preview_id is None
             revision = self.grid.info['revision'] if self.grid else None
             return dict(session=session, map_revision=revision, ready=ready, can_start=ready and idle,
@@ -419,7 +431,7 @@ class DashboardBridge(Node):
                         pose=pose, stations=self.stations if session else [],
                         path=self.paths if session else [], obstacles=self.fresh('obstacles', timeout) or [],
                         goal=self.goal_snapshot(), localization=localization,
-                        recovery=self.fresh('recovery', 3.) or {}, command=command,
+                        recovery=self.fresh('recovery', 3.) or {}, command=command, arms=arms,
                         odom=self.fresh('odom', timeout), parameters=self.parameters if session else None,
                         velocities={name: self.fresh(name, timeout) for name in ('controller', 'request', 'approved')})
 
@@ -712,6 +724,11 @@ class DashboardBridge(Node):
             session = self.fresh('session', SESSION_TIMEOUT)
             if not session or session.get('id') != identifier:
                 return False
+            arms = self.fresh('arms', 2.) or {}
+            if not arms and session.get('mode') in ('hardware', 'dry_run'):
+                from g1_nav.arms.runtime import snapshot as arm_snapshot
+                arms = arm_snapshot(identifier)
+            should_stop = arms.get('session_id') == identifier and arms.get('active')
             clients = [self.nav_cancel, self.through_cancel, self.preview_cancel]
             futures = [client.call_async(CancelGoal.Request()) for client in clients if client.service_is_ready()]
         for future in futures:
@@ -719,6 +736,24 @@ class DashboardBridge(Node):
                 await_future(future, 2., '等待任务取消')
             except TimeoutError:
                 pass  # Launch shutdown also stops the command bridge.
+        if should_stop:
+            self.arm_action('stop', {'session_id': identifier})
+            deadline = time.monotonic() + 16.
+            previous_remaining = math.inf
+            while time.monotonic() < deadline:
+                with self.lock:
+                    status = self.fresh('arms', 2.) or {}
+                if status.get('session_id') != identifier:
+                    return False
+                if not status.get('active'):
+                    break
+                remaining = status.get('stop_remaining_s')
+                if type(remaining) in (int, float) and 0. <= remaining < previous_remaining:
+                    deadline = max(deadline, time.monotonic() + remaining + 2.)
+                    previous_remaining = remaining
+                time.sleep(.1)
+            else:
+                return False
         deadline = time.monotonic()+4.
         zero_since = None
         while time.monotonic() < deadline:
@@ -733,3 +768,28 @@ class DashboardBridge(Node):
                 return True
             time.sleep(.05)
         return False
+
+    def arm_action(self, action, data):
+        name = 'stop'
+        if action == 'run':
+            name = data.get('demo')
+            if not isinstance(name, str) or name not in DEMOS:
+                raise ValueError('请选择工位动作')
+        client = self.arm_clients[name]
+        with self.lock:
+            session = self.fresh('session', SESSION_TIMEOUT) or {}
+            if not session or session.get('id') != data.get('session_id'):
+                raise ValueError('导航会话已变化，请刷新页面')
+            if action == 'run' and session.get('id') == self.ending_session:
+                raise RuntimeError('本轮导航正在结束')
+        if session.get('mode') in ('hardware', 'dry_run'):
+            from g1_nav.arms.runtime import launch, stop
+            from g1_nav.bringup.session import active_session
+            return (dict(accepted=True, **launch(name, active_session(False))) if action == 'run'
+                    else stop(session['id']))
+        if not client.service_is_ready():
+            raise RuntimeError('等待工位动作接口')
+        result = await_future(client.call_async(Trigger.Request()), 4., '等待工位动作响应')
+        if not result.success:
+            raise RuntimeError(result.message)
+        return {'accepted': True, 'message': result.message} if action == 'stop' else dict(accepted=True, **json.loads(result.message))

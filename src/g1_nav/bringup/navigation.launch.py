@@ -61,8 +61,10 @@ def setup(context):
         raise
     atexit.register(navigation_lock.close)
     params = str(ROOT / 'config' / 'generated' / 'nav2.yaml')
+    evaluation_dir = ROOT / Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
     command_bridge = python_process(ROOT, 'robot.g1_cmd_bridge', ROOT / 'config' / 'hardware.yaml',
-        ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')], sdk_environment(config) if enabled else {})
+        ['--ros-args', '-p', 'dry_run:='+('false' if enabled else 'true')],
+        sdk_environment(config) if enabled else {})
     nav_nodes = [
         RegisterEventHandler(OnProcessExit(target_action=command_bridge, on_exit=bridge_exited)),
         ExecuteProcess(cmd=['/usr/bin/python3',str(APP / 'stations/stations.py'),
@@ -91,8 +93,6 @@ def setup(context):
     evaluation_enabled = (config.get('evaluation', {}).get('enabled', True)
                           if evaluation_arg == 'auto' else launch_boolean(context, 'evaluation'))
     if evaluation_enabled:
-        evaluation_dir=Path(LaunchConfiguration('evaluation_dir').perform(context)).expanduser()
-        if not evaluation_dir.is_absolute():evaluation_dir=ROOT/evaluation_dir
         nav_nodes.append(ExecuteProcess(
             cmd=['/usr/bin/python3', str(APP / 'evaluation/navigation_metrics.py'),
                  '--config', str(ROOT / 'config/hardware.yaml'),
@@ -123,7 +123,7 @@ def setup(context):
                           env=rviz_env, remappings=[('/camera/color/image_raw', DISPLAY_TOPIC)]))
     session = LaunchSession('hardware' if enabled else 'dry_run',
         dict(enable_motion=enabled, rviz=launch_boolean(context, 'rviz'),
-             camera=launch_boolean(context, 'camera')), evaluation_enabled,
+             camera=launch_boolean(context, 'camera'), evaluation_dir=str(evaluation_dir)), evaluation_enabled,
         lambda: context.asyncio_loop.call_soon_threadsafe(context.emit_event_sync,
             Shutdown(reason='网页结束导航并保存报告')))
     return ([SetEnvironmentVariable(key, value) for key, value in session.environment.items()]
