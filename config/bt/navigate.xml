@@ -5,14 +5,13 @@
     <G1NavigationSupervisor>
       <PipelineSequence name="PlanAndFollow">
         <RateController hz="1.0">
-          <!-- ComputePath clears its output on failure. Keep the active route
-               separate, and continue ONLY if Nav2 validates it on the live map.
-               The supervisor clears path on a new goal, so it cannot be reused. -->
+          <!-- Keep new route candidates separate from the live controller path. -->
           <Fallback>
             <Sequence>
               <ComputePathToPose goal="{goal}" path="{candidate_path}" planner_id="GridBased"/>
               <SetBlackboard output_key="path" value="{candidate_path}"/>
             </Sequence>
+            <G1KeepFollowing path="{path}"/>
             <!-- The final 0.5 m is the same pose-adjustment region used by
                  the rectangular route audit. Its exact endpoint can need a
                  small offset inside the goal tolerance; it must not cancel

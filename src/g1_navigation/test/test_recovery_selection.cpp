@@ -56,6 +56,7 @@ TEST(RecoverySelection, PeriodicReplanningUpdatesAValidDetourWhenTheShortcutReop
     bool valid=true,plan_ok=true;unsigned plans=0,validations=0;
     double obstacle_x=std::numeric_limits<double>::infinity();
     BT::BehaviorTreeFactory factory;
+    factory.registerFromPlugin(G1BT_PLUGIN_PATH);
     factory.registerFromPlugin(BT::SharedLibrary::getOSName("nav2_truncate_path_local_action_bt_node"));
     factory.registerSimpleAction("TruncatePath",[](BT::TreeNode& n){
       nav_msgs::msg::Path path;n.getInput("input_path",path);n.setOutput("output_path",path);return BT::NodeStatus::SUCCESS;
@@ -111,6 +112,15 @@ TEST(RecoverySelection, PeriodicReplanningUpdatesAValidDetourWhenTheShortcutReop
     EXPECT_EQ(board->get<nav_msgs::msg::Path>("path"),tracked); // FollowPath still gets the real endpoint.
     obstacle_x=1.;
     EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE);
+    tracked.header.stamp=node->now();
+    board->set("path",tracked);
+    const auto before=validations;
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(validations,before); // A recent failure leaves the live controller to avoid the obstacle.
+    EXPECT_EQ(board->get<nav_msgs::msg::Path>("path"),tracked);
+    tracked.header.stamp=node->now()-rclcpp::Duration::from_seconds(3.1);
+    board->set("path",tracked);
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE); // The same blocked path cannot be kept indefinitely.
     obstacle_x=3.;board->set("g1_route_found",false);
     EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::FAILURE);
     board->set("g1_route_found",true);board->set("path",nav_msgs::msg::Path());
@@ -393,7 +403,7 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
   tf2_ros::TransformListener listener(*buffer);tf2_ros::TransformBroadcaster broadcaster(fixture);
   auto maps=fixture->create_publisher<nav_msgs::msg::OccupancyGrid>("/map",rclcpp::QoS(1).transient_local());
   auto states=fixture->create_publisher<std_msgs::msg::String>("/g1_cmd_status",2);
-  std::atomic_bool moving_after_escape{false};
+  std::atomic_bool moving_after_escape{false},guard_hit{false};
   const auto began=std::chrono::steady_clock::now();
   const auto elapsed=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();};
   auto timer=fixture->create_wall_timer(std::chrono::milliseconds(25),[&] {
@@ -401,8 +411,9 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
     broadcaster.sendTransform(t);t.header.frame_id="odom";t.child_frame_id="base_footprint";
     t.transform.translation.x=elapsed()<3.?2.:2.06;t.transform.translation.y=2.;broadcaster.sendTransform(t);
     std_msgs::msg::String state;
-    state.data=moving_after_escape ? R"({"blocked":[],"sdk_return_code":0,"measured_velocity":[0,0.1,0]})" :
-        R"({"blocked":[],"sdk_return_code":0,"measured_velocity":[0,0,0]})";
+    state.data=nlohmann::json{{"blocked",guard_hit?
+        std::vector<std::string>{"collision_stopping_distance"}:std::vector<std::string>{}},
+        {"sdk_return_code",0},{"measured_velocity",{0.,moving_after_escape?.1:0.,0.}}}.dump();
     states->publish(state);
   });
   nav_msgs::msg::OccupancyGrid map;map.header.frame_id="map";map.info.width=map.info.height=100;
@@ -416,8 +427,17 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
   auto board=BT::Blackboard::create();board->set("node",node);board->set("tf_buffer",buffer);
   geometry_msgs::msg::PoseStamped goal;goal.header.frame_id="map";goal.pose.position.x=3.;goal.pose.position.y=2.;goal.pose.orientation.w=1.;board->set("goal",goal);
   int failures=0,escapes=0;
+  bool tracking_route=false;
   BT::BehaviorTreeFactory factory;factory.registerFromPlugin(G1BT_PLUGIN_PATH);
-  factory.registerSimpleAction("FailedController",[&](BT::TreeNode&){++failures;return BT::NodeStatus::FAILURE;});
+  factory.registerBuilder<ScriptedTrack>("FailedController",[&](const std::string& name,const BT::NodeConfiguration& cfg) {
+    return std::make_unique<ScriptedTrack>(name,cfg,[&] {
+      if(tracking_route) {
+        nav_msgs::msg::Path path;path.poses={goal};board->set("path",path);
+        return BT::NodeStatus::RUNNING;
+      }
+      ++failures;return BT::NodeStatus::FAILURE;
+    });
+  });
   factory.registerSimpleAction("EscapeAttempt",[&](BT::TreeNode&){
     ++escapes;moving_after_escape=true;return BT::NodeStatus::SUCCESS;
   });
@@ -455,5 +475,29 @@ TEST(RecoverySelection, SupervisorRetriesBeforeEscapeAndResetsEvidenceOnActualPr
     EXPECT_EQ(escapes,1);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
+  tree.haltTree();
+  // Like the recorded door run, a local failure immediately followed a
+  // collision stop, although the start pose was clear in the static map.
+  goal.pose.position.x=3.1;board->set("goal",goal);
+  tracking_route=true;guard_hit=true;moving_after_escape=true;
+  const double door_started=elapsed();
+  while(elapsed()-door_started<.2) {
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  ASSERT_TRUE(board->get<bool>("g1_route_found"));
+  tracking_route=false;guard_hit=false;
+  const double still_moving=elapsed();
+  while(elapsed()-still_moving<.25) {
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);EXPECT_EQ(escapes,1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  moving_after_escape=false;
+  const double door_stopped=elapsed();
+  while(elapsed()-door_stopped<.95&&escapes==1) {
+    EXPECT_EQ(tree.tickRoot(),BT::NodeStatus::RUNNING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_EQ(escapes,2);
   tree.haltTree();
 }

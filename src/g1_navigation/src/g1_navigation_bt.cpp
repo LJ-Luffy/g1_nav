@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include <angles/angles.h>
+#include <behaviortree_cpp_v3/condition_node.h>
 #include <behaviortree_cpp_v3/control_node.h>
 #include <behaviortree_cpp_v3/bt_factory.h>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -57,6 +58,25 @@ inline std::vector<recovery::Point> recoveryFootprint(const rclcpp::Node::Shared
   return out;
 }
 
+class KeepFollowing final : public BT::ConditionNode {
+ public:
+  KeepFollowing(const std::string& name,const BT::NodeConfiguration& config)
+      :BT::ConditionNode(name,config),node_(config.blackboard->get<rclcpp::Node::SharedPtr>("node")) {}
+  static BT::PortsList providedPorts(){return {BT::InputPort<nav_msgs::msg::Path>("path")};}
+  BT::NodeStatus tick() override {
+    bool tracked=false;
+    config().blackboard->get("g1_route_found",tracked);
+    const auto path=getInput<nav_msgs::msg::Path>("path");
+    if(!tracked||!path||path.value().poses.empty())return BT::NodeStatus::FAILURE;
+    const double age=(node_->now()-rclcpp::Time(path.value().header.stamp)).seconds();
+    // Give the 1 Hz planner two more attempts while FollowPath continues
+    // checking local trajectories and the output gate checks measured points.
+    return age>=0.&&age<3.?BT::NodeStatus::SUCCESS:BT::NodeStatus::FAILURE;
+  }
+ private:
+  rclcpp::Node::SharedPtr node_;
+};
+
 // Supervise the ordinary planner/controller and ONE native recovery subtree.
 // No extra controller, direct velocity publisher or synthetic obstacle removal.
 class NavigationSupervisor final : public BT::ControlNode {
@@ -101,8 +121,11 @@ class NavigationSupervisor final : public BT::ControlNode {
                  r=="obstacle_geometry_stale"||r=="measured_velocity_invalid"||r=="control_processing_timeout")healthy_=false;
               if(r=="collision_stopping_distance")collision=true;
             }
-            if(!collision)guard_at_=-1e9;
-            else if(guard_at_<0.)guard_at_=steadySeconds();
+            if(collision) {
+              const double now=steadySeconds();
+              if(phase_==Phase::Following)last_guard_hit_=now;
+              if(guard_at_<0.)guard_at_=now;
+            }else guard_at_=-1e9;
             const auto code=value.at("sdk_return_code");sdk_error_=!code.is_null()&&code!=0;
             const auto v=value.at("measured_velocity");
             stopped_=v.is_array()&&v.size()==3&&std::isfinite(v[0].get<double>()+v[1].get<double>()+v[2].get<double>())&&
@@ -126,7 +149,7 @@ class NavigationSupervisor final : public BT::ControlNode {
     if(requested.empty())return fail("invalid_goal","目标列表为空");
     if(!initialized_||requested!=requested_||now<last_time_) {
       haltChildren();requested_=requested;initialized_=true;map_checked_=false;phase_=Phase::Sensors;
-      terminal_=false;interruption_={};
+      terminal_=false;interruption_={};recent_guard_failure_=false;last_guard_hit_=-1e9;
       blocked_since_=-1.;attempts_=0;stable_since_=-1.;escape_used_=false;
       stuck_={};terminal_progress_={};
       config().blackboard->set("g1_escape_used",false);
@@ -227,6 +250,8 @@ class NavigationSupervisor final : public BT::ControlNode {
       }
       haltChild(0);config().blackboard->set("path",nav_msgs::msg::Path());++attempts_;
       ++stuck_.failures;
+      recent_guard_failure_=config().blackboard->get<bool>("g1_route_found")&&wall-last_guard_hit_<1.5;
+      last_guard_hit_=-1e9;
       geometry_msgs::msg::PoseStamped start;
       if(nav2_util::getCurrentPose(start,*tf_,map_frame_,"base_footprint",.20)) {
         for(const auto& goal:map_goals_) {
@@ -246,20 +271,20 @@ class NavigationSupervisor final : public BT::ControlNode {
       geometry_msgs::msg::PoseStamped current_map;
       const bool have_goal_pose=!map_goals_.empty()&&nav2_util::getCurrentPose(
           current_map,*tf_,map_frame_,"base_footprint",.20);
-      // A padded start already crossing a static cell makes every native
-      // rollout invalid. Repeating it cannot create clearance. After the
-      // first failure, use the existing map + raw-point checked exit, without waiting
-      // for gait sway to satisfy another displacement-based stall window.
+      // A collision stop followed by controller failure can leave the robot in
+      // the same blocked pose. Check the live map for an exit after settling.
       const bool blocked_stand=have_goal_pose&&!recovery::poseFree(map_,body_,
           current_map.pose.position.x,current_map.pose.position.y,tf2::getYaw(current_map.pose.orientation));
-      const bool can_recover=stuck_.needsRecovery(now,progress_timeout_,blocked_stand);
+      const bool can_recover=stuck_.needsRecovery(now,progress_timeout_,
+          blocked_stand||(stopped_&&recent_guard_failure_));
       const bool near_goal=have_goal_pose&&!recovery::translationRecoveryNeeded(
           std::hypot(current_map.pose.position.x-map_goals_.back().pose.position.x,
                      current_map.pose.position.y-map_goals_.back().pose.position.y),tolerance_,
           can_recover&&(blocked_stand||(stuck_.failures>=3&&stuck_.needsRecovery(now,2*progress_timeout_))));
       if(!current_pose||!have_goal_pose||near_goal||!can_recover) {
         config().blackboard->set("g1_escape_allowed",false);
-        phase_=Phase::Waiting;retry_at_=now+1.;
+        phase_=Phase::Waiting;
+        retry_at_=now+(config().blackboard->get<bool>("g1_route_found")&&stopped_?0.:1.);
         announce("waiting_route",near_goal?"目标附近优先调整位姿；尚无持续失败和无进展的证据，不启动脱困":
             "先重规划原目标；尚无持续卡住证据，不启动脱困");
         return BT::NodeStatus::RUNNING;
@@ -296,7 +321,7 @@ class NavigationSupervisor final : public BT::ControlNode {
         announce("waiting_route","短移结束，等待新的里程计停稳反馈");
         return BT::NodeStatus::RUNNING;
       }
-      phase_=Phase::Waiting;retry_at_=now+2.;
+      phase_=Phase::Waiting;retry_at_=now+(recent_guard_failure_&&!used?.3:2.);
     }
     if(phase_==Phase::RecoveryHandoff) {
       // The result can arrive while the last step is carrying the body
@@ -311,7 +336,7 @@ class NavigationSupervisor final : public BT::ControlNode {
     }
     if(phase_==Phase::Waiting) {
       std::string denied;config().blackboard->get("g1_escape_reason",denied);
-      announce("waiting_route","保留原目标等待通路；约两秒后重试，可取消或换目标"+
+      announce("waiting_route","保留原目标，等待重试；可取消或换目标"+
           (denied.empty()?std::string{}:"；未脱困原因："+denied));
       if(now>=retry_at_){phase_=Phase::Following;announce("retrying","重新尝试原目标");}
     }
@@ -376,7 +401,8 @@ class NavigationSupervisor final : public BT::ControlNode {
   Phase phase_=Phase::Sensors;bool initialized_=false,map_checked_=false,healthy_=false,stopped_=false,sdk_error_=false,escape_used_=false,terminal_=false;
   double tolerance_=.1,wait_timeout_=0.,last_time_=0.,status_at_=-1e9,stable_since_=-1.,blocked_since_=-1.,
       settle_started_=0.,retry_at_=0.,last_publish_=-1e9,guard_at_=-1e9,recovery_started_=0.,progress_timeout_=6.;
-  double handoff_started_=0.;
+  bool recent_guard_failure_=false;
+  double handoff_started_=0.,last_guard_hit_=-1e9;
   unsigned attempts_=0;
 };
 
@@ -634,6 +660,7 @@ class EscapeAction final : public nav2_behavior_tree::BtActionNode<nav2_msgs::ac
 
 BT_REGISTER_NODES(factory) {
   factory.registerNodeType<g1_navigation::NavigationSupervisor>("G1NavigationSupervisor");
+  factory.registerNodeType<g1_navigation::KeepFollowing>("G1KeepFollowing");
   factory.registerNodeType<g1_navigation::CanEscape>("G1CanEscape");
   factory.registerNodeType<g1_navigation::EscapeAction>("G1Escape");
 }

@@ -71,6 +71,9 @@ TEST(RouteCentering, BothDirectionsTakeTheMiddleOfANarrowOpening) {
   const std::vector<Point> body{{.16,.285},{.16,-.285},{-.16,-.285},{-.16,.285}};
   EXPECT_TRUE(blockedTransit(grid,body,forward).empty());
   EXPECT_TRUE(blockedTransit(grid,body,reverse).empty());
+  for(auto& point:path)point.second=.25;
+  EXPECT_FALSE(blockedTransit(grid,body,path).empty());
+  EXPECT_TRUE(blockedTransit(grid,body,centeredTransit(grid,path)).empty());
 }
 
 TEST(EscapeAttempts, TransientPoseFailureDoesNotSpendAGeometricallyFreeDirection) {

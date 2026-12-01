@@ -298,7 +298,8 @@ def generate(root, nav_template, source_root=None):
     if controller['FollowPath']['plugin'] == 'g1_navigation::G1HeadingController':
         controller['FollowPath'].update(
             heading_response_time=float(navigation['approach_response_time']),
-            heading_min_translation=float(navigation['minimum_approach_speed']))
+            heading_min_translation=float(navigation['minimum_approach_speed']),
+            heading_min_lateral_translation=float(navigation['minimum_lateral_approach_speed']))
 
     # 全局和局部共用去地面后的观测，让全局重规划也能绕过新障碍。
     for name in ['local_costmap', 'global_costmap']:

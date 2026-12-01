@@ -80,7 +80,8 @@ navigation:
   xy_goal_tolerance: 0.05     # 距目标不超过 5 cm。
   yaw_goal_tolerance: 0.1     # 与目标朝向相差不超过约 5.7°。
   approach_response_time: 0.35 # 实机末段速度响应时间（秒）；仿真按步态响应单独生成。
-  minimum_approach_speed: 0.10 # 末段平移保持的有效速度（m/s），进入到达圈后停车。
+  minimum_approach_speed: 0.10 # 实机末段前后走的请求下限（m/s）。
+  minimum_lateral_approach_speed: 0.13 # 实机末段纯横移请求下限（m/s），斜走按方向插值。
   blocked_wait_timeout: 0    # 临时堵路时保留目标等待。0=一直等到通路恢复或手动取消；也可填秒数。
   enable_backtrack_recovery: true  # 持续无进展且重试后才检查脱困；每次10～50 cm，先选最短安全出口，上限15 cm/s。
   # 目标附近先做末段调整；多次失败并持续无进展后仍可脱困。侧向脱困检查完整扫掠，终点恢复6 cm边距。

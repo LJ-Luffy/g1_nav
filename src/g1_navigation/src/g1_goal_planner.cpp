@@ -144,10 +144,11 @@ class G1RoutePlanner final : public nav2_core::GlobalPlanner {
       plan.poses.back().header.stamp=builtin_interfaces::msg::Time();
       std::vector<recovery::Point> points;points.reserve(plan.poses.size());
       for(const auto& p:plan.poses)points.emplace_back(p.pose.position.x,p.pose.position.y);
-      const auto blocked=recovery::blockedTransit(grid,body_,points);
+      const auto centered=recovery::centeredTransit(grid,points);
+      const bool centered_fits=centered!=points&&recovery::blockedTransit(grid,body_,centered).empty();
+      const auto blocked=centered_fits?std::vector<recovery::Point>{}:recovery::blockedTransit(grid,body_,points);
       if(blocked.empty()) {
-        const auto centered=recovery::centeredTransit(grid,points);
-        if(centered!=points&&recovery::blockedTransit(grid,body_,centered).empty()) {
+        if(centered_fits) {
           for(size_t i=1;i+1<plan.poses.size();++i) {
             auto& p=plan.poses[i].pose;
             p.position.x=centered[i].first;p.position.y=centered[i].second;

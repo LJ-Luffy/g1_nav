@@ -42,7 +42,8 @@ bash scripts/start.sh config
 | `gicp.min_height` / `gicp.max_height` | 定位高度范围，当前12～200 cm，与实时避障独立 |
 | `max_forward_speed` / `max_yaw_speed` | 速度上限，当前0.50 m/s / 0.50 rad/s；实际行走会按路线和障碍减速 |
 | `navigation.xy_goal_tolerance` / `yaw_goal_tolerance` | 脚下导航中心的位置 / 最终朝向容差，当前5 cm / 0.1 rad；还需连续停稳0.8秒 |
-| `navigation.approach_response_time` / `minimum_approach_speed` | 实机末段响应时间 / 有效平移请求下限，当前0.35秒 / 0.10 m/s；仿真按速度策略单独生成 |
+| `navigation.approach_response_time` / `minimum_approach_speed` | 实机末段响应时间和前后行走请求下限，当前 0.35 秒和 0.10 m/s |
+| `navigation.minimum_lateral_approach_speed` | 实机末段纯横移请求下限，当前 0.13 m/s。斜走按方向在前后和横移下限之间过渡，迈步效果由里程计反馈 |
 | `navigation.blocked_wait_timeout` | 堵路等待秒数；0持续等待，可取消或换目标 |
 | `navigation.enable_backtrack_recovery` | 是否允许持续卡住后的受保护短移脱困 |
 | `evaluation.enabled` / `sample_rate` | 是否记录 / 采样Hz；采样率支持1～10，不改变控制频率 |

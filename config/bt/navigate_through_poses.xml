@@ -12,6 +12,7 @@
                 <ComputePathThroughPoses goals="{remaining_goals}" path="{candidate_path}" planner_id="GridBased"/>
                 <SetBlackboard output_key="path" value="{candidate_path}"/>
               </Sequence>
+              <G1KeepFollowing path="{path}"/>
               <Sequence>
                 <TruncatePath distance="0.5" input_path="{path}" output_path="{validation_path}"/>
                 <IsPathValid path="{validation_path}"/>

@@ -100,7 +100,8 @@ DEFAULT_HARDWARE = {'hardware_verified': True,
                 'natural_walking': True,
                 'goal_heading_distance': 0.80,
                 'approach_response_time': 0.35,
-                'minimum_approach_speed': 0.10},
+                'minimum_approach_speed': 0.10,
+                'minimum_lateral_approach_speed': 0.13},
  'static_map': {'min_height': 0.08,
                 'max_height': 1.4,
                 'observation_match_distance': 0.06,
@@ -431,8 +432,9 @@ def validate_config(c, require_verified=False):
         raise ValueError('目标朝向距离须为不小于 0.60 m 的有限数')
     if not math.isfinite(navigation['approach_response_time']) or navigation['approach_response_time'] <= 0:
         raise ValueError('navigation.approach_response_time 须为正秒数')
-    if not math.isfinite(navigation['minimum_approach_speed']) or not 0 <= navigation['minimum_approach_speed'] <= .15:
-        raise ValueError('navigation.minimum_approach_speed 须在 0～0.15 m/s 之间')
+    for key in ('minimum_approach_speed', 'minimum_lateral_approach_speed'):
+        if not math.isfinite(navigation[key]) or not 0 <= navigation[key] <= .15:
+            raise ValueError(f'navigation.{key} 须在 0～0.15 m/s 之间')
     if not math.isfinite(c['time_offset_lidar_to_imu']) or abs(c['time_offset_lidar_to_imu']) > 0.5:
         raise ValueError('time_offset_lidar_to_imu 必须是绝对值不超过 0.5 秒的有限数')
     static = c['static_map']

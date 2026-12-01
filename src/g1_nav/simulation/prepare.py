@@ -21,7 +21,7 @@ from g1_nav.simulation.robot import SENSOR_MODEL
 from g1_nav.simulation.maps import scene_signature, make_map, make_localization_map
 
 PROFILE = 'g1_29dof_rev_1_0'
-SIMULATED_GAIT = dict(heading_response_time=1.2, heading_min_translation=0.)
+SIMULATED_GAIT = dict(heading_response_time=1.2, heading_min_translation=0., heading_min_lateral_translation=0.)
 GAIT_CONFIG = ('nav2.yaml', 'controller_server', 'ros__parameters', 'FollowPath')
 
 def compare_algorithm_config(reference, simulated, path=(), overrides=None):

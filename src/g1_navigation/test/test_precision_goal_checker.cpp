@@ -45,6 +45,7 @@ class PrecisionPlugin : public testing::Test {
     node->declare_parameter("FollowPath.wz_max",.5);
     node->declare_parameter("FollowPath.heading_response_time",hardware?.35:1.2);
     node->declare_parameter("FollowPath.heading_min_translation",hardware?.10:0.);
+    node->declare_parameter("FollowPath.heading_min_lateral_translation",hardware?.13:0.);
     node->declare_parameter("FollowPath.vx_std",.12);
     node->declare_parameter("FollowPath.vy_std",.10);
     node->declare_parameter("FollowPath.wz_std",.16);
@@ -196,21 +197,31 @@ TEST_F(PrecisionPlugin, DelayedLateralStepsSettleWithoutRepeatedGoalCrossings) {
   auto map=tracking();target();
   for(const double initial:{.14,.40}) {
     SCOPED_TRACE(initial);
-    double y=initial;bool reached=false;int crossings=0;double previous=y;
+    double y=initial;bool reached=false,walking=false;int crossings=0,starts=0;double previous=y;
+    int landing_cycle=-1;
     geometry_msgs::msg::Twist measured;
     // The hardware trace's lateral response follows the requested speed by
     // roughly one second. A short goal must settle with that gait response.
     std::deque<geometry_msgs::msg::Twist> queued(8);
     for(int i=0;i<200&&!reached;++i) {
       const auto c=command(80.+i*.1,0.,y,0.,measured);
+      const bool moving=std::abs(c.linear.y)>1e-6;
+      if(moving&&!walking)++starts;
+      walking=moving;
       reached=checker->isGoalReached(pose(0.,y),pose(0.,0.),measured);
       queued.push_back(c);const auto request=queued.front();queued.pop_front();
       measured.linear.y+=(request.linear.y-measured.linear.y)*.3;
       y+=measured.linear.y*.1;
+      if(landing_cycle<0&&std::abs(y)<=.15)landing_cycle=i+1;
       if(y*previous<0.)++crossings;
       previous=y;
     }
-    EXPECT_TRUE(reached);EXPECT_LE(crossings,1);EXPECT_LT(std::abs(y),.05);
+    EXPECT_TRUE(reached);EXPECT_LE(crossings,1);EXPECT_EQ(starts,1);EXPECT_LT(std::abs(y),.05);
+    if(initial==.40) {
+      // Travel the outer 25 cm without applying the landing speed to it.
+      RecordProperty("milliseconds_to_last_15cm",100*landing_cycle);
+      EXPECT_GT(landing_cycle,0);EXPECT_LT(landing_cycle,37);
+    }
   }
   finish(map);
 }
@@ -491,6 +502,45 @@ TEST_F(PrecisionPlugin, ConfiguredFiveCentimetreGoalDoesNotHideASmallerArrivalCi
   EXPECT_TRUE(reached);finish(map);
 }
 
+TEST_F(PrecisionPlugin, RecordedSideStepStallCompletesWithTheOriginalArrivalTolerance) {
+  auto map=tracking(true);
+  constexpr double gx=-.500076,gy=-.002371,goal_yaw=1.611643;
+  target(gx,gy,goal_yaw);
+  for(const double deadband:{.12,.138}) {
+    SCOPED_TRACE(deadband);
+    double x=-.443,y=-.001,yaw=1.592;
+    geometry_msgs::msg::Twist measured;
+    std::deque<geometry_msgs::msg::Twist> queued(2);
+    bool reached=false;int step_at=-1,cycles=0;
+    for(;cycles<60&&!reached;++cycles) {
+      if(cycles%10==0)target(gx,gy,goal_yaw);
+      const auto c=command(100.+1000.*deadband+cycles*.1,x,y,yaw,measured);
+      reached=checker->isGoalReached(pose(x,y,yaw),pose(gx,gy,goal_yaw),measured);
+      if(c.linear.y>=deadband&&step_at<0)step_at=cycles;
+      queued.push_back(c);const auto applied=queued.front();queued.pop_front();
+      // Approximate the first step with a delay and a lateral deadband.
+      const double response=std::abs(applied.linear.y)>=deadband?1.:0.;
+      const double blend=1.-std::exp(-.1/.25);
+      measured.linear.x+=blend*(response*applied.linear.x-measured.linear.x);
+      measured.linear.y+=blend*(response*applied.linear.y-measured.linear.y);
+      x+=(std::cos(yaw)*measured.linear.x-std::sin(yaw)*measured.linear.y)*.1;
+      y+=(std::sin(yaw)*measured.linear.x+std::cos(yaw)*measured.linear.y)*.1;
+    }
+    if(deadband==.12) {
+      // The directional walking speed clears this deadband on the first ramp.
+      EXPECT_GE(step_at,2);EXPECT_LT(step_at,5);
+      RecordProperty("standard_step_ms",step_at*100);
+    }else {
+      // A larger deadband exercises the measured no-progress boost.
+      EXPECT_GE(step_at,8);EXPECT_LT(step_at,15);
+      RecordProperty("boosted_step_ms",step_at*100);
+    }
+    EXPECT_TRUE(reached);EXPECT_LT(cycles,40);
+    EXPECT_LE(std::hypot(x-gx,y-gy),.05);
+  }
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, MovingApproachLeavesRoomForTheBodyToSettle) {
   auto map=tracking();target();
   geometry_msgs::msg::Twist moving;moving.linear.x=.07;
@@ -508,11 +558,36 @@ TEST_F(PrecisionPlugin, MovingApproachLeavesRoomForTheBodyToSettle) {
   EXPECT_TRUE(reached);finish(map);
 }
 
+TEST_F(PrecisionPlugin, MovingInsideTheArrivalCircleCanFinishItsStepEarly) {
+  auto map=tracking();target();
+  geometry_msgs::msg::Twist walking;walking.linear.x=.04;
+  EXPECT_GT(command(80.,-.066,0.,0.,walking).linear.x,0.);
+  // One position sample inside the circle can be the stance shifting.
+  EXPECT_GT(command(80.1,-.045,0.,0.,walking).linear.x,0.);
+  EXPECT_GT(command(80.2,-.045,0.,0.,walking).linear.x,0.);
+  // The sustained position and remaining travel now fit the arrival circle.
+  EXPECT_DOUBLE_EQ(command(80.3,-.045,0.,0.,walking).linear.x,0.);
+  EXPECT_DOUBLE_EQ(command(80.4,-.047,0.,0.,walking).linear.x,0.);
+  finish(map);
+}
+
 TEST_F(PrecisionPlugin, LastPositionCorrectionRetainsYawFeedback) {
   auto map=tracking();target(0.,0.,.15);
   const auto c=command(80.,-.11,0.,0.,stopped);
   EXPECT_GT(c.linear.x,0.);EXPECT_GT(c.angular.z,0.);
   EXPECT_LE(std::hypot(c.linear.x,c.linear.y),.12);
+  finish(map);
+}
+
+TEST_F(PrecisionPlugin, LandingIgnoresSmallHeadingSwayAndCorrectsLargerDrift) {
+  auto map=tracking();target();
+  for(int i=0;i<6;++i) {
+    const auto c=command(80.+i*.1,-.12+.003*i,0.,i%2?.035:-.035,stopped);
+    EXPECT_GT(c.linear.x,0.);
+    EXPECT_DOUBLE_EQ(c.angular.z,0.);
+  }
+  const auto correction=command(80.6,-.10,0.,.12,stopped);
+  EXPECT_LT(correction.angular.z,0.);
   finish(map);
 }
 

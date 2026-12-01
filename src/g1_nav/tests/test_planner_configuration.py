@@ -112,10 +112,11 @@ class PlannerConfigurationTests(unittest.TestCase):
         for planner in ('mppi', 'rpp'):
             hardware = copy.deepcopy(self.hardware)
             hardware['navigation'].update(local_planner=planner, approach_response_time=.4,
-                                          minimum_approach_speed=.12)
+                                          minimum_approach_speed=.12, minimum_lateral_approach_speed=.14)
             _, follow = self.parameters(self.generated(hardware))
             self.assertEqual(follow['heading_response_time'], .4)
             self.assertEqual(follow['heading_min_translation'], .12)
+            self.assertEqual(follow['heading_min_lateral_translation'], .14)
 
     def test_inactive_planner_sections_do_not_change_effective_parameters(self):
         for global_planner, local_planner in (('smac_2d', 'mppi'), ('navfn', 'rpp')):
